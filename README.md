@@ -16,10 +16,12 @@ MELT plays local audio files, browses them through a classic Cover Flow, and wra
 
 ## Download
 
-**[Download MELT 0.1.0](https://github.com/shi009666-sketch/MELT/releases/latest)** — `MELT-0.1.0-macos-arm64.zip`, Apple silicon, macOS 14 or newer.
+**[Download MELT 0.1.0](https://github.com/shi009666-sketch/MELT/releases/latest)** — `MELT-0.1.0-macos-arm64.zip` (10.5 MB), Apple silicon, macOS 14 or newer.
 
 1. Unzip, drag `MELT.app` into `/Applications`.
 2. The build is ad-hoc signed and **not notarized**, so the first launch needs right-click → **Open** → **Open**, or once in Terminal: `xattr -dr com.apple.quarantine /Applications/MELT.app`. macOS will still say the developer cannot be verified — that is true, there is no Developer ID certificate on this build.
+
+The zip's SHA-256 is `e2f5416a4996940aaab18320797444f80d1e8fd1e8da88971236472129b44928` if you want to check what you downloaded (`shasum -a 256`).
 
 Or build it yourself from source with `./build.sh` (below). Same code, same result.
 
