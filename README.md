@@ -10,6 +10,24 @@ MELT plays local audio files, browses them through a classic Cover Flow, and wra
 
 *The optional title sequence, filmed from the running app: wordmark, a single light cone, then a dissolve into the live player.*
 
+## Download
+
+**[Download MELT 0.1.0](https://github.com/shi009666-sketch/MELT/releases/latest)** — `MELT-0.1.0-macos-arm64.zip`, Apple silicon, macOS 14 or newer.
+
+1. Unzip, drag `MELT.app` into `/Applications`.
+2. The build is ad-hoc signed and **not notarized**, so the first launch needs right-click → **Open** → **Open**, or once in Terminal: `xattr -dr com.apple.quarantine /Applications/MELT.app`. macOS will still say the developer cannot be verified — that is true, there is no Developer ID certificate on this build.
+
+Or build it yourself from source with `./build.sh` (below). Same code, same result.
+
+## Your data
+
+A fresh install starts empty. There is no bundled library, no account and no preference in the download.
+
+- **Your library is local.** MELT stores file paths in `~/Library/Application Support/MELT/`; it never copies or uploads audio. Delete that folder to reset.
+- **Your accounts are yours.** Platform sign-in happens on the platform's own page inside the built-in browser; the session belongs to your macOS user and stays on your Mac. Accounts are never shared between machines.
+- **No telemetry.** No analytics, no crash reporting, no background network calls. The only requests are the pages you open yourself.
+
+
 ---
 
 ## What's in it
