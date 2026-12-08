@@ -15,7 +15,10 @@ struct StoredTrack: Codable {
     var recoveryMessage: String?
     let url: URL
     init(directory customDirectory: URL? = nil) throws {
-        let directory = try customDirectory ?? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("MELT")
+        // `MELT_DATA_DIR` points the store at another folder: useful for testing
+        // a first launch without disturbing the library you actually listen to.
+        let override = ProcessInfo.processInfo.environment["MELT_DATA_DIR"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+        let directory = try customDirectory ?? override ?? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("MELT")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         url = directory.appendingPathComponent("library-preview.json")
         if FileManager.default.fileExists(atPath: url.path) {

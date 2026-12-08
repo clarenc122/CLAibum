@@ -313,6 +313,12 @@ struct RootView: View {
             .onReceive(NotificationCenter.default.publisher(for: .meltOpenQuickSwitch)) { _ in
                 showQuickSwitch = true
             }
+            .onReceive(NotificationCenter.default.publisher(for: .meltLoadDemo)) { _ in
+                loadDemo()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .meltImportMusic)) { _ in
+                player.importFiles(context: context)
+            }
             .overlay {
                 if showQuickSwitch {
                     MeltQuickSwitchOverlay(
@@ -403,7 +409,13 @@ struct RootView: View {
             }
         }
         player.saveLibrary = { try context.save() }
-        QQMusicLocal.importInto(accountID: MusicAccounts.shared.current("qq")?.id ?? UUID())
+        // Refresh only an account the user has actually connected. An empty
+        // placeholder must never make MELT read another app's database by
+        // itself: the import starts from 音乐服务, not from the launch.
+        if let account = MusicAccounts.shared.current("qq"),
+           account.nickname != nil || !account.songs.isEmpty {
+            QQMusicLocal.importInto(accountID: account.id)
+        }
     }
 }
 

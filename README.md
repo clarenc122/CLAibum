@@ -6,9 +6,13 @@ MELT plays local audio files, browses them through a classic Cover Flow, and wra
 
 > MELT 是一个用 Swift 6 + SwiftUI 写的原生 macOS 音乐播放器。它播放本地音频、用 Cover Flow 浏览专辑，并让整扇窗口被当前封面的光场包围。
 
-![MELT launch sequence](media/launch.png)
+![MELT playing the built-in demo album](media/home.png)
 
-*The optional title sequence, filmed from the running app: wordmark, a single light cone, then a dissolve into the live player.*
+*Three of the four demo covers, floating in the light field with the crystal transport dock underneath. Every cover here is generated at runtime — nothing is bundled.*
+
+![First launch on a clean machine](media/first-run.png)
+
+*A fresh download, first launch, empty library: no account, no artwork, no leftover library to clean up.*
 
 ## Download
 
@@ -24,6 +28,7 @@ Or build it yourself from source with `./build.sh` (below). Same code, same resu
 A fresh install starts empty. There is no bundled library, no account and no preference in the download.
 
 - **Your library is local.** MELT stores file paths in `~/Library/Application Support/MELT/`; it never copies or uploads audio. Delete that folder to reset.
+- **Nothing is imported behind your back.** MELT does not scan your disk or read another app's database on launch. A local QQ Music library is read only after you open 音乐服务 and connect that account yourself — and it fills that account, not the app's defaults.
 - **Your accounts are yours.** Platform sign-in happens on the platform's own page inside the built-in browser; the session belongs to your macOS user and stays on your Mac. Accounts are never shared between machines.
 - **No telemetry.** No analytics, no crash reporting, no background network calls. The only requests are the pages you open yourself.
 
@@ -38,6 +43,10 @@ A fresh install starts empty. There is no bundled library, no account and no pre
 - **Physical particles** — a fixed-pool simulation with a curl-noise flow field and pointer displacement. Particles drift, gently part around the cursor and spring back; the album itself can be rendered as a dense particle mosaic in the immersive stage.
 - **Immersive stage** — a full-window room with particle lyrics, artwork and atmosphere layouts.
 - **MELT IGNITION** — an optional title sequence that hands off to the live player instead of gating startup.
+
+  ![MELT launch sequence](media/launch.png)
+
+  *Filmed from the running app: wordmark, a single light cone, then a dissolve into the live player.*
 - **Settings built like System Settings** — master switches hide their dependent controls; advanced optical parameters live behind disclosure groups instead of a wall of sliders.
 - **An honest service layer** — platform playback happens in a `WKWebView` against the page you are already logged into. No credentials, tokens or cookies are stored in this repository, and nothing is read from a private endpoint.
 
@@ -89,6 +98,7 @@ Useful for reaching a specific screen without clicking:
 | `MELT_OPEN_SETTINGS=1`, `MELT_SETTINGS_TAB=…` | Open settings on a tab |
 | `MELT_IMMERSIVE=1`, `MELT_IMMERSIVE_LAYOUT=particleLyrics\|artwork\|atmosphere` | Enter the immersive stage |
 | `MELT_LANGUAGE_MENU=1` | Show the language menu |
+| `MELT_DATA_DIR=/some/dir` | Point the library store somewhere else, for testing a first launch without touching your real one |
 
 ## Architecture
 

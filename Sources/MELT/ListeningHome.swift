@@ -3,6 +3,8 @@ import SwiftUI
 extension Notification.Name {
     static let meltDiscoverRandomAlbum = Notification.Name("melt.discover.randomAlbum")
     static let meltOpenQuickSwitch = Notification.Name("melt.quickswitch.open")
+    static let meltLoadDemo = Notification.Name("melt.demo.load")
+    static let meltImportMusic = Notification.Name("melt.music.import")
 }
 
 struct ListeningHome: View {
@@ -53,11 +55,9 @@ struct ListeningHome: View {
                             }
                         )
                     } else {
-                        ContentUnavailableView(
-                            "把喜欢的音乐带进来",
-                            systemImage: "music.note",
-                            description: Text("在音乐服务中读取 QQ 音乐账号，或导入本地歌曲。")
-                        )
+                        // First run, on a machine that has never seen this app:
+                        // give a way in instead of a bare system placeholder.
+                        emptyHome
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -77,6 +77,65 @@ struct ListeningHome: View {
                 source = accounts.current("qq").flatMap { $0.songs.isEmpty ? nil : $0.id.uuidString } ?? "local"
             }
         }
+    }
+
+    /// Empty library, i.e. the first screen a new downloader sees.
+    private var emptyHome: some View {
+        VStack(spacing: 18) {
+            ZStack {
+                Circle()
+                    .fill(colors.accent.opacity(0.12))
+                    .frame(width: 92, height: 92)
+                    .blur(radius: 18)
+                Circle()
+                    .fill(.ultraThinMaterial)
+                    .frame(width: 76, height: 76)
+                    .overlay(Circle().strokeBorder(colors.separator.opacity(0.6), lineWidth: 0.8))
+                Image(systemName: "music.note")
+                    .font(.system(size: 26, weight: .medium))
+                    .foregroundStyle(colors.textSecondary)
+            }
+
+            VStack(spacing: 6) {
+                Text(tr("把音乐带进 MELT", "Bring your music in"))
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(colors.textPrimary)
+                Text(tr("先听四首合成演示，或在音乐服务里登录你自己的账号。",
+                       "Try four synthesized demo tracks, or sign in to your own account under Music Services."))
+                    .font(MeltFont.caption)
+                    .foregroundStyle(colors.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    NotificationCenter.default.post(name: .meltLoadDemo, object: nil)
+                } label: {
+                    Text(tr("体验演示专辑", "Try the demo album"))
+                        .font(MeltFont.control)
+                        .foregroundStyle(colors.textPrimary)
+                        .padding(.horizontal, 16)
+                        .frame(height: 34)
+                        .meltGlass(.floating, radius: MeltRadius.capsule, shadow: false)
+                }
+                .buttonStyle(MeltBouncyButtonStyle())
+
+                Button {
+                    NotificationCenter.default.post(name: .meltImportMusic, object: nil)
+                } label: {
+                    Text(tr("选择音乐文件…", "Choose files…"))
+                        .font(MeltFont.control)
+                        .foregroundStyle(colors.textSecondary)
+                        .padding(.horizontal, 14)
+                        .frame(height: 34)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .frame(maxWidth: 420)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var homeToolbar: some View {
