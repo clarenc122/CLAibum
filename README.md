@@ -28,20 +28,32 @@ CRYSTAL plays local audio files, browses them through a classic Cover Flow, and 
 
 ## Download
 
-**[Download CRYSTAL 0.1.0](https://github.com/clarenc122/CRYSTAL/releases/latest)** — `CRYSTAL-0.1.0-macos-arm64.dmg` (15 MB), Apple silicon, macOS 14 or newer.
+Two builds of the same 0.1.0 preview. Pick the install that suits you.
 
-1. Double-click the disk image. Drag **CRYSTAL** onto the **Applications** folder next to it.
-2. Clear the download quarantine once, in Terminal:
+**A · The disk image** — `CRYSTAL-0.1.0-macos-arm64.dmg` (15 MB), Apple silicon, macOS 14 or newer.
 
-   ```sh
-   xattr -cr /Applications/CRYSTAL.app
-   ```
+1. Double-click the image, drag **CRYSTAL** onto the **Applications** folder beside it.
+2. First launch shows **“CRYSTAL” Not Opened — Apple could not verify “CRYSTAL” is free of malware…**. That is Gatekeeper meeting an ad-hoc signature, not a corrupt download; the app's own signature verifies with `codesign --verify --deep --strict`. Clear it once, either way:
+   - **System Settings → Privacy & Security → Security → Open Anyway**, then open CRYSTAL again; or
+   - in Terminal:
 
-   Without it, macOS refuses the first launch with **“CRYSTAL” is damaged and can't be opened** (sometimes “cannot be verified”). That message is Gatekeeper reacting to an ad-hoc signature, not a broken download — the app's own signature verifies with `codesign --verify --deep --strict`. Do not move it to the Bin; run the line above and open it normally. Right-click → **Open** only helps on some macOS versions.
+     ```sh
+     xattr -cr /Applications/CRYSTAL.app
+     ```
 
-   The honest fix is notarization, which needs a paid Developer ID certificate. This build has none, so the one-line above is the cost of that.
+   Do not move the app to the Bin after that dialog. Right-click → **Open** only works on some macOS versions.
 
-The disk image's SHA-256 is `2c45b7da7636e660ed65acad31ec3256983a93af762f5a10db2a0bb480f7c3c3` if you want to check what you downloaded (`shasum -a 256`).
+**B · The one-click zip** — `CRYSTAL-0.1.0-oneclick.zip` (12 MB).
+
+1. Unzip.
+2. Double-click **安装 CRYSTAL.command**. It copies CRYSTAL into `/Applications`, clears the quarantine flag and opens the app — no Terminal typing. If macOS blocks the script itself the first time, right-click it and choose **Open**.
+
+Neither build is notarized: that needs a paid Developer ID certificate ($99/year), and this is a preview without one. With a certificate both paths collapse to a plain double-click; without one, one confirmation is the toll. Everything else — the player, the light field, the install disk — is identical in both.
+
+- Disk image SHA-256: `2c45b7da7636e660ed65acad31ec3256983a93af762f5a10db2a0bb480f7c3c3`
+- Zip SHA-256: `793d809f2e8f9cb288ce86ea913f92f0916610a8f238f669c2ab4284021f117a`
+
+Check with `shasum -a 256 <file>`.
 
 Or build it yourself from source with `./build.sh` (below). Same code, same result.
 
