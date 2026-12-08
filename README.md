@@ -1,17 +1,16 @@
 # CRYSTAL
 
-[![Latest release](https://badgen.net/github/release/clarenc122/CRYSTAL/latest%20release/purple)](https://github.com/clarenc122/CRYSTAL/releases/latest)
-[![GitHub stars](https://badgen.net/github/stars/clarenc122/CRYSTAL/GitHub%20stars/purple)](https://github.com/clarenc122/CRYSTAL/stargazers)
-![macOS](https://badgen.net/badge/macOS/14.4%2B/black)
-![Swift](https://badgen.net/badge/Swift/6.0/orange)
-![SwiftUI](https://badgen.net/badge/SwiftUI/module/red)
-![License](https://badgen.net/badge/license/MIT/green)
+[![latest release](media/badges/release.png)](https://github.com/clarenc122/CRYSTAL/releases/latest)
+![macOS](media/badges/macos.png)
+![Swift](media/badges/swift.png)
+![SwiftUI](media/badges/swiftui.png)
+![MIT](media/badges/mit.png)
 
 **English** · [简体中文](#中文)
 
 <div align="center">
 
-[![Download for macOS](https://badgen.net/badge/Download%20for%20macOS/CRYSTAL.DMG/7C5CFF?scale=2&icon=apple)](https://github.com/clarenc122/CRYSTAL/releases/latest/download/CRYSTAL-0.1.0-macos-arm64.dmg)
+[![Download for macOS](media/badges/download.png)](https://github.com/clarenc122/CRYSTAL/releases/latest/download/CRYSTAL-0.1.0-macos-arm64.dmg)
 
 **[Features](#whats-in-it)** · **[Install](#download)** · **[Privacy](#your-data)** · **[Build from source](#build)** · **[Roadmap](https://github.com/users/clarenc122/projects/1)** · **[License](#license)**
 
@@ -58,15 +57,15 @@ Two builds of the same 0.1.0 preview. Pick the install that suits you.
 
    Do not move the app to the Bin after that dialog. Right-click → **Open** only works on some macOS versions.
 
-**B · The one-click zip** — `CRYSTAL-0.1.0-oneclick.zip` (12 MB).
+**B · The one-click zip** — `CRYSTAL-0.1.0-oneclick.zip` (13 MB).
 
 1. Unzip.
 2. Double-click **安装 CRYSTAL.command**. It copies CRYSTAL into `/Applications`, clears the quarantine flag and opens the app — no Terminal typing. If macOS blocks the script itself the first time, right-click it and choose **Open**.
 
 Neither build is notarized: that needs a paid Developer ID certificate ($99/year), and this is a preview without one. With a certificate both paths collapse to a plain double-click; without one, one confirmation is the toll. Everything else — the player, the light field, the install disk — is identical in both.
 
-- Disk image SHA-256: `2c45b7da7636e660ed65acad31ec3256983a93af762f5a10db2a0bb480f7c3c3`
-- Zip SHA-256: `793d809f2e8f9cb288ce86ea913f92f0916610a8f238f669c2ab4284021f117a`
+- Disk image SHA-256: `190c41fbfeb767a064552a099b256ac386b6b5b12ccc08b87a9d8f81440062e9`
+- Zip SHA-256: `10726e2cffe3f59976240a0146c9e797a8892b3e4354be8c0e304ac9be25ff43`
 
 Check with `shasum -a 256 <file>`.
 

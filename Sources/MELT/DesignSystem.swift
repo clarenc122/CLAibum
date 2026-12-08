@@ -785,8 +785,27 @@ enum MeltBrandMarkStyle {
     case optical, monochrome, primary
 }
 
-/// Unified MELT brand identity using `MeltWaveMarkShape` across sidebar,
-/// control center, splash ignition, and menu bar icon.
+/// Three rounded bars taken from the app icon's equaliser glyph, used wherever
+/// the mark has to survive at 16 pt (menu bar, monochrome contexts).
+struct BrandBarsShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width, h = rect.height
+        let barW = w * 0.135
+        var p = Path()
+        func bar(_ cx: CGFloat, _ height: CGFloat) {
+            let r = barW / 2
+            p.addPath(Path(roundedRect: CGRect(x: cx - r, y: (h - height) / 2, width: barW, height: height),
+                           cornerRadius: r))
+        }
+        bar(w * 0.30, h * 0.44)
+        bar(w * 0.50, h * 0.80)
+        bar(w * 0.70, h * 0.44)
+        return p
+    }
+}
+
+/// Unified CRYSTAL brand identity: the app's own icon plate in the sidebar,
+/// control centre and transport dock, the bars glyph in the menu bar icon.
 struct MeltBrandMark: View {
     var iconSize: CGFloat = 24
     var showWordmark: Bool = true
@@ -797,40 +816,8 @@ struct MeltBrandMark: View {
         let colors = meltColors(scheme)
         let dark = scheme == .dark
         HStack(spacing: 9) {
-            ZStack {
-                if style == .primary {
-                    RoundedRectangle(cornerRadius: iconSize * 0.28, style: .continuous)
-                        .fill(LinearGradient(
-                            colors: [dark ? Color(white: 0.20) : Color(white: 0.94), dark ? Color(white: 0.10) : Color(white: 0.84)],
-                            startPoint: .topLeading, endPoint: .bottomTrailing
-                        ))
-                        .overlay(RoundedRectangle(cornerRadius: iconSize * 0.28, style: .continuous)
-                            .strokeBorder(.white.opacity(dark ? 0.24 : 0.72), lineWidth: 0.75))
-                }
-                CrystalMarkShape()
-                    .fill(
-                        LinearGradient(
-                            colors: style == .monochrome
-                                ? [colors.textPrimary, colors.textPrimary.opacity(0.82)]
-                                : (dark
-                                   ? [Color.white.opacity(0.95), Color(red: 0.82, green: 0.88, blue: 0.96).opacity(0.76)]
-                                   : [Color.black.opacity(0.86), Color(red: 0.22, green: 0.28, blue: 0.38).opacity(0.74)]),
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .padding(style == .primary ? iconSize * 0.20 : 0)
-                if style != .monochrome {
-                    CrystalMarkShape()
-                        .stroke(
-                            LinearGradient(colors: [.white.opacity(dark ? 0.65 : 0.85), .clear],
-                                           startPoint: .topLeading, endPoint: .bottomTrailing),
-                            lineWidth: max(0.55, iconSize * 0.025)
-                        )
-                        .padding(style == .primary ? iconSize * 0.20 : 0)
-                }
-            }
-            .frame(width: iconSize * (style == .primary ? 1.0 : 1.15), height: iconSize * (style == .primary ? 1.0 : 0.88))
+            brandGlyph(size: iconSize)
+                .frame(width: iconSize * 1.02, height: iconSize * 1.02)
 
             if showWordmark {
                 Text("CRYSTAL")
@@ -841,12 +828,28 @@ struct MeltBrandMark: View {
         }
     }
 
+    @ViewBuilder
+    private func brandGlyph(size: CGFloat) -> some View {
+        if style == .monochrome {
+            BrandBarsShape()
+                .fill(meltColors(scheme).textPrimary)
+                .frame(width: size * 0.86, height: size * 0.86)
+        } else if let plate = Bundle.main.image(forResource: "BrandIcon") {
+            Image(nsImage: plate)
+                .resizable()
+                .interpolation(.high)
+        } else {
+            BrandBarsShape()
+                .fill(meltColors(scheme).textPrimary)
+        }
+    }
+
     /// Generates crisp template NSImage for macOS MenuBarExtra.
     static func menuBarIcon(size: CGFloat = 17) -> NSImage {
         let imgSize = NSSize(width: size * 1.18, height: size)
         let img = NSImage(size: imgSize, flipped: true) { rect in
             let inset = rect.insetBy(dx: 1.5, dy: 2.0)
-            let cgPath = CrystalMarkShape().path(in: inset).cgPath
+            let cgPath = BrandBarsShape().path(in: inset).cgPath
             NSColor.black.setFill()
             if let ctx = NSGraphicsContext.current?.cgContext {
                 ctx.addPath(cgPath)
@@ -868,30 +871,17 @@ struct MeltCoreEmblem: View {
 
     var body: some View {
         let dark = scheme == .dark
-        let ink = dark ? Color.white : Color.black
-        ZStack {
-            CrystalMarkShape()
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            ink.opacity(dark ? 0.90 : 0.78),
-                            ink.opacity(dark ? 0.62 : 0.50)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-            CrystalMarkShape()
-                .stroke(
-                    LinearGradient(
-                        colors: [.white.opacity(dark ? 0.60 : 0.80), .clear],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 0.65
-                )
+        Group {
+            if let plate = Bundle.main.image(forResource: "BrandIcon") {
+                Image(nsImage: plate)
+                    .resizable()
+                    .interpolation(.high)
+            } else {
+                BrandBarsShape()
+                    .fill(dark ? Color.white : Color.black)
+            }
         }
-        .frame(width: size * 1.14, height: size * 0.86)
+        .frame(width: size * 1.0, height: size * 1.0)
         .shadow(color: .white.opacity(dark ? activeGlow * 0.25 : 0), radius: 6)
     }
 }
