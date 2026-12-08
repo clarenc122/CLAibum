@@ -21,7 +21,15 @@ MELT plays local audio files, browses them through a classic Cover Flow, and wra
 **[Download MELT 0.1.0](https://github.com/clarenc122/MELT/releases/latest)** — `MELT-0.1.0-macos-arm64.zip` (10.5 MB), Apple silicon, macOS 14 or newer.
 
 1. Unzip, drag `MELT.app` into `/Applications`.
-2. The build is ad-hoc signed and **not notarized**, so the first launch needs right-click → **Open** → **Open**, or once in Terminal: `xattr -dr com.apple.quarantine /Applications/MELT.app`. macOS will still say the developer cannot be verified — that is true, there is no Developer ID certificate on this build.
+2. Clear the download quarantine once, in Terminal:
+
+   ```sh
+   xattr -cr /Applications/MELT.app
+   ```
+
+   Without it, macOS refuses the first launch with **“MELT” is damaged and can't be opened** (sometimes “cannot be verified”). That message is Gatekeeper reacting to an ad-hoc signature, not a broken download — the app's own signature verifies with `codesign --verify --deep --strict`. Do not move it to the Bin; run the line above and open it normally. Right-click → **Open** only helps on some macOS versions.
+
+   The honest fix is notarization, which needs a paid Developer ID certificate. This build has none, so the one-line above is the cost of that.
 
 The zip's SHA-256 is `e2f5416a4996940aaab18320797444f80d1e8fd1e8da88971236472129b44928` if you want to check what you downloaded (`shasum -a 256`).
 
