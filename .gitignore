@@ -1,0 +1,19 @@
+# Build output
+.build/
+.swiftpm/
+MELT.app/
+*.xcuserdatad/
+
+# Local machine
+.DS_Store
+
+# Not part of the public repository: internal briefs, handoff notes and
+# private working copies. Kept on disk, never committed.
+AGENTS.md
+START-HERE.md
+PROMPT.txt
+PROMPT-ANTIGRAVITY.md
+VALIDATION.md
+Reference/
+Prototypes/
+Docs/TASTE-UPGRADE.md

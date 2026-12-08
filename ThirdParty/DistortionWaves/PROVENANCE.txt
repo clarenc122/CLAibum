@@ -1,0 +1,3 @@
+Source: https://github.com/bilalgursen/liquid-glass
+Commit: a8f7f3608a6c4983092f3701b661b8524d1cb525
+Files glass-wave-model.ts and glass-wave-renderer.ts copied unchanged, including embedded Jakub Antalik MIT notice. bridge.ts is MELT integration code. HTML bundle generated with esbuild.

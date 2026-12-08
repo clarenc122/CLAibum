@@ -1,0 +1,441 @@
+import SwiftUI
+import WebKit
+
+@MainActor final class OnlinePlayback: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
+    static let shared = OnlinePlayback()
+    @Published var current: AccountSong?
+    @Published var queue: [AccountSong] = []
+    @Published var playing = false
+    @Published var active = false
+    @Published var progress = 0.0
+    @Published var duration = 0.0
+    @Published var message: String?
+    @Published var artwork: [String: URL] = (UserDefaults.standard.dictionary(forKey: "albumArtwork.v3") as? [String: String] ?? [:]).compactMapValues(URL.init(string:))
+    func cacheArtwork(_ url: URL, for id: String) {
+        guard artwork[id] != url else { return }; artwork[id] = url
+        UserDefaults.standard.set(artwork.mapValues(\.absoluteString), forKey: "albumArtwork.v3")
+    }
+    @Published var webView: WKWebView?
+    @Published var showSource = false
+    @Published var loading = false
+    @Published var volume = 0.8
+    @Published var domLyrics: [String] = []
+    @Published var domLyricIndex: Int = -1
+    private var accountID: UUID?
+    private var providerID = "qq"
+    private var poll: Task<Void, Never>?
+    private var requestedPlay = false
+    private var detailTicks = 0
+    private var playAttempts = 0
+    private weak var localPlayer: Player?
+    private var playerStarted = false
+    private var selectionID = UUID()
+    private var lastProgress = 0.0
+    private var idleTicks = 0
+    private var endHandledFor: String?
+    private var seekLockUntil: Date = .distantPast
+    private var seekTarget: Double = 0
+    var index: Int { queue.firstIndex(where: { $0.id == current?.id }) ?? 0 }
+    func play(_ song: AccountSong, account: MusicAccount, local: Player, queue requested: [AccountSong]? = nil) {
+        let provider = account.providerID
+        guard provider == "qq" || provider == "netease" else {
+            message = tr("主页播放功能尚未接入", "Homepage playback isn't wired up yet.")
+            active = false; playing = false; loading = false
+            return
+        }
+        let url: URL
+        if provider == "netease" {
+            guard let songID = Self.neteaseSongID(song.url),
+                  let page = URL(string: "https://music.163.com/outchain/player?type=2&id=\(songID)&auto=1&height=66") else {
+                message = tr("无法识别这首歌的页面地址。", "Couldn't resolve that song's page.")
+                return
+            }
+            url = page
+        } else {
+            guard let direct = URL(string: song.url), direct.host == "y.qq.com" else {
+                message = tr("这个来源尚未接入主页播放。"); return
+            }
+            url = direct
+        }
+        providerID = provider
+        Self.trace("play song=\(song.title) url=\(song.url) queue=\(requested?.count ?? account.songs.count) reusedWebView=\(webView != nil)")
+        local.pause(); localPlayer = local; active = true
+        queue = requested?.isEmpty == false ? requested! : account.songs
+        current = song
+        progress = 0; duration = 0; playing = false; loading = true
+        domLyrics = []; domLyricIndex = -1
+        message = provider == "netease" ? tr("正在连接网易云音乐…", "Connecting to NetEase Cloud Music…") : tr("正在连接 QQ 音乐…")
+        requestedPlay = false; detailTicks = 0; playAttempts = 0; playerStarted = false; idleTicks = 0; lastProgress = 0; endHandledFor = nil
+        selectionID = UUID(); poll?.cancel(); snapshotSongID = nil; snapshotBody = nil
+        if accountID != account.id || webView == nil {
+            webView?.pauseAllMediaPlayback(completionHandler: nil)
+            let configuration = WKWebViewConfiguration()
+            configuration.websiteDataStore = WKWebsiteDataStore(forIdentifier: account.id)
+            // Playback is initiated only by a native play/skip gesture.
+            configuration.mediaTypesRequiringUserActionForPlayback = []
+            let view = WKWebView(frame: .zero, configuration: configuration)
+            view.navigationDelegate = self; view.uiDelegate = self
+            webView = view; accountID = account.id
+        }
+        webView?.pauseAllMediaPlayback(completionHandler: nil)
+        webView?.load(URLRequest(url: url))
+        poll = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(700))
+                guard !Task.isCancelled, let self else { return }
+                await self.sample()
+            }
+        }
+    }
+    func skip(_ delta: Int, local: Player) {
+        let next = index + delta
+        guard queue.indices.contains(next), let id = accountID, let account = MusicAccounts.shared.accounts.first(where: { $0.id == id }) else { return }
+        play(queue[next], account: account, local: local)
+    }
+    func select(_ index: Int, local: Player) {
+        guard queue.indices.contains(index), let id = accountID, let account = MusicAccounts.shared.accounts.first(where: { $0.id == id }) else { return }
+        play(queue[index], account: account, local: local)
+    }
+    func pause() {
+        if providerID == "netease" {
+            webView?.evaluateJavaScript(Self.neteasePauseScript, completionHandler: nil)
+        }
+        webView?.pauseAllMediaPlayback(completionHandler: nil)
+        playing = false
+    }
+    func stopForLocal() {
+        poll?.cancel()
+        poll = nil
+        pause()
+        loading = false
+        active = false
+    }
+    func toggle() {
+        guard let webView else { return }
+        if playing {
+            if providerID == "netease" {
+                Task { _ = try? await webView.evaluateJavaScript(Self.neteasePauseScript) }
+                playing = false
+            } else { pause() }
+            return
+        }
+        Task { _ = try? await webView.evaluateJavaScript(activePlayScript) }
+    }
+    func setVolume(_ value: Double) {
+        volume = min(1, max(0, value))
+        webView?.evaluateJavaScript("document.querySelectorAll('audio,video').forEach(e => e.volume = \(volume))", completionHandler: nil)
+    }
+    func seek(_ value: Double) {
+        guard value.isFinite else { return }
+        let target = duration > 0 ? min(duration, max(0, value)) : max(0, value)
+        // Paint the thumb and clocks immediately; lock briefly so stale polling
+        // ticks cannot snap progress backward while WebKit seeks.
+        seekTarget = target
+        seekLockUntil = Date().addingTimeInterval(1.1)
+        progress = target
+        let script = """
+        (() => {
+          const target = \(target);
+          const docs = [document];
+          for (const frame of document.querySelectorAll('iframe')) {
+            try { if (frame.contentDocument) docs.push(frame.contentDocument) } catch (_) {}
+          }
+          for (const doc of docs) {
+            doc.querySelectorAll('audio,video').forEach(e => {
+              try { e.currentTime = target } catch (_) {}
+            });
+          }
+        })()
+        """
+        webView?.evaluateJavaScript(script, completionHandler: nil)
+    }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { /* Wait for actual media progress before clearing loading. */ }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { if (error as NSError).code != NSURLErrorCancelled { loading = false; message = tr("连接失败，请打开平台播放页重试。") } }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { playing = false; message = tr("平台播放进程已停止，请重新选择歌曲。") }
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = navigationAction.request.url, url.scheme == "https",
+           ["y.qq.com", "music.163.com"].contains(url.host ?? "") { webView.load(navigationAction.request) }
+        return nil
+    }
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        guard let url = action.request.url, ["https", "about", "blob"].contains(url.scheme ?? "") else { decisionHandler(.cancel); return }
+        decisionHandler(.allow)
+    }
+    private var snapshotSongID: String?
+    private var snapshotBody: String?
+    /// The title is baked into the page probe; build it once per song instead of
+    /// re-encoding and re-sending a fresh string twice a second.
+    private func snapshotScript(for song: AccountSong) -> String {
+        let key = providerID + "|" + song.id
+        if snapshotSongID == key, let snapshotBody { return snapshotBody }
+        let encoded = (try? JSONEncoder().encode(song.title)).flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
+        let template = providerID == "netease" ? Self.neteaseSnapshotScript : Self.snapshotScript
+        let body = template.replacingOccurrences(of: "__TITLE__", with: encoded)
+        snapshotSongID = key; snapshotBody = body
+        return body
+    }
+    static var traceEnabled = ProcessInfo.processInfo.environment["MELT_TRACE_PLAY"] != nil
+    static func trace(_ message: String) {
+        guard traceEnabled else { return }
+        FileHandle.standardError.write(("[melt] " + message + "\n").data(using: .utf8)!)
+    }
+
+    private var statusDeadline: Task<Void, Never>?
+
+    /// TSA-089: show a notice briefly, then clear it so the dock stays intact.
+    private func flashStatus(_ text: String) {
+        if message != text { message = text }
+        statusDeadline?.cancel()
+        let generation = selectionID
+        statusDeadline = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 6_500_000_000)
+            guard !Task.isCancelled, let self, self.selectionID == generation else { return }
+            if self.message == text { self.message = nil }
+        }
+    }
+
+    private func sample() async {
+        guard let webView, let song = current, active else { return }
+        if providerID == "netease" { await sampleNetease(webView, song); return }
+        let generation = selectionID
+        do {
+            let script = snapshotScript(for: song)
+            guard let result = try await webView.evaluateJavaScript(script) as? [String: Any], generation == selectionID else { return }
+            Self.trace("tick path=\(webView.url?.path ?? "-") matches=\(result["matches"] ?? "nil") ready=\(result["ready"] ?? "nil") time=\(result["time"] ?? "nil") dur=\(result["duration"] ?? "nil") playing=\(result["playing"] ?? "nil") msg=\(message ?? "-")")
+            if let raw = result["artwork"] as? String, let url = URL(string: raw), url.scheme == "https" { cacheArtwork(url, for: song.id) }
+            let path = webView.url?.path ?? ""
+            if path.contains("/songDetail/") {
+                detailTicks += 1
+                if (result["login"] as? Bool) == true {
+                    loading = false
+                    // TSA-089: a short-lived notice, never a permanent dock banner.
+                    flashStatus(tr("请在平台播放页登录 QQ 音乐后重试。", "Sign in to QQ Music in the platform player, then try again."))
+                    return
+                }
+                // Clicking play must not wait for cover art: the detail page
+                // paints its artwork late (sometimes never, when it is set as a
+                // CSS background), and gating on it meant nothing ever played.
+                if (result["playable"] as? Bool) == true, playAttempts < 8,
+                   detailTicks == 1 || detailTicks % 3 == 0 {
+                    playAttempts += 1
+                    requestedPlay = true
+                    let outcome = (try? await webView.evaluateJavaScript(Self.playScript)).map { "\($0 ?? "nil")" } ?? "error"
+                    Self.trace("click play \(playAttempts) -> \(outcome)")
+                }
+                if detailTicks > 60 {
+                    loading = false
+                    message = tr("平台未开始播放，请展开平台播放页查看提示。", "Playback did not start — open the platform player for details.")
+                }
+                return
+            }
+            guard path.hasSuffix("/player") else { return }
+            guard result["matches"] as? Bool == true else { return }
+            if !playerStarted {
+                playerStarted = true
+                _ = try await webView.evaluateJavaScript(Self.playScript)
+                setVolume(volume)
+            }
+            let time = result["time"] as? Double ?? 0
+            duration = result["duration"] as? Double ?? duration
+            playing = result["playing"] as? Bool ?? false
+            if Date() < seekLockUntil && abs(time - seekTarget) > 1.5 {
+                progress = seekTarget
+            } else {
+                progress = time
+            }
+            if time > lastProgress { message = nil; loading = false; idleTicks = 0 }
+            else if !playing && progress == 0 { idleTicks += 1 }
+            lastProgress = time
+            if idleTicks > 30 { message = tr("播放尚未开始。请打开平台播放页查看登录、版权或会员提示。") }
+            if let rawLyrics = result["lyrics"] as? [String], !rawLyrics.isEmpty, domLyrics != rawLyrics {
+                domLyrics = rawLyrics
+            }
+            if let lIdx = result["lyricIndex"] as? Int, domLyricIndex != lIdx {
+                domLyricIndex = lIdx
+            }
+            let finished = (result["ended"] as? Bool == true)
+                || (duration > 1 && time >= duration - 0.55 && (result["playing"] as? Bool) != true)
+            if finished, endHandledFor != song.id {
+                endHandledFor = song.id
+                playing = false
+                if let localPlayer, !queue.isEmpty {
+                    if index + 1 < queue.count { skip(1, local: localPlayer) }
+                    else { select(0, local: localPlayer) }
+                }
+            }
+        } catch {
+            Self.trace("js error \(error.localizedDescription)")
+            if !loading { message = tr("正在等待平台播放器响应…") }
+        }
+    }
+    /// Pulls the numeric song id out of any NetEase link shape.
+    static func neteaseSongID(_ raw: String) -> String? {
+        guard let range = raw.range(of: "id=") else { return nil }
+        let tail = raw[range.upperBound...]
+        let digits = tail.prefix { $0.isNumber }
+        return digits.isEmpty ? nil : String(digits)
+    }
+
+    private var activePlayScript: String {
+        providerID == "netease" ? Self.neteasePlayScript : Self.playScript
+    }
+
+    private func sampleNetease(_ webView: WKWebView, _ song: AccountSong) async {
+        let generation = selectionID
+        do {
+            guard let result = try await webView.evaluateJavaScript(snapshotScript(for: song)) as? [String: Any],
+                  generation == selectionID else { return }
+            let remaining = result["remaining"] as? Double ?? -1
+            let reported = result["playing"] as? Bool ?? false
+            Self.trace("ne tick remaining=\(remaining) playing=\(reported) attempts=\(playAttempts)")
+
+            // The official embed plays through a detached media element, so the
+            // countdown is the only honest clock it exposes.
+            if remaining >= 0 {
+                if duration == 0 || remaining > duration { duration = remaining }
+                if reported || remaining < duration { playing = true }
+                let computed = max(0, duration - remaining)
+                if Date() < seekLockUntil && abs(computed - seekTarget) > 1.5 {
+                    progress = seekTarget
+                } else {
+                    progress = computed
+                }
+                loading = false
+                if message != nil, progress > 0 { message = nil }
+                if !reported, remaining == duration, playAttempts < 3 {
+                    playAttempts += 1
+                    _ = try? await webView.evaluateJavaScript(Self.neteasePlayScript)
+                }
+                let finished = remaining <= 0.5 || (reported == false && progress >= duration - 1 && duration > 2)
+                if finished, endHandledFor != song.id {
+                    endHandledFor = song.id
+                    playing = false
+                    if let localPlayer, index + 1 < queue.count { skip(1, local: localPlayer) }
+                }
+                return
+            }
+
+            detailTicks += 1
+            if detailTicks % 5 == 1, playAttempts < 6 {
+                playAttempts += 1
+                _ = try? await webView.evaluateJavaScript(Self.neteasePlayScript)
+            }
+            if detailTicks > 25 {
+                loading = false
+                if message == nil {
+                    message = tr("官方外链播放器没有开始播放，这首歌可能限制了外链试听。",
+                                 "The official embed didn't start; this track may not allow embedded playback.")
+                }
+            }
+        } catch {
+            Self.trace("ne js error \(error.localizedDescription)")
+        }
+    }
+
+    private static let neteasePlayScript = #"""
+    (() => {
+      const play = document.querySelector('#play, .play-sm, [data-action="play"]');
+      if (play) { play.click(); return 'play' }
+      return 'none'
+    })()
+    """#
+    private static let neteasePauseScript = #"""
+    (() => {
+      const pause = document.querySelector('#pause, .pause-sm, [data-action="pause"]');
+      if (pause) { pause.click(); return 'pause' }
+      return 'none'
+    })()
+    """#
+    private static let neteaseSnapshotScript = #"""
+    (() => {
+      const title = __TITLE__;
+      const body = document.body ? document.body.innerText.replace(/\s+/g, ' ') : '';
+      const clock = body.match(/(\d{1,2}):(\d{2})(?!.*\d{1,2}:\d{2})/);
+      const remaining = clock ? Number(clock[1]) * 60 + Number(clock[2]) : -1;
+      const pauseShown = !!document.querySelector('#pause, .pause-sm');
+      const pauseHidden = !!document.querySelector('#pause.f-hide, .pause-sm.f-hide');
+      const playing = pauseShown && !pauseHidden;
+      const matches = body.indexOf(title) >= 0;
+      return { matches, artwork: '', remaining, playing, title: body.slice(0, 90) };
+    })()
+    """#
+    private static let playScript = #"""
+    (() => {
+      const visible = e => e.getClientRects().length > 0;
+      const wants = ['开始播放', '播放', '立即播放', '继续播放'];
+      const nodes = [...document.querySelectorAll('a,button,div[role="button"],span')]
+        .filter(e => visible(e) && wants.includes(e.textContent.trim()));
+      const button = nodes.find(e => e.textContent.trim() === '开始播放') || nodes[nodes.length - 1];
+      if (button) { button.click(); return 'text:' + button.textContent.trim(); }
+      const bar = document.querySelector('.btn_play, .player__btn--play, [class*="btn_play"], [class*="play_btn"], [class*="btn-play"]');
+      if (bar) { bar.click(); return 'class'; }
+      const media = [...document.querySelectorAll('audio,video')];
+      if (media.length) { media.forEach(e => { try { e.play(); } catch (_) {} }); return 'media'; }
+      return 'none';
+    })()
+    """#
+    private static let snapshotScript = #"""
+    (() => {
+      const clean = e => { const src = e.currentSrc || e.src || ''; return !/logo|favicon|icon|sprite|avatar|default|placeholder|loading/i.test(src + ' ' + (e.className || '')); };
+      const title = __TITLE__;
+      const detail = location.pathname.includes('/songDetail/');
+      const media = [...document.querySelectorAll('audio,video')].find(e => Number.isFinite(e.duration) && e.duration > 0);
+      // The artwork / match lookup walks the DOM; do it once per page instead
+      // of on every tick.
+      const cache = window.__meltSnapshot || (window.__meltSnapshot = {});
+      if (cache.title !== title || !cache.ready) {
+        const meta = navigator.mediaSession && navigator.mediaSession.metadata;
+        const square = e => e.naturalWidth >= 300 && Math.abs(e.naturalWidth / e.naturalHeight - 1) < 0.15 && clean(e);
+        const img = [...document.images].find(e => e.alt === title && e.naturalWidth >= 200 && clean(e))
+          || document.querySelector('a[href*="/albumDetail/"] img')
+          || [...document.images].filter(square).sort((a, b) => b.naturalWidth - a.naturalWidth)[0];
+        const matches = detail || (meta && meta.title === title)
+          || [...document.querySelectorAll('a')].some(e => e.textContent.trim() === title && /歌曲名/.test(e.parentElement ? e.parentElement.textContent : ''));
+        cache.title = title;
+        cache.ready = !!img;
+        cache.matches = !!matches;
+        cache.art = detail
+          ? ((img && (img.currentSrc || img.src)) || '')
+          : (matches ? ((meta && meta.artwork && meta.artwork[0] && meta.artwork[0].src) || (img && (img.currentSrc || img.src)) || '') : '');
+      }
+      let playable = false, login = false;
+      if (detail) {
+        const visible = e => e.getClientRects().length > 0;
+        const wants = ['开始播放', '播放', '立即播放', '继续播放'];
+        playable = [...document.querySelectorAll('a,button,div[role="button"],span')]
+          .some(e => visible(e) && wants.includes(e.textContent.trim()));
+        const gate = document.querySelector('.popup, .modal, [class*="login"], [class*="Login"]');
+        login = /登录|扫码/.test((gate && gate.textContent) || '');
+      }
+      let time = 0, duration = 0, playing = false;
+      const ended = media ? !!media.ended : false;
+      if (media) {
+        time = media.currentTime || 0;
+        duration = media.duration || 0;
+        playing = !media.paused && !ended;
+      } else {
+        // Fallback only when the page exposes no media element: reading
+        // innerText forces a full layout, so it must not run every tick.
+        const timers = document.body.innerText.match(/\d{1,3}:\d{2}\s*\/\s*\d{1,3}:\d{2}/g);
+        const values = (timers && timers.length ? timers[timers.length - 1] : '0:00/0:00')
+          .split('/').map(t => t.trim().split(':').reduce((n, x) => n * 60 + Number(x), 0));
+        time = values[0] || 0; duration = values[1] || 0;
+        const paused = [...document.querySelectorAll('a,button')].some(e => e.getClientRects().length && e.textContent.trim() === '暂停');
+        playing = paused && time > 0;
+      }
+      const lrcNodes = [...document.querySelectorAll('#qrc_ctn p, .song_info__lyric p, [class*="lyric"] p')];
+      if ((!cache.lyrics || !cache.lyrics.length || cache.lyricTitle !== title) && lrcNodes.length) {
+        const parsed = lrcNodes.map(n => (n.textContent || '').trim()).filter(t => t && !/^加载歌词/.test(t)).slice(0, 200);
+        if (parsed.length > 1) { cache.lyrics = parsed; cache.lyricTitle = title; }
+      }
+      const lyricIndex = lrcNodes.findIndex(n => /\bon\b|active|current/i.test(n.className || ''));
+      return { matches: cache.matches, artwork: cache.art, ready: cache.ready, playable, login, time, duration, playing, ended, lyrics: cache.lyrics || [], lyricIndex };
+    })()
+    """#
+}
+
+struct OnlineSurface: NSViewRepresentable {
+    let webView: WKWebView
+    func makeNSView(context: Context) -> WKWebView { webView }
+    func updateNSView(_ view: WKWebView, context: Context) {}
+}

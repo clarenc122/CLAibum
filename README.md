@@ -1,0 +1,113 @@
+# MELT
+
+A native macOS music player built with Swift 6 and SwiftUI, and an experiment in what "glass" and "light" can mean on the Mac: a spatial listening room rather than a list of songs.
+
+MELT plays local audio files, browses them through a classic Cover Flow, and wraps the window in one continuous atmospheric light field derived from whatever album is on screen. It is a personal project, currently at **0.1.0 preview** — real code, real builds, no mockups.
+
+> MELT 是一个用 Swift 6 + SwiftUI 写的原生 macOS 音乐播放器。它播放本地音频、用 Cover Flow 浏览专辑，并让整扇窗口被当前封面的光场包围。
+
+---
+
+## What's in it
+
+- **Cover Flow** — 3D perspective browsing with inertia, snapping, reflections and a contact shadow. Keyboard, trackpad and drag all drive the same selection.
+- **One light field, one window** — the album cover is the light source. Near field sits on the artwork, mid field builds the room, far field restores the deep base colour. Sidebar, content and transport share the same coordinates, so there is no seam where the column ends.
+- **CRYSTALLINE glass** — panels use the native `glassEffect` (macOS 26) plus our own rim optics: a Fresnel-weighted angular rim, an inner meniscus for thickness, and a sheen confined to the top edge. Transparency is separated from content opacity, so text and controls never fade when you tune the glass.
+- **Physical particles** — a fixed-pool simulation with a curl-noise flow field and pointer displacement. Particles drift, gently part around the cursor and spring back; the album itself can be rendered as a dense particle mosaic in the immersive stage.
+- **Immersive stage** — a full-window room with particle lyrics, artwork and atmosphere layouts.
+- **MELT IGNITION** — an optional title sequence that hands off to the live player instead of gating startup.
+- **Settings built like System Settings** — master switches hide their dependent controls; advanced optical parameters live behind disclosure groups instead of a wall of sliders.
+- **An honest service layer** — platform playback happens in a `WKWebView` against the page you are already logged into. No credentials, tokens or cookies are stored in this repository, and nothing is read from a private endpoint.
+
+## Requirements
+
+- macOS 14 or newer (macOS 26 recommended for the native glass path; older systems fall back to a material approximation).
+- Swift 6 toolchain. Only Command Line Tools are needed — this project builds without full Xcode.
+
+## Build
+
+```sh
+./build.sh
+```
+
+Produces `MELT.app` in the repository root, ad-hoc signed (`codesign -s -`). It is not notarized and not a distribution build.
+
+The script builds against `/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk` with `-DMELT_PORTABLE`. That flag selects the atomic JSON store instead of SwiftData, because the Command Line Tools toolchain has no SwiftData macro plugin. If your SDK path differs, edit `SDK=` at the top of the script.
+
+With full Xcode, `open Package.swift` also works; that path uses the SwiftData-backed store.
+
+## Verify
+
+```sh
+./verify.sh
+```
+
+Compiles the pure-math and simulation modules together with `Tests/RegressionVerify.swift` and runs the assertions — currently **89 checks**: optics and light-field math, spring behaviour and spring-back of the particle pool, pointer displacement, theme and motion guards, queue and playlist edge cases. This is the project's regression gate, not XCTest.
+
+The `Tests/MELTTests` target is real XCTest and only runs with full Xcode (`swift test`); the Command Line Tools toolchain has no XCTest module, which is why `verify.sh` exists.
+
+## Run
+
+```sh
+open MELT.app
+```
+
+Data lives in `~/Library/Application Support/MELT/`. Deleting that folder resets the library; your audio files are never touched — MELT stores paths, it does not copy or move music.
+
+### Development hooks
+
+Useful for reaching a specific screen without clicking:
+
+| Variable | Effect |
+|---|---|
+| `MELT_IGNITION_OFF=1` | Skip the title sequence |
+| `MELT_PLAY_FIRST=1` | Start playing the first track immediately |
+| `MELT_NO_AUTOHIDE=1` | Keep the transport bar visible |
+| `MELT_SECTION=主页\|资料库\|黑胶\|音乐服务` | Open on a given page |
+| `MELT_OPEN_SETTINGS=1`, `MELT_SETTINGS_TAB=…` | Open settings on a tab |
+| `MELT_IMMERSIVE=1`, `MELT_IMMERSIVE_LAYOUT=particleLyrics\|artwork\|atmosphere` | Enter the immersive stage |
+| `MELT_LANGUAGE_MENU=1` | Show the language menu |
+
+## Architecture
+
+```
+Sources/MELT/
+  MELTApp.swift                window, layout, page routing, env hooks
+  DesignSystem.swift           tokens, material resolution, glass surfaces, light field, particles
+  AuraField.swift              light-field math: falloff, luminance, exposure, spring, colour memory
+  CrystalOptics.swift          thickness profile, bevel AA, Fresnel, curvature, rim alpha
+  Effects/ParticleFlow.swift   value noise, curl field, pointer push, fixed-pool simulation
+  ImmersiveSpace.swift         immersive stage, particle album rendering
+  LightLab.swift               live optical preview bench used by settings
+  Services.swift               settings tabs, control centre
+  GlassNavigation.swift        sidebar
+  ListeningHome.swift          Cover Flow
+  Effects/QuietTransport.swift transport bar, queue
+  LegalDocs.swift              in-app legal and privacy copy
+Tests/RegressionVerify.swift   assertion harness
+ThirdParty/                    vendored MIT sources with provenance
+```
+
+Two rules the code tries to keep: everything visual is drawn from shared tokens, and every continuous effect can start, pause, resume and stop. When the window is hidden, the work stops.
+
+## Status and known gaps
+
+This is a preview, not a finished product.
+
+- Cover Flow inertia and the elastic press response exist but are not yet tuned against a physical trackpad.
+- The brand mark is a Swift path today; a full vector asset set (app icon, splash, dock core) is still in progress.
+- Ad-hoc signature only: Gatekeeper will warn, and there is no auto-update.
+- Platform pages change without notice, so the web layer is best-effort and will occasionally need a fix.
+- Light and glass are tuned on Apple silicon; Intel Macs have not been profiled.
+
+## Third-party
+
+- [liquid-glass](https://github.com/bilalgursen/liquid-glass) — MIT, Copyright (c) 2026 Jakub Antalik. Its glass-wave model and renderer are vendored under `ThirdParty/DistortionWaves` with provenance; see `LICENSE` and `ThirdParty/LibrariesDev-MIT.txt`.
+
+## Legal
+
+MELT does not provide, host, search for or download music, and does not circumvent any paywall, DRM or regional restriction. Platform playback runs inside the vendor's own web page with your own session, the same as a browser. Local files stay local. Voice search is processed on-device; nothing is uploaded. Not affiliated with Apple, Tencent, NetEase or any streaming service.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

@@ -1,0 +1,168 @@
+import SwiftUI
+import AVFoundation
+import MediaPlayer
+#if !MELT_PORTABLE
+import SwiftData
+#endif
+import UniformTypeIdentifiers
+
+@MainActor @Observable final class Player {
+    var current: Track?
+    var playing = false
+    var progress = 0.0
+    var duration = 0.0
+    var volume: Double = 0.8 { didSet { audio.volume = Float(volume) } }
+    var shuffle = false { didSet { if shuffle != oldValue { reorderRemaining() } } }
+    private var orderedQueue: [Track] = []
+    private var wantsPlayback = false
+    private var reportedError: String?
+    var saveLibrary: (() throws -> Void)?
+    var queue: [Track] = []
+    var state = QueueState()
+    var error: String?
+    var importing = false
+    var shouldStopOnAutomaticTrackEnd: (() -> Bool)?
+    private let audio = AVPlayer()
+    private var observer: Any?
+    private var ending: NSObjectProtocol?
+    init() {
+        audio.volume = 0.8
+        observer = audio.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] time in
+            Task { @MainActor in
+                guard let self else { return }
+                let seconds = time.seconds.isFinite ? time.seconds : 0
+                if abs(seconds - self.progress) > 0.01 { self.progress = seconds }
+                let running = self.audio.timeControlStatus == .playing
+                if running != self.playing { self.playing = running }
+                if let d = self.audio.currentItem?.duration.seconds, d.isFinite, abs(d - self.duration) > 0.01 { self.duration = d }
+                if let e = self.audio.currentItem?.error, self.reportedError != e.localizedDescription { self.reportedError = e.localizedDescription; self.error = e.localizedDescription; self.pause() }
+                self.publish()
+            }
+        }
+        ending = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] note in
+            let item = note.object as? AVPlayerItem
+            MainActor.assumeIsolated {
+                guard let self, item === self.audio.currentItem else { return }
+                self.next(automatic: true)
+            }
+        }
+        MPRemoteCommandCenter.shared().playCommand.addTarget { [weak self] _ in Task { @MainActor in self?.resume() }; return .success }
+        MPRemoteCommandCenter.shared().pauseCommand.addTarget { [weak self] _ in Task { @MainActor in self?.pause() }; return .success }
+        MPRemoteCommandCenter.shared().nextTrackCommand.addTarget { [weak self] _ in Task { @MainActor in self?.next() }; return .success }
+        MPRemoteCommandCenter.shared().previousTrackCommand.addTarget { [weak self] _ in Task { @MainActor in self?.previous() }; return .success }
+    }
+    func play(_ track: Track, in tracks: [Track]? = nil) {
+        guard FileManager.default.fileExists(atPath: track.path) else { error = localized("文件已移动或删除，请重新导入。"); return }
+        if let tracks {
+            orderedQueue = tracks
+            if shuffle { queue = [track] + tracks.filter { $0.id != track.id }.shuffled() }
+            else { queue = tracks }
+        }
+        if !queue.contains(where: { $0.id == track.id }) { queue.append(track); orderedQueue.append(track) }
+        state.ids = queue.map(\.id)
+        play(at: queue.firstIndex(where: { $0.id == track.id }) ?? 0)
+    }
+    func play(at index: Int) {
+        guard queue.indices.contains(index) else { return }
+        let track = queue[index]
+        guard FileManager.default.fileExists(atPath: track.path) else { pause(); error = localized("文件已移动或删除，请重新导入。"); return }
+        state.index = index; current = track; track.lastPlayed = Date(); progress = 0; duration = track.duration
+        reportedError = nil
+        do { try saveLibrary?() } catch { self.error = error.localizedDescription }
+        audio.replaceCurrentItem(with: AVPlayerItem(url: URL(fileURLWithPath: track.path)))
+        wantsPlayback = true; audio.play()
+    }
+    func resume() {
+        if current == nil { if !queue.isEmpty { play(at: 0) }; return }
+        if duration > 0 && progress >= duration - 0.05 { seek(0) }
+        wantsPlayback = true; audio.play()
+    }
+    func pause() { wantsPlayback = false; audio.pause(); playing = false; publish() }
+    func toggle() { (playing || wantsPlayback) ? pause() : resume() }
+    func seek(_ value: Double) {
+        guard current != nil, value.isFinite else { return }
+        let target = max(0, min(duration, value))
+        audio.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero); progress = target
+    }
+    func next(automatic: Bool = false) {
+        if automatic, shouldStopOnAutomaticTrackEnd?() == true {
+            pause()
+            return
+        }
+        let oldIndex = state.index
+        if state.advance(automatic: automatic) != nil { play(at: state.index) }
+        else { state.index = oldIndex; if automatic { pause(); seek(0) } }
+    }
+    func previous() {
+        if progress > 3 { seek(0); return }
+        guard !queue.isEmpty else { return }
+        let index = state.index > 0 ? state.index - 1 : (state.repeatMode == .all ? queue.count - 1 : 0)
+        play(at: index)
+    }
+    func enqueue(_ track: Track) { queue.append(track); orderedQueue.append(track); state.ids = queue.map(\.id) }
+    func remove(at index: Int) {
+        guard queue.indices.contains(index), current == nil || index != state.index else { return }
+        let removed = queue.remove(at: index)
+        if let original = orderedQueue.firstIndex(where: { $0.id == removed.id }) { orderedQueue.remove(at: original) }
+        if index < state.index { state.index -= 1 }; state.ids = queue.map(\.id)
+        state.index = min(state.index, max(0, queue.count - 1))
+    }
+    private func reorderRemaining() {
+        let split = current == nil ? 0 : min(queue.count, state.index + 1)
+        let prefix = Array(queue.prefix(split)); var tail = Array(queue.dropFirst(split))
+        if shuffle { tail.shuffle() }
+        else { tail.sort { left, right in (orderedQueue.firstIndex(where: { $0.id == left.id }) ?? 0) < (orderedQueue.firstIndex(where: { $0.id == right.id }) ?? 0) } }
+        queue = prefix + tail; state.ids = queue.map(\.id)
+    }
+    private var lastPublished = Date.distantPast
+    private var publishedTrack: String?
+    private var publishedPlaying: Bool?
+    /// The media bridge is an XPC round trip; talking to it four times a second
+    /// for a clock nobody reads at that rate is pure overhead. Update it on
+    /// state changes, and otherwise about once a second.
+    private func publish(force: Bool = false) {
+        guard let t = current else { return }
+        let changed = t.id != publishedTrack || playing != publishedPlaying
+        guard force || changed || Date().timeIntervalSince(lastPublished) > 1.0 else { return }
+        lastPublished = Date(); publishedTrack = t.id; publishedPlaying = playing
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = [MPMediaItemPropertyTitle: t.title, MPMediaItemPropertyArtist: t.artist, MPMediaItemPropertyPlaybackDuration: duration, MPNowPlayingInfoPropertyElapsedPlaybackTime: progress, MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0]
+        MPNowPlayingInfoCenter.default().playbackState = playing ? .playing : .paused
+    }
+    func importFiles(context: ModelContext) {
+        guard !importing else { return }
+        let panel = NSOpenPanel(); panel.allowsMultipleSelection = true; panel.allowedContentTypes = [.audio]
+        guard panel.runModal() == .OK else { return }
+        let urls = panel.urls
+        importing = true
+        Task {
+            defer { importing = false }
+            for url in urls {
+                do {
+                    let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+                    let identity = path
+                    #if MELT_PORTABLE
+                    if context.tracks.contains(where: { $0.id == identity }) { continue }
+                    #else
+                    if try !context.fetch(FetchDescriptor<Track>(predicate: #Predicate { $0.id == identity })).isEmpty { continue }
+                    #endif
+                    let asset = AVURLAsset(url: url)
+                    let duration = try await asset.load(.duration).seconds
+                    guard duration.isFinite, duration > 0 else { throw NSError(domain: "MELT.Import", code: 1, userInfo: [NSLocalizedDescriptionKey: localized("无法读取此音频文件。")]) }
+                    let metadata = try await asset.load(.commonMetadata)
+                    var title = url.deletingPathExtension().lastPathComponent; var artist = tr("未知艺术家"); var album = tr("未命名专辑"); var artwork: Data?
+                    for item in metadata {
+                        switch item.commonKey {
+                        case .commonKeyTitle: title = try await item.load(.stringValue) ?? title
+                        case .commonKeyArtist: artist = try await item.load(.stringValue) ?? artist
+                        case .commonKeyAlbumName: album = try await item.load(.stringValue) ?? album
+                        case .commonKeyArtwork: artwork = try await item.load(.dataValue)
+                        default: break
+                        }
+                    }
+                    context.insert(Track(path: path, title: title, artist: artist, album: album, duration: duration, artwork: artwork))
+                    try context.save()
+                } catch { self.error = tr("导入 \(url.lastPathComponent) 失败：\(error.localizedDescription)", "Couldn't import \(url.lastPathComponent): \(error.localizedDescription)") }
+            }
+        }
+    }
+}

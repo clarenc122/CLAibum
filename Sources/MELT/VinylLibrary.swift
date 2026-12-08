@@ -1,0 +1,115 @@
+import AppKit
+
+/// One playable track inside a vinyl sleeve.
+struct VinylTrack: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let artist: String
+    let album: String
+    let urlString: String?
+    let localPath: String?
+    let providerID: String
+    let accountID: UUID?
+
+    var accountSong: AccountSong? {
+        guard let urlString else { return nil }
+        return AccountSong(title: title, url: urlString, artist: artist, album: album)
+    }
+}
+
+/// A physical-style album in the vinyl room. Artwork is either a remote URL
+/// (authorised provider artwork) or embedded local artwork.
+struct VinylAlbum: Identifiable {
+    let id: String
+    let title: String
+    var artist: String
+    let providerID: String
+    let accountID: UUID?
+    let tracks: [VinylTrack]
+    let artworkURL: URL?
+    let artworkData: Data?
+    let dominantColor: NSColor
+
+    var primaryTrack: VinylTrack? { tracks.first }
+    var sourceName: String {
+        switch providerID {
+        case "qq": return "QQ Music"
+        case "netease": return "NetEase Cloud Music"
+        case "kugou": return "Kugou Music"
+        case "soda": return "Soda Music"
+        case "apple": return "Apple Music"
+        default: return "Local Music"
+        }
+    }
+}
+
+@MainActor
+enum VinylLibrary {
+    static func makeAlbums() -> [VinylAlbum] {
+        var result: [VinylAlbum] = []
+        for account in MusicAccounts.shared.accounts where !account.songs.isEmpty {
+            guard account.providerID == "qq" else { continue }
+            var groups: [String: [AccountSong]] = [:]
+            for song in account.songs {
+                let title = song.album.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !title.isEmpty, !title.hasPrefix("未知") else { continue }
+                let key = "\(title)\u{0}\(song.artist)"
+                groups[key, default: []].append(song)
+            }
+            for (_, songs) in groups {
+                guard let first = songs.first else { continue }
+                result.append(VinylAlbum(
+                    id: "\(account.id.uuidString)|\(first.album)|\(first.artist)",
+                    title: first.album,
+                    artist: first.artist,
+                    providerID: account.providerID,
+                    accountID: account.id,
+                    tracks: songs.map {
+                        VinylTrack(id: $0.id, title: $0.title, artist: $0.artist, album: $0.album,
+                                   urlString: $0.url, localPath: nil,
+                                   providerID: account.providerID, accountID: account.id)
+                    },
+                    artworkURL: OnlinePlayback.shared.artwork[first.id],
+                    artworkData: nil,
+                    dominantColor: .white
+                ))
+            }
+        }
+
+        var localGroups: [String: [Track]] = [:]
+        for track in LocalLibrary.tracks {
+            let album = track.album.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !album.isEmpty, album != "未命名专辑" else { continue }
+            localGroups["\(album)\u{0}\(track.artist)", default: []].append(track)
+        }
+        for (_, tracks) in localGroups {
+            guard let first = tracks.first else { continue }
+            result.append(VinylAlbum(
+                id: "local|\(first.album)|\(first.artist)",
+                title: first.album,
+                artist: first.artist,
+                providerID: "local",
+                accountID: nil,
+                tracks: tracks.map {
+                    VinylTrack(id: $0.id, title: $0.title, artist: $0.artist, album: $0.album,
+                               urlString: nil, localPath: $0.path,
+                               providerID: "local", accountID: nil)
+                },
+                artworkURL: nil,
+                artworkData: first.artwork,
+                dominantColor: .white
+            ))
+        }
+        result.shuffle()
+        return result
+    }
+}
+
+/// Local library bridge: keeps the vinyl room independent from SwiftData
+/// plumbing while still reading the user's real local tracks.
+@MainActor
+enum LocalLibrary {
+    static var provider: (() -> [Track])?
+
+    static var tracks: [Track] { provider?() ?? [] }
+}

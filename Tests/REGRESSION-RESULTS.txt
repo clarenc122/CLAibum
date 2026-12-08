@@ -1,0 +1,25 @@
+PASS: duplicate queue occurrence advances
+PASS: duplicate queue does not loop
+PASS: queue stops at end
+PASS: repeat all wraps
+PASS: automatic repeat one
+PASS: manual next ignores repeat one
+PASS: stale queue index is normalized
+PASS: pointer remains inside panel
+PASS: particles visible after click
+PASS: particles finish without persistent redraw
+PASS: particles travel outward
+PASS: Player retains duplicate occurrence index
+PASS: Player reaches next distinct track
+PASS: manual next during repeat one works
+PASS: natural track end repeats current occurrence
+PASS: negative seek clamped
+PASS: nonfinite seek ignored
+PASS: seek past duration clamped
+PASS: shuffle preserves active occurrence
+PASS: removing earlier entry preserves current index
+PASS: manual next at queue end does not reset
+PASS: favorites persist across reload
+PASS: corrupt library recovers without crash
+PASS: corrupt data retained in backup
+24 regression checks passed

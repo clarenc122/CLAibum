@@ -1,0 +1,21 @@
+import {WaveRenderer} from './glass-wave-renderer';
+import {defaultStyle,duration,waveFront,rimLumps} from './glass-wave-model';
+const canvas=document.createElement('canvas'); document.body.append(canvas);
+const renderer=new WaveRenderer(canvas,{alpha:true});
+let run=0;
+(window as any).begin=async (old:string,strength:number)=>{
+ const id=++run, image=new Image(); image.src=old; await image.decode(); if(id!==run)return;
+ const w=innerWidth,h=innerHeight,s=defaultStyle('horizontal');
+ s.strength*=strength/0.35; s.rimStrength*=strength/0.35;
+ canvas.width=Math.round(w*devicePixelRatio);canvas.height=Math.round(h*devicePixelRatio);
+ renderer.setSize(w,h); renderer.setScreen(image,w,h,s.blur);
+ const blank=document.createElement('canvas');blank.width=w;blank.height=h;
+ renderer.setScreen(blank,w,h,s.blur,'revealed');
+ const start=performance.now(),length=duration(s)*1000;
+ const frame=(now:number)=>{if(id!==run)return; const p=Math.min(1,(now-start)/length);
+ const f=waveFront(p,{x:0,y:0,w:1,h},w,h,s);
+ renderer.render(f,s,rimLumps((now-start)/1000,w,h,s.cornerRadius,s.rimPulse),null,{floor:0,release:90});
+ if(p<1)requestAnimationFrame(frame);else{renderer.clear();(window as any).webkit.messageHandlers.finished.postMessage('done');}};
+ requestAnimationFrame(frame);
+};
+(window as any).webkit.messageHandlers.finished.postMessage('ready');
