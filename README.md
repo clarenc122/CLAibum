@@ -6,6 +6,8 @@ MELT plays local audio files, browses them through a classic Cover Flow, and wra
 
 > MELT 是一个用 Swift 6 + SwiftUI 写的原生 macOS 音乐播放器。它播放本地音频、用 Cover Flow 浏览专辑，并让整扇窗口被当前封面的光场包围。
 
+**[Download](#download)** · **[Build](#build)** · **[Verify](#verify)** · **[Roadmap](https://github.com/users/clarenc122/projects/1)**
+
 ![MELT playing the built-in demo album](media/home.png)
 
 *Three of the four demo covers, floating in the light field with the crystal transport dock underneath. Every cover here is generated at runtime — nothing is bundled.*
@@ -126,7 +128,7 @@ Two rules the code tries to keep: everything visual is drawn from shared tokens,
 
 ## Status and known gaps
 
-This is a preview, not a finished product.
+This is a preview, not a finished product. The live list of what is next lives on the public board: **[MELT — Roadmap](https://github.com/users/clarenc122/projects/1)**.
 
 - Cover Flow inertia and the elastic press response exist but are not yet tuned against a physical trackpad.
 - The brand mark is a Swift path today; a full vector asset set (app icon, splash, dock core) is still in progress.
