@@ -1,5 +1,23 @@
 # CRYSTAL
 
+[![Latest release](https://img.shields.io/github/v/release/clarenc122/CRYSTAL?label=latest%20release&color=7C5CFF)](https://github.com/clarenc122/CRYSTAL/releases/latest)
+[![GitHub stars](https://img.shields.io/github/stars/clarenc122/CRYSTAL?label=GitHub%20stars&color=7C5CFF)](https://github.com/clarenc122/CRYSTAL/stargazers)
+[![Downloads](https://img.shields.io/github/downloads/clarenc122/CRYSTAL/total?label=downloads&color=7C5CFF)](https://github.com/clarenc122/CRYSTAL/releases)
+![macOS](https://img.shields.io/badge/macOS-14.4%2B-black?logo=apple&logoColor=white)
+![Swift](https://img.shields.io/badge/Swift-6.0-orange?logo=swift&logoColor=white)
+![SwiftUI](https://img.shields.io/badge/SwiftUI-framework-red?logo=swift&logoColor=white)
+![License](https://img.shields.io/badge/license-MIT-green)
+
+**English** · [简体中文](#中文)
+
+<div align="center">
+
+[![Download for macOS](https://img.shields.io/badge/Download_for_macOS-CRYSTAL.DMG-7C5CFF?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/clarenc122/CRYSTAL/releases/latest/download/CRYSTAL-0.1.0-macos-arm64.dmg)
+
+**[Features](#whats-in-it)** · **[Install](#download)** · **[Privacy](#your-data)** · **[Build from source](#build)** · **[Roadmap](https://github.com/users/clarenc122/projects/1)** · **[License](#license)**
+
+</div>
+
 A native macOS music player built with Swift 6 and SwiftUI, and an experiment in what "glass" and "light" can mean on the Mac: a spatial listening room rather than a list of songs.
 
 CRYSTAL plays local audio files, browses them through a classic Cover Flow, and wraps the window in one continuous atmospheric light field derived from whatever album is on screen. It is a personal project, currently at **0.1.0 preview** — real code, real builds, no mockups.
@@ -7,8 +25,6 @@ CRYSTAL plays local audio files, browses them through a classic Cover Flow, and 
 > CRYSTAL 是一个用 Swift 6 + SwiftUI 写的原生 macOS 音乐播放器。它播放本地音频、用 Cover Flow 浏览专辑，并让整扇窗口被当前封面的光场包围。
 >
 > 它原来叫 MELT。改名只换了壳——应用名、图标、安装盘和这个仓库——Bundle ID 仍是 `com.melt.music`，数据目录仍是 `~/Library/Application Support/MELT/`，所以从旧版本升级不会丢歌单。
-
-**[Download](#download)** · **[Build](#build)** · **[Verify](#verify)** · **[Roadmap](https://github.com/users/clarenc122/projects/1)**
 
 ![CRYSTAL cover art](media/hero.png)
 
@@ -56,6 +72,14 @@ Neither build is notarized: that needs a paid Developer ID certificate ($99/year
 Check with `shasum -a 256 <file>`.
 
 Or build it yourself from source with `./build.sh` (below). Same code, same result.
+
+## 中文
+
+CRYSTAL 是一个原生 macOS 音乐播放器：播放本地音频，用 Cover Flow 翻专辑，并让整扇窗口被当前封面的光场包围。名字原来叫 MELT，改名只换了壳——Bundle ID 仍是 `com.melt.music`，数据仍在 `~/Library/Application Support/MELT/`，从旧版本升级不会丢歌单。
+
+- **下载**：点上面的 `Download for macOS`，拿到 `CRYSTAL-0.1.0-macos-arm64.dmg`，双击挂载、拖进 Applications。第一次打开会被 Gatekeeper 拦一次，去「系统设置 → 隐私与安全性」点「仍要打开」，或在终端跑 `xattr -cr /Applications/CRYSTAL.app`。
+- **只想双击就装完**：下 Release 里的 `CRYSTAL-0.1.0-oneclick.zip`，解压后双击 `安装 CRYSTAL.command`，它会自己拷贝、清隔离、打开。
+- **它不联网搬歌**：只读取本地文件路径，不上传、不扫描磁盘；只有你自己在「音乐服务」里接了账号，才会读到那个账号的库。
 
 ## Your data
 
