@@ -114,4 +114,4 @@ MELT does not provide, host, search for or download music, and does not circumve
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE). Third-party and asset notices are in [NOTICE.md](NOTICE.md).
