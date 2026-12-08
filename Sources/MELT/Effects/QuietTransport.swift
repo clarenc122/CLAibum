@@ -47,7 +47,7 @@ struct PanoramicDock: View {
     }
     private var trackArtist: String {
         if isOnline { return online.current?.artist ?? "" }
-        return player.current?.artist ?? "MELT"
+        return player.current?.artist ?? "CRYSTAL"
     }
     private var duration: Double {
         max(1, isOnline ? ceil(online.duration) : player.duration)

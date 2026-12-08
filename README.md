@@ -1,14 +1,24 @@
-# MELT
+# CRYSTAL
 
 A native macOS music player built with Swift 6 and SwiftUI, and an experiment in what "glass" and "light" can mean on the Mac: a spatial listening room rather than a list of songs.
 
-MELT plays local audio files, browses them through a classic Cover Flow, and wraps the window in one continuous atmospheric light field derived from whatever album is on screen. It is a personal project, currently at **0.1.0 preview** — real code, real builds, no mockups.
+CRYSTAL plays local audio files, browses them through a classic Cover Flow, and wraps the window in one continuous atmospheric light field derived from whatever album is on screen. It is a personal project, currently at **0.1.0 preview** — real code, real builds, no mockups.
 
-> MELT 是一个用 Swift 6 + SwiftUI 写的原生 macOS 音乐播放器。它播放本地音频、用 Cover Flow 浏览专辑，并让整扇窗口被当前封面的光场包围。
+> CRYSTAL 是一个用 Swift 6 + SwiftUI 写的原生 macOS 音乐播放器。它播放本地音频、用 Cover Flow 浏览专辑，并让整扇窗口被当前封面的光场包围。
+>
+> 它原来叫 MELT。改名只换了壳——应用名、图标、安装盘和这个仓库——Bundle ID 仍是 `com.melt.music`，数据目录仍是 `~/Library/Application Support/MELT/`，所以从旧版本升级不会丢歌单。
 
 **[Download](#download)** · **[Build](#build)** · **[Verify](#verify)** · **[Roadmap](https://github.com/users/clarenc122/projects/1)**
 
-![MELT playing the built-in demo album](media/home.png)
+![CRYSTAL cover art](media/hero.png)
+
+*Mac 的声音，都在 CRYSTAL — a liquid-glass C built from one tube of glass and two mixer knobs, on the same light field the app runs in.*
+
+![The CRYSTAL install disk](media/install.png)
+
+*Double-click the disk image and the install is one drag: CRYSTAL into Applications, over the same glass slider that runs inside the app.*
+
+![CRYSTAL playing the built-in demo album](media/home.png)
 
 *Three of the four demo covers, floating in the light field with the crystal transport dock underneath. Every cover here is generated at runtime — nothing is bundled.*
 
@@ -18,20 +28,20 @@ MELT plays local audio files, browses them through a classic Cover Flow, and wra
 
 ## Download
 
-**[Download MELT 0.1.0](https://github.com/clarenc122/MELT/releases/latest)** — `MELT-0.1.0-macos-arm64.zip` (10.5 MB), Apple silicon, macOS 14 or newer.
+**[Download CRYSTAL 0.1.0](https://github.com/clarenc122/CRYSTAL/releases/latest)** — `CRYSTAL-0.1.0-macos-arm64.dmg` (15 MB), Apple silicon, macOS 14 or newer.
 
-1. Unzip, drag `MELT.app` into `/Applications`.
+1. Double-click the disk image. Drag **CRYSTAL** onto the **Applications** folder next to it.
 2. Clear the download quarantine once, in Terminal:
 
    ```sh
-   xattr -cr /Applications/MELT.app
+   xattr -cr /Applications/CRYSTAL.app
    ```
 
-   Without it, macOS refuses the first launch with **“MELT” is damaged and can't be opened** (sometimes “cannot be verified”). That message is Gatekeeper reacting to an ad-hoc signature, not a broken download — the app's own signature verifies with `codesign --verify --deep --strict`. Do not move it to the Bin; run the line above and open it normally. Right-click → **Open** only helps on some macOS versions.
+   Without it, macOS refuses the first launch with **“CRYSTAL” is damaged and can't be opened** (sometimes “cannot be verified”). That message is Gatekeeper reacting to an ad-hoc signature, not a broken download — the app's own signature verifies with `codesign --verify --deep --strict`. Do not move it to the Bin; run the line above and open it normally. Right-click → **Open** only helps on some macOS versions.
 
    The honest fix is notarization, which needs a paid Developer ID certificate. This build has none, so the one-line above is the cost of that.
 
-The zip's SHA-256 is `e2f5416a4996940aaab18320797444f80d1e8fd1e8da88971236472129b44928` if you want to check what you downloaded (`shasum -a 256`).
+The disk image's SHA-256 is `2c45b7da7636e660ed65acad31ec3256983a93af762f5a10db2a0bb480f7c3c3` if you want to check what you downloaded (`shasum -a 256`).
 
 Or build it yourself from source with `./build.sh` (below). Same code, same result.
 
@@ -39,8 +49,8 @@ Or build it yourself from source with `./build.sh` (below). Same code, same resu
 
 A fresh install starts empty. There is no bundled library, no account and no preference in the download.
 
-- **Your library is local.** MELT stores file paths in `~/Library/Application Support/MELT/`; it never copies or uploads audio. Delete that folder to reset.
-- **Nothing is imported behind your back.** MELT does not scan your disk or read another app's database on launch. A local QQ Music library is read only after you open 音乐服务 and connect that account yourself — and it fills that account, not the app's defaults.
+- **Your library is local.** CRYSTAL stores file paths in `~/Library/Application Support/MELT/`; it never copies or uploads audio. Delete that folder to reset.
+- **Nothing is imported behind your back.** CRYSTAL does not scan your disk or read another app's database on launch. A local QQ Music library is read only after you open 音乐服务 and connect that account yourself — and it fills that account, not the app's defaults.
 - **Your accounts are yours.** Platform sign-in happens on the platform's own page inside the built-in browser; the session belongs to your macOS user and stays on your Mac. Accounts are never shared between machines.
 - **No telemetry.** No analytics, no crash reporting, no background network calls. The only requests are the pages you open yourself.
 
@@ -54,9 +64,9 @@ A fresh install starts empty. There is no bundled library, no account and no pre
 - **CRYSTALLINE glass** — panels use the native `glassEffect` (macOS 26) plus our own rim optics: a Fresnel-weighted angular rim, an inner meniscus for thickness, and a sheen confined to the top edge. Transparency is separated from content opacity, so text and controls never fade when you tune the glass.
 - **Physical particles** — a fixed-pool simulation with a curl-noise flow field and pointer displacement. Particles drift, gently part around the cursor and spring back; the album itself can be rendered as a dense particle mosaic in the immersive stage.
 - **Immersive stage** — a full-window room with particle lyrics, artwork and atmosphere layouts.
-- **MELT IGNITION** — an optional title sequence that hands off to the live player instead of gating startup.
+- **CRYSTAL IGNITION** — an optional title sequence that hands off to the live player instead of gating startup.
 
-  ![MELT launch sequence](media/launch.png)
+  ![CRYSTAL launch sequence](media/launch.png)
 
   *Filmed from the running app: wordmark, a single light cone, then a dissolve into the live player.*
 - **Settings built like System Settings** — master switches hide their dependent controls; advanced optical parameters live behind disclosure groups instead of a wall of sliders.
@@ -73,7 +83,7 @@ A fresh install starts empty. There is no bundled library, no account and no pre
 ./build.sh
 ```
 
-Produces `MELT.app` in the repository root, ad-hoc signed (`codesign -s -`). It is not notarized and not a distribution build.
+Produces `CRYSTAL.app` in the repository root, ad-hoc signed (`codesign -s -`). It is not notarized and not a distribution build.
 
 The script builds against `/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk` with `-DMELT_PORTABLE`. That flag selects the atomic JSON store instead of SwiftData, because the Command Line Tools toolchain has no SwiftData macro plugin. If your SDK path differs, edit `SDK=` at the top of the script.
 
@@ -92,10 +102,10 @@ The `Tests/MELTTests` target is real XCTest and only runs with full Xcode (`swif
 ## Run
 
 ```sh
-open MELT.app
+open CRYSTAL.app
 ```
 
-Data lives in `~/Library/Application Support/MELT/`. Deleting that folder resets the library; your audio files are never touched — MELT stores paths, it does not copy or move music.
+Data lives in `~/Library/Application Support/MELT/`. Deleting that folder resets the library; your audio files are never touched — CRYSTAL stores paths, it does not copy or move music.
 
 ### Development hooks
 
@@ -115,7 +125,7 @@ Useful for reaching a specific screen without clicking:
 ## Architecture
 
 ```
-Sources/MELT/
+Sources/MELT/  (the module keeps its original name, so the bundle id and data paths stay compatible)
   MELTApp.swift                window, layout, page routing, env hooks
   DesignSystem.swift           tokens, material resolution, glass surfaces, light field, particles
   AuraField.swift              light-field math: falloff, luminance, exposure, spring, colour memory
@@ -136,7 +146,7 @@ Two rules the code tries to keep: everything visual is drawn from shared tokens,
 
 ## Status and known gaps
 
-This is a preview, not a finished product. The live list of what is next lives on the public board: **[MELT — Roadmap](https://github.com/users/clarenc122/projects/1)**.
+This is a preview, not a finished product. The live list of what is next lives on the public board: **[CRYSTAL — Roadmap](https://github.com/users/clarenc122/projects/1)**.
 
 - Cover Flow inertia and the elastic press response exist but are not yet tuned against a physical trackpad.
 - The brand mark is a Swift path today; a full vector asset set (app icon, splash, dock core) is still in progress.
@@ -150,7 +160,7 @@ This is a preview, not a finished product. The live list of what is next lives o
 
 ## Legal
 
-MELT does not provide, host, search for or download music, and does not circumvent any paywall, DRM or regional restriction. Platform playback runs inside the vendor's own web page with your own session, the same as a browser. Local files stay local. Voice search is processed on-device; nothing is uploaded. Not affiliated with Apple, Tencent, NetEase or any streaming service.
+CRYSTAL does not provide, host, search for or download music, and does not circumvent any paywall, DRM or regional restriction. Platform playback runs inside the vendor's own web page with your own session, the same as a browser. Local files stay local. Voice search is processed on-device; nothing is uploaded. Not affiliated with Apple, Tencent, NetEase or any streaming service.
 
 ## License
 

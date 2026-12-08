@@ -294,6 +294,6 @@ struct IdleMark: View {
                                          startPoint: .topLeading, endPoint: .bottomTrailing))
                 MeltBrandMark(iconSize: max(18, geometry.size.width * 0.56), showWordmark: false)
             }
-        }.aspectRatio(1, contentMode: .fit).accessibilityLabel("MELT")
+        }.aspectRatio(1, contentMode: .fit).accessibilityLabel("CRYSTAL")
     }
 }

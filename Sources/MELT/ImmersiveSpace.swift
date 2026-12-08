@@ -151,7 +151,7 @@ final class MeltLyricsStore: ObservableObject {
 
     private nonisolated static func fetchLRCLIB(title: String, artist: String, album: String, duration: Double) async -> [MeltLyricLine] {
         var comps = URLComponents(string: "https://lrclib.net/api/search")
-        let query = artist.isEmpty || artist == "MELT" ? title : "\(title) \(artist)"
+        let query = artist.isEmpty || artist == "CRYSTAL" ? title : "\(title) \(artist)"
         comps?.queryItems = [URLQueryItem(name: "q", value: query)]
         guard let url = comps?.url else { return [] }
 
@@ -532,7 +532,7 @@ struct ImmersiveSpace: View {
     private var duration: Double { max(1, isOnline ? online.duration : player.duration) }
     private var progress: Double { scrubbing ? scrub : min(isOnline ? online.progress : player.progress, duration) }
     private var title: String { isOnline ? (online.current?.title ?? "") : (player.current?.title ?? tr("尚未播放", "Nothing playing")) }
-    private var subtitle: String { isOnline ? (online.current?.artist ?? "") : (player.current?.artist ?? "MELT") }
+    private var subtitle: String { isOnline ? (online.current?.artist ?? "") : (player.current?.artist ?? "CRYSTAL") }
     private var albumTitle: String { isOnline ? (online.current?.album ?? "") : (player.current?.album ?? "") }
     private var activeSongKey: String { isOnline ? (online.current?.id ?? "online-none") : (player.current?.id ?? "local-none") }
 

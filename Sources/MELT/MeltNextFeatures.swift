@@ -912,7 +912,7 @@ private struct MeltMiniPlayerView: View {
     private var isOnline: Bool { online.active && online.current != nil }
     private var isPlaying: Bool { isOnline ? online.playing : player.playing }
     private var title: String { isOnline ? (online.current?.title ?? "QQ Music") : (player.current?.title ?? tr("尚未播放", "Nothing playing")) }
-    private var artist: String { isOnline ? (online.current?.artist ?? "") : (player.current?.artist ?? "MELT") }
+    private var artist: String { isOnline ? (online.current?.artist ?? "") : (player.current?.artist ?? "CRYSTAL") }
 
     var body: some View {
         let colors = meltColors(scheme)
@@ -982,7 +982,7 @@ struct MeltIgnitionOverlay: View {
             VStack(spacing: 14) {
                 MeltBrandMark(iconSize: 64, showWordmark: false, style: .optical)
                     .scaleEffect(scale)
-                Text("MELT")
+                Text("CRYSTAL")
                     .font(.system(size: 15, weight: .bold, design: .rounded))
                     .tracking(4.2)
                     .foregroundStyle(.white.opacity(0.82))

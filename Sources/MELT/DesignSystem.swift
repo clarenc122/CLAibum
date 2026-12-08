@@ -756,6 +756,31 @@ struct MeltWaveMarkShape: Shape {
     }
 }
 
+/// CRYSTAL brand mark: a glass C made of one arc band, closed by two rounded
+/// ends, with a slider knob on each end — the mixer gesture from the app icon.
+struct CrystalMarkShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let side = min(rect.width, rect.height)
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let outer = side * 0.5
+        let inner = side * 0.30
+        let thickness = outer - inner
+        let start = Angle(degrees: 38)
+        let end = Angle(degrees: 322)
+        var p = Path()
+        p.addArc(center: center, radius: outer, startAngle: start, endAngle: end, clockwise: false)
+        p.addArc(center: center, radius: inner, startAngle: end, endAngle: start, clockwise: true)
+        p.closeSubpath()
+        for angle in [start, end] {
+            let r = thickness / 2
+            let c = CGPoint(x: center.x + cos(angle.radians) * (inner + r),
+                            y: center.y + sin(angle.radians) * (inner + r))
+            p.addEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2))
+        }
+        return p
+    }
+}
+
 enum MeltBrandMarkStyle {
     case optical, monochrome, primary
 }
@@ -782,7 +807,7 @@ struct MeltBrandMark: View {
                         .overlay(RoundedRectangle(cornerRadius: iconSize * 0.28, style: .continuous)
                             .strokeBorder(.white.opacity(dark ? 0.24 : 0.72), lineWidth: 0.75))
                 }
-                MeltWaveMarkShape()
+                CrystalMarkShape()
                     .fill(
                         LinearGradient(
                             colors: style == .monochrome
@@ -796,7 +821,7 @@ struct MeltBrandMark: View {
                     )
                     .padding(style == .primary ? iconSize * 0.20 : 0)
                 if style != .monochrome {
-                    MeltWaveMarkShape()
+                    CrystalMarkShape()
                         .stroke(
                             LinearGradient(colors: [.white.opacity(dark ? 0.65 : 0.85), .clear],
                                            startPoint: .topLeading, endPoint: .bottomTrailing),
@@ -808,9 +833,9 @@ struct MeltBrandMark: View {
             .frame(width: iconSize * (style == .primary ? 1.0 : 1.15), height: iconSize * (style == .primary ? 1.0 : 0.88))
 
             if showWordmark {
-                Text("MELT")
-                    .font(.system(size: max(11.5, iconSize * 0.52), weight: .bold, design: .rounded))
-                    .tracking(2.6)
+                Text("CRYSTAL")
+                    .font(.system(size: max(10.5, iconSize * 0.44), weight: .bold, design: .rounded))
+                    .tracking(1.7)
                     .foregroundStyle(colors.textPrimary)
             }
         }
@@ -821,7 +846,7 @@ struct MeltBrandMark: View {
         let imgSize = NSSize(width: size * 1.18, height: size)
         let img = NSImage(size: imgSize, flipped: true) { rect in
             let inset = rect.insetBy(dx: 1.5, dy: 2.0)
-            let cgPath = MeltWaveMarkShape().path(in: inset).cgPath
+            let cgPath = CrystalMarkShape().path(in: inset).cgPath
             NSColor.black.setFill()
             if let ctx = NSGraphicsContext.current?.cgContext {
                 ctx.addPath(cgPath)
@@ -845,7 +870,7 @@ struct MeltCoreEmblem: View {
         let dark = scheme == .dark
         let ink = dark ? Color.white : Color.black
         ZStack {
-            MeltWaveMarkShape()
+            CrystalMarkShape()
                 .fill(
                     LinearGradient(
                         colors: [
@@ -856,7 +881,7 @@ struct MeltCoreEmblem: View {
                         endPoint: .bottom
                     )
                 )
-            MeltWaveMarkShape()
+            CrystalMarkShape()
                 .stroke(
                     LinearGradient(
                         colors: [.white.opacity(dark ? 0.60 : 0.80), .clear],

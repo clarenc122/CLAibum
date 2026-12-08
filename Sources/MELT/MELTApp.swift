@@ -32,7 +32,7 @@ final class MELTSingleInstanceDelegate: NSObject, NSApplicationDelegate {
         catch { fatalError(tr("MELT 无法打开资料库：\(error.localizedDescription)", "MELT couldn't open the library: \(error.localizedDescription)")) }
     }
     var body: some Scene {
-        WindowGroup("MELT") { RootView(player: player).environment(\.locale, Locale(identifier: language)).preferredColorScheme(appearance == "dark" ? .dark : appearance == "light" ? .light : nil) }.modelContainer(container)
+        WindowGroup("CRYSTAL") { RootView(player: player).environment(\.locale, Locale(identifier: language)).preferredColorScheme(appearance == "dark" ? .dark : appearance == "light" ? .light : nil) }.modelContainer(container)
             .defaultSize(width: 1280, height: 820)
             .windowStyle(.hiddenTitleBar)
             .commands {
@@ -53,7 +53,7 @@ final class MELTSingleInstanceDelegate: NSObject, NSApplicationDelegate {
             }
         MenuBarExtra {
             Text(player.current?.title ?? localized("尚未播放"))
-            Text(player.current?.artist ?? "MELT")
+            Text(player.current?.artist ?? "CRYSTAL")
             Button(LocalizedStringKey(player.playing ? "暂停" : "播放")) { player.toggle() }.disabled(player.current == nil && player.queue.isEmpty)
             Button("下一首") { player.next() }.disabled(player.queue.isEmpty)
             Divider()
@@ -368,7 +368,7 @@ struct RootView: View {
             .onAppear { tracks = context.tracks; if let message = context.recoveryMessage { player.error = message; context.recoveryMessage = nil } }
             .onChange(of: player.importing) { _, _ in tracks = context.tracks }
             #endif
-            .alert("MELT", isPresented: Binding(get: { player.error != nil }, set: { if !$0 { player.error = nil } })) { Button("好") { player.error = nil } } message: { Text(player.error ?? "") }
+            .alert("CRYSTAL", isPresented: Binding(get: { player.error != nil }, set: { if !$0 { player.error = nil } })) { Button("好") { player.error = nil } } message: { Text(player.error ?? "") }
     }
 
     private func handleLaunchHooks() {
@@ -388,7 +388,7 @@ struct RootView: View {
                 }
                 openSettings()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                    let existing = NSApp.windows.contains { $0.isVisible && $0.title != "MELT" }
+                    let existing = NSApp.windows.contains { $0.isVisible && $0.title != "CRYSTAL" }
                     if !existing {
                         MeltDebugSettingsWindow.show(player: player) { player.importFiles(context: context) }
                     }
