@@ -1,18 +1,17 @@
 # CRYSTAL
 
-[![Latest release](https://img.shields.io/github/v/release/clarenc122/CRYSTAL?label=latest%20release&color=7C5CFF)](https://github.com/clarenc122/CRYSTAL/releases/latest)
-[![GitHub stars](https://img.shields.io/github/stars/clarenc122/CRYSTAL?label=GitHub%20stars&color=7C5CFF)](https://github.com/clarenc122/CRYSTAL/stargazers)
-[![Downloads](https://img.shields.io/github/downloads/clarenc122/CRYSTAL/total?label=downloads&color=7C5CFF)](https://github.com/clarenc122/CRYSTAL/releases)
-![macOS](https://img.shields.io/badge/macOS-14.4%2B-black?logo=apple&logoColor=white)
-![Swift](https://img.shields.io/badge/Swift-6.0-orange?logo=swift&logoColor=white)
-![SwiftUI](https://img.shields.io/badge/SwiftUI-framework-red?logo=swift&logoColor=white)
-![License](https://img.shields.io/badge/license-MIT-green)
+[![Latest release](https://badgen.net/github/release/clarenc122/CRYSTAL/latest%20release/purple)](https://github.com/clarenc122/CRYSTAL/releases/latest)
+[![GitHub stars](https://badgen.net/github/stars/clarenc122/CRYSTAL/GitHub%20stars/purple)](https://github.com/clarenc122/CRYSTAL/stargazers)
+![macOS](https://badgen.net/badge/macOS/14.4%2B/black)
+![Swift](https://badgen.net/badge/Swift/6.0/orange)
+![SwiftUI](https://badgen.net/badge/SwiftUI/module/red)
+![License](https://badgen.net/badge/license/MIT/green)
 
 **English** · [简体中文](#中文)
 
 <div align="center">
 
-[![Download for macOS](https://img.shields.io/badge/Download_for_macOS-CRYSTAL.DMG-7C5CFF?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/clarenc122/CRYSTAL/releases/latest/download/CRYSTAL-0.1.0-macos-arm64.dmg)
+[![Download for macOS](https://badgen.net/badge/Download%20for%20macOS/CRYSTAL.DMG/7C5CFF?scale=2&icon=apple)](https://github.com/clarenc122/CRYSTAL/releases/latest/download/CRYSTAL-0.1.0-macos-arm64.dmg)
 
 **[Features](#whats-in-it)** · **[Install](#download)** · **[Privacy](#your-data)** · **[Build from source](#build)** · **[Roadmap](https://github.com/users/clarenc122/projects/1)** · **[License](#license)**
 
