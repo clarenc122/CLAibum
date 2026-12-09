@@ -81,6 +81,14 @@ then
   print -u2 "Warning: Finder layout failed; continuing with a plain window."
 fi
 
+# Set the mounted-volume icon after Finder has closed the window; Finder otherwise
+# consumes and removes .VolumeIcon.icns before the layout is written to disk.
+sleep 1
+cp "Resources/AppIcon.icns" "$MOUNT_POINT/.VolumeIcon.icns"
+if command -v SetFile >/dev/null 2>&1; then
+  SetFile -a C "$MOUNT_POINT" || true
+fi
+
 sync
 hdiutil detach "$MOUNT_POINT" >/dev/null
 MOUNT_POINT=""
