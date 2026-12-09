@@ -1181,6 +1181,19 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
         webView.evaluateJavaScript("window.__crystalTick && window.__crystalTick(\(json))", completionHandler: nil)
     }
 
+    /// Steps the home Cover Flow album. Swipes on other sections are ignored.
+    func stepAlbum(_ delta: Int) {
+        guard let webView else { return }
+        webView.evaluateJavaScript("(document.querySelector('h1')||{}).innerText||''") { [weak self] result, _ in
+            guard let self, let page = result as? String else { return }
+            let trimmed = page.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed == "主页" || trimmed == "Home" else { return }
+            Task { @MainActor in
+                self.sendCommand(delta > 0 ? "albumNext" : "albumPrev")
+            }
+        }
+    }
+
     /// Moves the WebUI one page left/right. Used by two-finger trackpad swipes and ⌘[ / ⌘].
     func navigateSection(step: Int) {
         let cmd = step > 0 ? "navNext" : "navPrev"
@@ -1661,6 +1674,9 @@ private struct CrystalHostSyncModifier: ViewModifier {
                 weakBridge.latestTracks = tracks
                 CrystalDesktopCenter.shared.navigate = { [weak weakBridge] step in
                     weakBridge?.navigateSection(step: step)
+                }
+                CrystalDesktopCenter.shared.stepAlbum = { [weak weakBridge] step in
+                    weakBridge?.stepAlbum(step)
                 }
                 CrystalDesktopCenter.shared.toggleImmersive = { [weak weakBridge] in
                     weakBridge?.sendCommand("immersive")

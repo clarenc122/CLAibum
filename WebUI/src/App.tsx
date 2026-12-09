@@ -744,6 +744,20 @@ export function App() {
           setImmersive(false)
           searchContainerRef.current?.querySelector('input')?.focus()
         }
+        if (cmd === 'albumNext') {
+          const total = albumsRef.current.length
+          if (total > 0) {
+            setActiveIndex((idx) => (idx + 1) % total)
+            setProgressSnapshot({ progressSec: 0 })
+          }
+        }
+        if (cmd === 'albumPrev') {
+          const total = albumsRef.current.length
+          if (total > 0) {
+            setActiveIndex((idx) => (idx - 1 + total) % total)
+            setProgressSnapshot({ progressSec: 0 })
+          }
+        }
         if (cmd === 'navNext') {
           setImmersive(false)
           setNav((cur) => NAV_ORDER[(NAV_ORDER.indexOf(cur) + 1) % NAV_ORDER.length])

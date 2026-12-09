@@ -15,6 +15,8 @@ final class CrystalDesktopCenter: NSObject {
 
     /// Set by the WebUI host: moves the on-screen page by ±1.
     var navigate: ((Int) -> Void)?
+    /// Set by the WebUI host: steps the Cover Flow album by ±1 (home only).
+    var stepAlbum: ((Int) -> Void)?
     /// Set by the app shell.
     var toggleImmersive: (() -> Void)?
 
@@ -364,7 +366,7 @@ final class CrystalDesktopCenter: NSObject {
                 if !blocked, abs(travel) > 58 {
                     // Swiping fingers left (negative deltaX) goes to the next page.
                     let step = travel < 0 ? 1 : -1
-                    Task { @MainActor in self.flipPage(step) }
+                    Task { @MainActor in self.stepAlbum?(step) }
                 }
             }
             return event

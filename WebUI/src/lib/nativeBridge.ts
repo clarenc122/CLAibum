@@ -111,6 +111,8 @@ export type NativeCommand =
   | 'togglePlay'
   | 'navNext'
   | 'navPrev'
+  | 'albumNext'
+  | 'albumPrev'
   | 'openSettings'
 
 declare global {
