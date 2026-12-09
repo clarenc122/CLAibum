@@ -619,6 +619,9 @@ export function App() {
             setAlbums(payload.hasRealTracks ? [] : ALBUMS)
           }
         } else if (payload.activeTrackId && lastSyncedTrackIdRef.current !== payload.activeTrackId) {
+          // Paint the new song's zeroed clock before any later field can arrive,
+          // so the progress bar never shows the previous track's position.
+          setProgressSnapshot({ progressSec: 0, durationOverrideSec: null })
           const foundIdx = albumsRef.current.findIndex((t) => t.id === payload.activeTrackId)
           if (foundIdx >= 0) setActiveIndex(foundIdx)
         }
@@ -759,12 +762,16 @@ export function App() {
             const shown = gridIndicesRef.current
             setActiveIndex((idx) => {
               const pos = shown.indexOf(idx)
-              const base = pos >= 0 ? pos : 0
-              return shown[(base + dir + shown.length) % shown.length]
+              const base = pos < 0 ? 0 : pos
+              const next = base + dir
+              return next >= 0 && next < shown.length ? shown[next] : idx
             })
           } else {
             const total = albumsRef.current.length
-            setActiveIndex((idx) => (idx + dir + total) % total)
+            setActiveIndex((idx) => {
+              const next = idx + dir
+              return next >= 0 && next < total ? next : idx
+            })
           }
           setProgressSnapshot({ progressSec: 0 })
         }
@@ -890,7 +897,9 @@ export function App() {
 
   const handleCoverFlowSelect = useCallback(
     (idx: number) => {
-      selectAlbum(idx, false)
+      // A click on an album is an explicit play gesture: select it and start
+      // playback immediately, never just preview it silently.
+      selectAlbum(idx, true)
     },
     [selectAlbum],
   )
@@ -944,8 +953,8 @@ export function App() {
   }, [hasRealSource, playing, currentAlbum.id])
 
   const handlePrev = useCallback(() => {
-    if (albums.length === 0) return
-    const prevIdx = (safeIndex - 1 + albums.length) % albums.length
+    if (albums.length === 0 || safeIndex <= 0) return
+    const prevIdx = safeIndex - 1
     const target = albums[prevIdx]
     if (isNativeHost) {
       if (!hasRealSource) {
@@ -964,8 +973,8 @@ export function App() {
   }, [albums, safeIndex, hasRealSource, shuffle, selectAlbum])
 
   const handleNext = useCallback(() => {
-    if (albums.length === 0) return
-    const nextIdx = (safeIndex + 1) % albums.length
+    if (albums.length === 0 || safeIndex >= albums.length - 1) return
+    const nextIdx = safeIndex + 1
     const target = albums[nextIdx]
     if (isNativeHost) {
       if (!hasRealSource) {
@@ -1407,7 +1416,7 @@ export function App() {
               activeAlbumId={currentAlbum.id}
               onSelectGrid={(album) => {
                 const idx = albums.findIndex((item) => item.id === album.id)
-                if (idx >= 0) selectAlbum(idx, false)
+                if (idx >= 0) selectAlbum(idx, true)
               }}
             />
 

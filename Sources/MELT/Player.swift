@@ -32,6 +32,7 @@ import UniformTypeIdentifiers
     private var ending: NSObjectProtocol?
     init() {
         audio.volume = 0.8
+        audio.automaticallyWaitsToMinimizeStalling = false
         if let savedDevice = UserDefaults.standard.string(forKey: "audioOutputDeviceUID"), !savedDevice.isEmpty {
             outputDeviceUID = savedDevice
             audio.audioOutputDeviceUniqueID = savedDevice
@@ -96,12 +97,14 @@ import UniformTypeIdentifiers
         } else {
             audio.volume = Float(volume)
         }
-        wantsPlayback = true; audio.play()
+        wantsPlayback = true
+        audio.playImmediately(atRate: 1.0)
     }
     func resume() {
         if current == nil { if !queue.isEmpty { play(at: 0) }; return }
         if duration > 0 && progress >= duration - 0.05 { seek(0) }
-        wantsPlayback = true; audio.play()
+        wantsPlayback = true
+        audio.playImmediately(atRate: 1.0)
     }
     func pause() { wantsPlayback = false; audio.pause(); playing = false; publish() }
     func toggle() { (playing || wantsPlayback) ? pause() : resume() }
@@ -118,9 +121,18 @@ import UniformTypeIdentifiers
             pause()
             return
         }
-        let oldIndex = state.index
-        if state.advance(automatic: automatic) != nil { play(at: state.index) }
-        else { state.index = oldIndex; if automatic { pause(); seek(0) } }
+        // Hard rule: playback always advances to the literal next track and never
+        // shuffles, wraps or repeats another song behind the user's back.
+        guard !queue.isEmpty else { return }
+        let nextIndex = state.index + 1
+        guard nextIndex < queue.count else {
+            if automatic {
+                pause()
+                progress = duration
+            }
+            return
+        }
+        play(at: nextIndex)
     }
     func previous() {
         if progress > 3 { seek(0); return }

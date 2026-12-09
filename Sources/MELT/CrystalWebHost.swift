@@ -1264,6 +1264,10 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
         if selectedPlaylistId != "local", let selectedAccount = source.account {
             let visibleOnline = Array(source.songs.prefix(500))
             currentOnlineQueue = visibleOnline
+            if ProcessInfo.processInfo.environment["MELT_TRACE_PLAY"] != nil {
+                let head = visibleOnline.prefix(6).map { $0.title }.joined(separator: " -> ")
+                FileHandle.standardError.write("[melt] queue head: \(head)\n".data(using: .utf8)!)
+            }
             for (idx, song) in visibleOnline.enumerated() {
                 onlineSongCache[song.id] = (song, selectedAccount)
                 var item: [String: Any] = [
