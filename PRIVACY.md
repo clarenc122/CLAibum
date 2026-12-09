@@ -17,7 +17,7 @@
 - **Media Library / Music App Automation**: Requested only when connecting Apple Music or syncing your Apple Music playlists.
 
 ## 4. Automatic Update Checks
-- When **Check for Updates** runs (either automatically if enabled in Settings, or manually), CLAibum makes a single read-only anonymous `GET` request to GitHub's public Releases API (`https://api.github.com/repos/clarenc122/CRYSTAL/releases/latest`) with no user identifiers attached. You can disable automatic update checks anytime in **Settings → Updates**.
+- When **Check for Updates** runs (either automatically if enabled in Settings, or manually), CLAibum makes a single read-only anonymous `GET` request to GitHub's public Releases API (`https://api.github.com/repos/clarenc122/CLAibum/releases/latest`) with no user identifiers attached. You can disable automatic update checks anytime in **Settings → Updates**.
 
 ---
 

@@ -26,7 +26,7 @@
 	<key>CFBundleVersion</key>
 	<string>2</string>
 	<key>CrystalUpdateFeedURL</key>
-	<string>https://api.github.com/repos/clarenc122/CRYSTAL/releases/latest</string>
+	<string>https://api.github.com/repos/clarenc122/CLAibum/releases/latest</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.music</string>
 	<key>LSMinimumSystemVersion</key>

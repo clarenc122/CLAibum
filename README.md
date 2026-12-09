@@ -1,6 +1,6 @@
 # CLAibum
 
-[![latest release](media/badges/release.png)](https://github.com/clarenc122/CRYSTAL/releases/latest)
+[![latest release](media/badges/release.png)](https://github.com/clarenc122/CLAibum/releases/latest)
 ![macOS](media/badges/macos.png)
 ![Swift](media/badges/swift.png)
 ![SwiftUI](media/badges/swiftui.png)
@@ -10,7 +10,7 @@
 
 <div align="center">
 
-[![Download for macOS](media/badges/download.png)](https://github.com/clarenc122/CRYSTAL/releases/latest/download/CLAibum-macos-arm64.dmg)
+[![Download for macOS](media/badges/download.png)](https://github.com/clarenc122/CLAibum/releases/latest/download/CLAibum-macos-arm64.dmg)
 
 **[Install (DMG)](#install)** · **[Features](#whats-in-it)** · **[Music Services](#music-services)** · **[Privacy](PRIVACY.md)** · **[Build from source](#build)** · **[License](#license)**
 
@@ -26,7 +26,7 @@ A native macOS spatial music player combining **Swift 6 + AppKit / SceneKit / WK
 
 ## Install
 
-1. Download **`CLAibum-macos-arm64.dmg`** from [GitHub Releases](https://github.com/clarenc122/CRYSTAL/releases/latest).
+1. Download **`CLAibum-macos-arm64.dmg`** from [GitHub Releases](https://github.com/clarenc122/CLAibum/releases/latest).
 2. Double-click the `.dmg` file and drag **`CLAibum.app`** into the **`Applications`** folder shortcut inside the disk image.
 3. Eject the disk image and open **CLAibum** from **Applications** or Spotlight (`⌘ Space`).
 
@@ -85,7 +85,7 @@ See the full [Privacy Policy (PRIVACY.md)](PRIVACY.md). Fresh installs contain *
 
 ### 从 GitHub 直接下载安装
 
-1. 前往本仓库右侧 [**Releases**](https://github.com/clarenc122/CRYSTAL/releases/latest) 页面，直接下载标准安装包 **`CLAibum-macos-arm64.dmg`**（不是 `Source code.zip`）。
+1. 前往本仓库右侧 [**Releases**](https://github.com/clarenc122/CLAibum/releases/latest) 页面，直接下载标准安装包 **`CLAibum-macos-arm64.dmg`**（不是 `Source code.zip`）。
 2. 双击打开下载好的 `.dmg` 镜像，将 **`CLAibum`** 图标拖入右侧的 **`Applications（应用程序）`** 文件夹中。
 3. 从「应用程序」或聚焦搜索启动即可。软件内已自带 **「使用教程」** 与每个功能页底部的 **「小教程」**。
 

@@ -1,6 +1,6 @@
 # Notices
 
-CRYSTAL (formerly MELT) is MIT licensed — see [LICENSE](LICENSE).
+CLAibum (formerly MELT, then CRYSTAL) is MIT licensed — see [LICENSE](LICENSE).
 
 ## Vendored third-party code
 
@@ -9,6 +9,6 @@ CRYSTAL (formerly MELT) is MIT licensed — see [LICENSE](LICENSE).
 
 ## Assets
 
-- The CRYSTAL brand icon (`AppIcon.icns`, `Resources/BrandIcon.png`), optical disc / acoustic artwork, and screenshots in `media/` belong to this project.
+- The CLAibum brand icon (`AppIcon.icns`, `Resources/BrandIcon.png`), optical disc / acoustic artwork, and screenshots in `media/` belong to this project.
 - `Resources/Demo` WAV audio is synthesized for this repository and is not taken from any commercial recording.
 - Brand marks in `Resources/ServiceIcons` (Apple Music, QQ Music, NetEase Cloud Music, Kugou, Soda) belong to their owners. They are used only to identify which service a row refers to, are not covered by the MIT license, and imply no affiliation or endorsement.
