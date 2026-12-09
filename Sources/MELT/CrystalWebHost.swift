@@ -1183,15 +1183,9 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
 
     /// Steps the home Cover Flow album. Swipes on other sections are ignored.
     func stepAlbum(_ delta: Int) {
-        guard let webView else { return }
-        webView.evaluateJavaScript("(document.querySelector('h1')||{}).innerText||''") { [weak self] result, _ in
-            guard let self, let page = result as? String else { return }
-            let trimmed = page.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed == "主页" || trimmed == "Home" else { return }
-            Task { @MainActor in
-                self.sendCommand(delta > 0 ? "albumNext" : "albumPrev")
-            }
-        }
+        // WebUI owns the page guard: it only steps Cover Flow when the visible page is home,
+        // so we can fire immediately instead of waiting for an evaluateJavaScript round trip.
+        sendCommand(delta > 0 ? "albumNext" : "albumPrev")
     }
 
     /// Moves the WebUI one page left/right. Used by two-finger trackpad swipes and ⌘[ / ⌘].

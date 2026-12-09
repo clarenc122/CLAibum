@@ -492,6 +492,7 @@ export function App() {
   const [activeIndex, setActiveIndex] = useState(0)
   const [services, setServices] = useState<MusicServiceItem[]>(INITIAL_SERVICES)
   const [viewMode, setViewMode] = useState<'coverflow' | 'grid'>('coverflow')
+  const [gridIndices, setGridIndices] = useState<number[]>([])
   const [language, setLanguage] = useState<AppLanguage>(() => {
     try { return localStorage.getItem('crystal.language') === 'en' ? 'en' : 'zh' } catch { return 'zh' }
   })
@@ -561,6 +562,12 @@ export function App() {
   const searchContainerRef = useRef<HTMLDivElement | null>(null)
   const albumsRef = useRef<AlbumTrack[]>(albums)
   albumsRef.current = albums
+  const navRef = useRef(nav)
+  navRef.current = nav
+  const gridIndicesRef = useRef(gridIndices)
+  gridIndicesRef.current = gridIndices
+  const viewModeRef = useRef(viewMode)
+  viewModeRef.current = viewMode
 
   const safeIndex = Math.min(Math.max(0, activeIndex), Math.max(0, albums.length - 1))
   const currentAlbum =
@@ -744,19 +751,22 @@ export function App() {
           setImmersive(false)
           searchContainerRef.current?.querySelector('input')?.focus()
         }
-        if (cmd === 'albumNext') {
-          const total = albumsRef.current.length
-          if (total > 0) {
-            setActiveIndex((idx) => (idx + 1) % total)
-            setProgressSnapshot({ progressSec: 0 })
+        if (cmd === 'albumNext' || cmd === 'albumPrev') {
+          if (navRef.current !== 'home' || albumsRef.current.length === 0) return
+          const dir = cmd === 'albumNext' ? 1 : -1
+          // In grid mode we stay inside the 15 randomized cards so the highlight never disappears.
+          if (viewModeRef.current === 'grid' && gridIndicesRef.current.length > 0) {
+            const shown = gridIndicesRef.current
+            setActiveIndex((idx) => {
+              const pos = shown.indexOf(idx)
+              const base = pos >= 0 ? pos : 0
+              return shown[(base + dir + shown.length) % shown.length]
+            })
+          } else {
+            const total = albumsRef.current.length
+            setActiveIndex((idx) => (idx + dir + total) % total)
           }
-        }
-        if (cmd === 'albumPrev') {
-          const total = albumsRef.current.length
-          if (total > 0) {
-            setActiveIndex((idx) => (idx - 1 + total) % total)
-            setProgressSnapshot({ progressSec: 0 })
-          }
+          setProgressSnapshot({ progressSec: 0 })
         }
         if (cmd === 'navNext') {
           setImmersive(false)
@@ -884,6 +894,42 @@ export function App() {
     },
     [selectAlbum],
   )
+
+  const rollGridSelection = useCallback(() => {
+    const total = albumsRef.current.length
+    if (total === 0) return
+    const current = Math.min(Math.max(0, safeIndex), total - 1)
+    const pool: number[] = []
+    for (let i = 0; i < total; i += 1) {
+      if (i !== current) pool.push(i)
+    }
+    for (let i = pool.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1))
+      const tmp = pool[i]
+      pool[i] = pool[j]
+      pool[j] = tmp
+    }
+    const picked = pool.slice(0, Math.min(14, pool.length))
+    const at = Math.floor(Math.random() * (picked.length + 1))
+    picked.splice(at, 0, current)
+    setGridIndices(picked)
+  }, [safeIndex])
+
+  useEffect(() => {
+    if (viewMode === 'grid' && albums.length > 0 && gridIndices.length === 0) {
+      rollGridSelection()
+    }
+  }, [viewMode, albums.length, gridIndices.length, rollGridSelection])
+
+  const handleViewModeToggle = useCallback(() => {
+    setNav('home')
+    if (viewModeRef.current === 'grid') {
+      setViewMode('coverflow')
+    } else {
+      rollGridSelection()
+      setViewMode('grid')
+    }
+  }, [rollGridSelection])
 
   const handleTogglePlay = useCallback(() => {
     if (isNativeHost) {
@@ -1296,10 +1342,7 @@ export function App() {
                 <GlassButtonGroupSeparator />
                 <GlassButtonGroupItem
                   aria-label={viewMode === 'coverflow' ? '切换到网格视图' : '切换到 Cover Flow'}
-                  onClick={() => {
-                    setNav('home')
-                    setViewMode((m) => (m === 'coverflow' ? 'grid' : 'coverflow'))
-                  }}
+                  onClick={handleViewModeToggle}
                 >
                   <HugeiconsIcon icon={viewMode === 'coverflow' ? GridViewIcon : ListViewIcon} />
                 </GlassButtonGroupItem>
@@ -1360,6 +1403,12 @@ export function App() {
               activeIndex={albums.length > 0 ? safeIndex : 0}
               onSelect={handleCoverFlowSelect}
               viewMode={viewMode}
+              gridAlbums={gridIndices.map((i) => albums[i]).filter((item): item is AlbumTrack => Boolean(item))}
+              activeAlbumId={currentAlbum.id}
+              onSelectGrid={(album) => {
+                const idx = albums.findIndex((item) => item.id === album.id)
+                if (idx >= 0) selectAlbum(idx, false)
+              }}
             />
 
             <div className="mt-3 flex flex-col items-center text-center">
@@ -1663,6 +1712,41 @@ export function App() {
 
         {/* Bottom Floating Player Dock (Concentric: 30px outer = 18px inner thumb + 12px horizontal padding) */}
         <footer className="relative z-10 px-8 pt-2 pb-5">
+          {!immersive && nav === 'home' && (
+            <div className="relative z-20 mx-auto mb-2 flex max-w-[1080px] justify-end pr-4">
+              <div
+                className="liquid-spring relative flex h-9 w-[148px] select-none items-center rounded-full border border-white/20 bg-white/[0.08] p-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_10px_26px_rgba(0,0,0,0.38)] backdrop-blur-2xl"
+                title={t(language, '每次切换到网格会随机抽取 15 张专辑', 'Grid mode randomly samples 15 of 484 albums')}
+              >
+                <span
+                  className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-full bg-gradient-to-b from-white/35 to-white/[0.12] shadow-[inset_0_1px_0_rgba(255,255,255,0.55),0_4px_14px_rgba(139,92,246,0.35)] transition-transform duration-500 [transition-timing-function:cubic-bezier(.34,1.56,.64,1)]"
+                  style={{ transform: viewMode === 'grid' ? 'translateX(calc(100% + 4px))' : 'translateX(0)' }}
+                />
+                <button
+                  type="button"
+                  onClick={() => { setNav('home'); setViewMode('coverflow') }}
+                  className="relative z-10 flex h-full flex-1 items-center justify-center gap-1 rounded-full text-[11px] font-semibold tracking-wide opacity-90"
+                >
+                  <HugeiconsIcon icon={ListViewIcon} className="size-3.5" />
+                  {t(language, '封面', 'Flow')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNav('home')
+                    rollGridSelection()
+                    setViewMode('grid')
+                    toast(t(language, '已随机换一批专辑', 'New random albums'), { description: t(language, '来自 484 首曲库 · 每次切换都会换一组', 'Sampled from 484 tracks · reshuffled on every switch') })
+                  }}
+                  className="relative z-10 flex h-full flex-1 items-center justify-center gap-1 rounded-full text-[11px] font-semibold tracking-wide opacity-90"
+                >
+                  <HugeiconsIcon icon={GridViewIcon} className="size-3.5" />
+                  {t(language, '随机', 'Random')}
+                </button>
+              </div>
+            </div>
+          )}
+
           {showGrid && (
             <RefractionGrid className="absolute inset-x-0 bottom-2 -z-10 mx-auto justify-center" />
           )}

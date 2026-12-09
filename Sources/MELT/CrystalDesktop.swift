@@ -357,17 +357,26 @@ final class CrystalDesktopCenter: NSObject {
         scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
             guard let self, event.hasPreciseScrollingDeltas else { return event }
             let blocked = !event.modifierFlags.intersection([.command, .option, .control]).isEmpty
-            if !blocked, abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) {
-                self.trackpadX += event.scrollingDeltaX
+            let horizontal = abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY)
+            // Consume horizontal trackpad motion so the web view never rubber-bands sideways
+            // (that sideways bounce is what produced the grey horizontal scrollbar and the
+            // strip of clipped UI at the edge of the window).
+            if horizontal {
+                if !blocked, event.momentumPhase.isEmpty, event.phase != .ended {
+                    self.trackpadX += event.scrollingDeltaX
+                }
+                if event.phase == .ended {
+                    let travel = self.trackpadX
+                    self.trackpadX = 0
+                    if !blocked, abs(travel) > 52 {
+                        let step = travel < 0 ? 1 : -1
+                        Task { @MainActor in self.stepAlbum?(step) }
+                    }
+                }
+                return nil
             }
             if event.phase == .ended || event.momentumPhase == .ended {
-                let travel = self.trackpadX
                 self.trackpadX = 0
-                if !blocked, abs(travel) > 58 {
-                    // Swiping fingers left (negative deltaX) goes to the next page.
-                    let step = travel < 0 ? 1 : -1
-                    Task { @MainActor in self.stepAlbum?(step) }
-                }
             }
             return event
         }

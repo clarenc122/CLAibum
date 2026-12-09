@@ -188,6 +188,9 @@ type CoverFlowProps = {
   activeIndex: number
   onSelect: (index: number) => void
   viewMode: 'coverflow' | 'grid'
+  gridAlbums?: AlbumTrack[]
+  activeAlbumId?: string
+  onSelectGrid?: (album: AlbumTrack) => void
 }
 
 export const CoverFlow = memo(function CoverFlow({
@@ -195,20 +198,24 @@ export const CoverFlow = memo(function CoverFlow({
   activeIndex,
   onSelect,
   viewMode,
+  gridAlbums,
+  activeAlbumId,
+  onSelectGrid,
 }: CoverFlowProps) {
   if (viewMode === 'grid') {
+    const display = gridAlbums ?? albums.slice(0, 15)
     return (
-      <div className="mx-auto grid w-full max-w-4xl grid-cols-5 gap-4 px-6 py-8">
-        {albums.slice(0, 15).map((item, idx) => {
-          const isActive = idx === activeIndex
+      <div className="mx-auto grid w-full max-w-[780px] grid-cols-5 gap-3 px-4 py-2">
+        {display.map((item, idx) => {
+          const isActive = activeAlbumId ? item.id === activeAlbumId : idx === activeIndex
           return (
             <button
               key={item.id}
               type="button"
-              onClick={() => onSelect(idx)}
-              className={`group relative aspect-square cursor-pointer overflow-hidden rounded-[22px] border text-left transition-all duration-300 outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
+              onClick={() => (onSelectGrid ? onSelectGrid(item) : onSelect(idx))}
+              className={`group relative aspect-square cursor-pointer overflow-hidden rounded-[18px] border text-left transition-[transform,box-shadow,border-color] duration-500 [transition-timing-function:cubic-bezier(.34,1.56,.64,1)] outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
                 isActive
-                  ? 'scale-105 border-violet-300/70 shadow-[0_18px_40px_rgba(139,92,246,0.45)]'
+                  ? 'scale-[1.04] border-violet-300/70 shadow-[0_14px_34px_rgba(139,92,246,0.42)]'
                   : 'border-white/15 opacity-80 hover:scale-[1.03] hover:opacity-100'
               }`}
             >

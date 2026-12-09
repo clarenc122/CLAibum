@@ -661,6 +661,22 @@ struct ImmersiveSpace: View {
         }
     }
 
+    private func centerActiveLine(_ proxy: ScrollViewProxy, lines: [MeltLyricLine], index: Int, animated: Bool) {
+        guard index >= 0, index < lines.count else { return }
+        let target = lines[index].id
+        Task { @MainActor in
+            // Wait one layout pass so the LazyVStack has measured the active row before centering.
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            if animated {
+                withAnimation(.spring(response: 0.48, dampingFraction: 0.82)) {
+                    proxy.scrollTo(target, anchor: .center)
+                }
+            } else {
+                proxy.scrollTo(target, anchor: .center)
+            }
+        }
+    }
+
     private var lyricsColumn: some View {
         let resolved = lyricsStore.activeIndex(
             at: progress,
@@ -720,6 +736,12 @@ struct ImmersiveSpace: View {
                         withAnimation(.spring(response: 0.48, dampingFraction: 0.82)) {
                             proxy.scrollTo(targetID, anchor: .center)
                         }
+                    }
+                    .onAppear {
+                        centerActiveLine(proxy, lines: resolved.lines, index: resolved.index, animated: false)
+                    }
+                    .onChange(of: resolved.lines.count) { _, _ in
+                        centerActiveLine(proxy, lines: resolved.lines, index: resolved.index, animated: false)
                     }
                 }
             } else {
