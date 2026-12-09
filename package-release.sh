@@ -18,7 +18,17 @@ rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
 STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/claibum-dmg.XXXXXX")"
-trap 'rm -rf "$STAGE_DIR"' EXIT
+RW_DMG="$(mktemp -u "${TMPDIR:-/tmp}/claibum-rw.XXXXXX.dmg")"
+MOUNT_POINT=""
+
+cleanup_dmg() {
+  if [[ -n "$MOUNT_POINT" && -d "$MOUNT_POINT" ]]; then
+    hdiutil detach "$MOUNT_POINT" >/dev/null 2>&1 || hdiutil detach "$MOUNT_POINT" -force >/dev/null 2>&1 || true
+  fi
+  rm -rf "$STAGE_DIR"
+  rm -f "$RW_DMG"
+}
+trap cleanup_dmg EXIT
 
 ditto "$APP_NAME.app" "$STAGE_DIR/$APP_NAME.app"
 ln -s /Applications "$STAGE_DIR/Applications"
@@ -26,14 +36,57 @@ ln -s /Applications "$STAGE_DIR/Applications"
 VERSIONED_DMG="$OUT_DIR/${APP_NAME}-v${VERSION}-macos-${ARCH}.dmg"
 LATEST_DMG="$OUT_DIR/${APP_NAME}-macos-${ARCH}.dmg"
 
-print "Creating compressed macOS disk image..."
+print "Creating writable disk image for custom installer layout..."
 hdiutil create \
   -volname "$APP_NAME $VERSION" \
   -srcfolder "$STAGE_DIR" \
   -ov \
-  -format UDZO \
-  -imagekey zlib-level=9 \
-  "$VERSIONED_DMG"
+  -format UDRW \
+  "$RW_DMG"
+
+MOUNT_POINT="$(hdiutil attach -readwrite -noverify -noautoopen "$RW_DMG" | sed -n 's|.*\(/Volumes/.*\)|\1|p' | tail -1)"
+if [[ -z "$MOUNT_POINT" || ! -d "$MOUNT_POINT" ]]; then
+  print -u2 "Could not mount writable disk image."
+  exit 1
+fi
+
+mkdir -p "$MOUNT_POINT/.background"
+cp "Resources/dmg-background-light.png" "$MOUNT_POINT/.background/background.png"
+
+print "Applying Finder layout..."
+if ! osascript <<APPLESCRIPT
+tell application "Finder"
+  tell disk "$APP_NAME $VERSION"
+    open
+    set current view of container window to icon view
+    set toolbar visible of container window to false
+    set statusbar visible of container window to false
+    set pathbar visible of container window to false
+    set sidebar width of container window to 0
+    set the bounds of container window to {200, 160, 960, 640}
+    set vo to icon view options of container window
+    set arrangement of vo to not arranged
+    set icon size of vo to 128
+    set text size of vo to 14
+    set background picture of vo to file ".background:background.png"
+    set position of item "$APP_NAME.app" of container window to {180, 235}
+    set position of item "Applications" of container window to {590, 235}
+    update without registering applications
+    delay 1
+    close
+  end tell
+end tell
+APPLESCRIPT
+then
+  print -u2 "Warning: Finder layout failed; continuing with a plain window."
+fi
+
+sync
+hdiutil detach "$MOUNT_POINT" >/dev/null
+MOUNT_POINT=""
+
+print "Compressing disk image..."
+hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$VERSIONED_DMG"
 
 if [[ "$SIGN_IDENTITY" != "-" ]]; then
   print "Signing disk image with Developer ID..."
