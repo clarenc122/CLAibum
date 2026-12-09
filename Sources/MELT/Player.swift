@@ -1,5 +1,5 @@
 import SwiftUI
-import AVFoundation
+@preconcurrency import AVFoundation
 import MediaPlayer
 #if !MELT_PORTABLE
 import SwiftData
