@@ -13,6 +13,7 @@ struct VinylPage: View {
     let onExit: () -> Void
 
     @ObservedObject private var online = OnlinePlayback.shared
+    @ObservedObject private var apple = AppleMusicSyncManager.shared
     @ObservedObject private var accounts = MusicAccounts.shared
     @StateObject private var controller = VinylSceneController()
     @State private var layout: VinylLayout = .carousel
@@ -31,14 +32,21 @@ struct VinylPage: View {
         if selected.providerID == "local" {
             return player.playing && player.current?.id == currentTrack.id
         }
+        if selected.providerID == "apple" {
+            return apple.playing && apple.currentSong?.id == currentTrack.id
+        }
         return online.playing && online.current?.id == currentTrack.id
     }
 
     private var progress: Double {
-        selected?.providerID == "local" ? player.progress : online.progress
+        if selected?.providerID == "local" { return player.progress }
+        if selected?.providerID == "apple" { return apple.progress }
+        return online.progress
     }
     private var duration: Double {
-        selected?.providerID == "local" ? player.duration : online.duration
+        if selected?.providerID == "local" { return player.duration }
+        if selected?.providerID == "apple" { return apple.duration }
+        return online.duration
     }
     private var progressFraction: Double {
         guard duration > 0 else { return 0 }
@@ -77,13 +85,23 @@ struct VinylPage: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) { controller.stepCarousel(1) }
             }
         }
-        .onChange(of: accounts.accounts.reduce(0) { $0 + $1.songs.count }) { _, _ in
+        .onChange(of: accounts.accounts.reduce(0) { $0 + $1.importedSongs.count }) { _, _ in
             guard controller.phase == .discovering else { return }
             let albums = VinylLibrary.makeAlbums()
             controller.load(albums, layout: layout)
             if ProcessInfo.processInfo.environment["MELT_VINYL_STEP"] != nil {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) { controller.stepCarousel(1) }
             }
+        }
+        .onChange(of: apple.playing) { _, playing in
+            if selected?.providerID == "apple" {
+                controller.setPlaying(playing && apple.currentSong?.id == currentTrack?.id)
+            }
+        }
+        .onChange(of: apple.currentSong?.id) { _, id in
+            guard let selected, selected.providerID == "apple",
+                  let id, let index = selected.tracks.firstIndex(where: { $0.id == id }) else { return }
+            controller.setTrackIndex(index)
         }
         .onChange(of: online.playing) { _, playing in
             controller.setPlaying(playing && online.current?.id == currentTrack?.id)
@@ -370,7 +388,9 @@ struct VinylPage: View {
     private func togglePlayback() {
         guard let selected, let currentTrack else { return }
         if isPlaying {
-            if selected.providerID == "local" { player.toggle() } else { online.pause() }
+            if selected.providerID == "local" { player.toggle() }
+            else if selected.providerID == "apple" { apple.toggle() }
+            else { online.pause() }
             controller.setPlaying(false)
             return
         }
@@ -394,24 +414,28 @@ struct VinylPage: View {
             controller.setPlaying(true)
             return
         }
-        guard let song = track.accountSong,
-              let account = accounts.accounts.first(where: { $0.id == album.accountID }) else { return }
+        guard let song = track.accountSong else { return }
         let queue = album.tracks.compactMap(\.accountSong)
+        if album.providerID == "apple" {
+            apple.play(song, queue: queue, localPlayer: player)
+            controller.setPlaying(true)
+            return
+        }
+        guard let account = accounts.accounts.first(where: { $0.id == album.accountID }) else { return }
         online.play(song, account: account, local: player, queue: queue)
     }
 
     private func replay() {
-        if isPlaying { online.pause(); player.pause() }
+        if isPlaying { online.pause(); apple.pause(); player.pause() }
         controller.replayExtraction()
     }
 
     private func returnToCollection() {
-        if isPlaying { online.pause(); player.pause() }
+        if isPlaying { online.pause(); apple.pause(); player.pause() }
         controller.returnToCollection()
     }
 
     private func close() {
-        if isPlaying { online.pause(); player.pause() }
         onExit()
     }
 }

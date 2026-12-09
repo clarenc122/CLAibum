@@ -170,7 +170,17 @@ extension MusicAccount {
     var importedSongs: [AccountSong] {
         var seen = Set<String>(); var result: [AccountSong] = []
         for song in songs where seen.insert(song.id).inserted { result.append(song) }
-        for list in (playlistSongs ?? [:]).values { for song in list where seen.insert(song.id).inserted { result.append(song) } }
+        let map = playlistSongs ?? [:]
+        for pl in playlists {
+            for song in (map[pl.id] ?? []) where seen.insert(song.id).inserted {
+                result.append(song)
+            }
+        }
+        for key in map.keys.sorted() {
+            for song in (map[key] ?? []) where seen.insert(song.id).inserted {
+                result.append(song)
+            }
+        }
         return result
     }
     func importedCount(for playlist: AccountPlaylist) -> Int { (playlistSongs?[playlist.id] ?? []).count }

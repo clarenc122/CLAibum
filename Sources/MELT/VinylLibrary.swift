@@ -47,30 +47,35 @@ struct VinylAlbum: Identifiable {
 enum VinylLibrary {
     static func makeAlbums() -> [VinylAlbum] {
         var result: [VinylAlbum] = []
-        for account in MusicAccounts.shared.accounts where !account.songs.isEmpty {
-            guard account.providerID == "qq" else { continue }
+        for account in MusicAccounts.shared.accounts {
+            guard account.providerID != "local" else { continue }
+            let sourceSongs = account.importedSongs
+            guard !sourceSongs.isEmpty else { continue }
             var groups: [String: [AccountSong]] = [:]
-            for song in account.songs {
-                let title = song.album.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !title.isEmpty, !title.hasPrefix("未知") else { continue }
+            for song in sourceSongs {
+                let rawAlbum = song.album.trimmingCharacters(in: .whitespacesAndNewlines)
+                let title = (!rawAlbum.isEmpty && !rawAlbum.hasPrefix("未知")) ? rawAlbum : song.title
+                guard !title.isEmpty else { continue }
                 let key = "\(title)\u{0}\(song.artist)"
                 groups[key, default: []].append(song)
             }
             for (_, songs) in groups {
                 guard let first = songs.first else { continue }
+                let rawAlbum = first.album.trimmingCharacters(in: .whitespacesAndNewlines)
+                let albumTitle = (!rawAlbum.isEmpty && !rawAlbum.hasPrefix("未知")) ? rawAlbum : first.title
                 result.append(VinylAlbum(
-                    id: "\(account.id.uuidString)|\(first.album)|\(first.artist)",
-                    title: first.album,
-                    artist: first.artist,
+                    id: "\(account.id.uuidString)|\(albumTitle)|\(first.artist)",
+                    title: albumTitle,
+                    artist: first.artist.isEmpty ? albumTitle : first.artist,
                     providerID: account.providerID,
                     accountID: account.id,
                     tracks: songs.map {
-                        VinylTrack(id: $0.id, title: $0.title, artist: $0.artist, album: $0.album,
+                        VinylTrack(id: $0.id, title: $0.title, artist: $0.artist, album: albumTitle,
                                    urlString: $0.url, localPath: nil,
                                    providerID: account.providerID, accountID: account.id)
                     },
                     artworkURL: OnlinePlayback.shared.artwork[first.id],
-                    artworkData: nil,
+                    artworkData: AppleMusicSyncManager.shared.artworkData(for: first.id),
                     dominantColor: .white
                 ))
             }
@@ -78,20 +83,23 @@ enum VinylLibrary {
 
         var localGroups: [String: [Track]] = [:]
         for track in LocalLibrary.tracks {
-            let album = track.album.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !album.isEmpty, album != "未命名专辑" else { continue }
+            let rawAlbum = track.album.trimmingCharacters(in: .whitespacesAndNewlines)
+            let album = (!rawAlbum.isEmpty && rawAlbum != "未命名专辑") ? rawAlbum : track.title
+            guard !album.isEmpty else { continue }
             localGroups["\(album)\u{0}\(track.artist)", default: []].append(track)
         }
         for (_, tracks) in localGroups {
             guard let first = tracks.first else { continue }
+            let rawAlbum = first.album.trimmingCharacters(in: .whitespacesAndNewlines)
+            let albumTitle = (!rawAlbum.isEmpty && rawAlbum != "未命名专辑") ? rawAlbum : first.title
             result.append(VinylAlbum(
-                id: "local|\(first.album)|\(first.artist)",
-                title: first.album,
+                id: "local|\(albumTitle)|\(first.artist)",
+                title: albumTitle,
                 artist: first.artist,
                 providerID: "local",
                 accountID: nil,
                 tracks: tracks.map {
-                    VinylTrack(id: $0.id, title: $0.title, artist: $0.artist, album: $0.album,
+                    VinylTrack(id: $0.id, title: $0.title, artist: $0.artist, album: albumTitle,
                                urlString: nil, localPath: $0.path,
                                providerID: "local", accountID: nil)
                 },

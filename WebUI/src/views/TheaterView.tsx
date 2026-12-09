@@ -9,17 +9,19 @@ import {
 import { memo, useEffect, useRef } from 'react'
 
 import { AlbumArtwork } from '@/components/CoverFlow'
+import { FeatureGuide } from '@/components/FeatureGuide'
 import { RefractionGrid } from '@/components/RefractionGrid'
 import {
-  GlassBadge,
   GlassButton,
   GlassButtonGroup,
   GlassButtonGroupItem,
   GlassCard,
 } from '@/components/liquid-glass'
 import type { AlbumTrack, ThemeAccent } from '@/data/albums'
+import { t, type AppLanguage } from '@/lib/i18n'
 
 type TheaterViewProps = {
+  lang: AppLanguage
   album: AlbumTrack
   playing: boolean
   lyricIndex?: number
@@ -27,11 +29,13 @@ type TheaterViewProps = {
   onPrev: () => void
   onNext: () => void
   onExit: () => void
+  onOpenGuide?: () => void
   accent: ThemeAccent
   showGrid: boolean
 }
 
 export const TheaterView = memo(function TheaterView({
+  lang,
   album,
   playing,
   lyricIndex = -1,
@@ -39,6 +43,7 @@ export const TheaterView = memo(function TheaterView({
   onPrev,
   onNext,
   onExit,
+  onOpenGuide,
   accent,
   showGrid,
 }: TheaterViewProps) {
@@ -59,11 +64,15 @@ export const TheaterView = memo(function TheaterView({
       {/* Top Exit Bar */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
-          <img src="./crystal-logo.png" alt="CRYSTAL" className="size-8 rounded-lg object-contain" />
+          <img src="./crystal-logo.png" alt="CLAibum" className="size-8 rounded-lg object-contain" />
           <span className="text-[13px] font-semibold tracking-[0.16em] opacity-80">
-            CRYSTAL 沉浸展厅
+            {t(lang, 'CLAibum 沉浸展厅', 'CLAibum Theater')}
           </span>
-          <GlassBadge className={accent.badgeBgClass}>Studio</GlassBadge>
+          <span
+            className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-white/20 px-2.5 py-0.5 text-[11px] font-semibold tracking-wide shadow-sm ${accent.badgeBgClass}`}
+          >
+            Studio
+          </span>
         </div>
 
         <GlassButton
@@ -73,7 +82,7 @@ export const TheaterView = memo(function TheaterView({
           iconPosition="start"
           onClick={onExit}
         >
-          退出展厅
+          {t(lang, '退出展厅', 'Exit Theater')}
         </GlassButton>
       </div>
 
@@ -138,7 +147,36 @@ export const TheaterView = memo(function TheaterView({
         </div>
       </div>
 
-      <div />
+      <div className="flex items-center justify-end">
+        <FeatureGuide
+          lang={lang}
+          variant="popover"
+          buttonLabel={t(lang, '展厅小教程', 'Theater Guide')}
+          triggerClassName="h-9 px-3.5 text-[12.5px]"
+          title={t(lang, '什么是「沉浸展厅」？', 'What is Theater Mode?')}
+          summary={t(lang, '全屏纯净聆听空间。', 'Fullscreen distraction-free listening stage.')}
+          whatItIs={t(
+            lang,
+            '沉浸展厅隐藏侧边栏与浏览器式控件，专注呈现超大专辑封面、实时高亮歌词与极简播放控制。',
+            'Theater Mode clears navigation chrome to focus on oversized artwork, auto-scrolling lyrics, and clean transport controls.',
+          )}
+          steps={
+            lang === 'en'
+              ? [
+                  'Follow highlighted lines on the right panel; lyrics scroll smoothly in sync with the track.',
+                  'Use bottom transport buttons (or Space / ← / → keys) to pause or switch songs.',
+                  'Click "Exit Theater" at top-right or press ESC / ⌘⇧F to return.',
+                ]
+              : [
+                  '右侧歌词列表会自动随播放进度高亮滚动。',
+                  '使用右下角播控组（或空格 / ← / → 方向键）即可切歌与暂停。',
+                  '点击右上角「退出展厅」或按 ESC / ⌘⇧F 可随时返回主窗口。',
+                ]
+          }
+          tips={['⌘⇧F', 'ESC', 'Space', '← / →']}
+          onOpenFullGuide={onOpenGuide}
+        />
+      </div>
     </section>
   )
 })

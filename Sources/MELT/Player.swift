@@ -19,6 +19,8 @@ import UniformTypeIdentifiers
     private var orderedQueue: [Track] = []
     private var wantsPlayback = false
     private var reportedError: String?
+    private var seekLockUntil: Date = .distantPast
+    private var seekTarget: Double = 0
     var saveLibrary: (() throws -> Void)?
     var queue: [Track] = []
     var state = QueueState()
@@ -38,7 +40,11 @@ import UniformTypeIdentifiers
             Task { @MainActor in
                 guard let self else { return }
                 let seconds = time.seconds.isFinite ? time.seconds : 0
-                if abs(seconds - self.progress) > 0.01 { self.progress = seconds }
+                if abs(seconds - self.progress) > 0.01 {
+                    if Date() >= self.seekLockUntil || abs(seconds - self.seekTarget) <= 1.2 {
+                        self.progress = seconds
+                    }
+                }
                 let running = self.audio.timeControlStatus == .playing
                 if running != self.playing { self.playing = running }
                 if let d = self.audio.currentItem?.duration.seconds, d.isFinite, abs(d - self.duration) > 0.01 { self.duration = d }
@@ -102,7 +108,10 @@ import UniformTypeIdentifiers
     func seek(_ value: Double) {
         guard current != nil, value.isFinite else { return }
         let target = max(0, min(duration, value))
-        audio.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero); progress = target
+        seekTarget = target
+        seekLockUntil = Date().addingTimeInterval(0.8)
+        progress = target
+        audio.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
     }
     func next(automatic: Bool = false) {
         if automatic, shouldStopOnAutomaticTrackEnd?() == true {

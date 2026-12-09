@@ -1,4 +1,4 @@
-# CRYSTAL
+# CLAibum
 
 [![latest release](media/badges/release.png)](https://github.com/clarenc122/CRYSTAL/releases/latest)
 ![macOS](media/badges/macos.png)
@@ -10,115 +10,108 @@
 
 <div align="center">
 
-[![Download for macOS](media/badges/download.png)](https://github.com/clarenc122/CRYSTAL/releases/latest/download/CRYSTAL-0.1.0-macos-arm64.dmg)
+[![Download for macOS](media/badges/download.png)](https://github.com/clarenc122/CRYSTAL/releases/latest/download/CLAibum-macos-arm64.dmg)
 
-**[Features](#whats-in-it)** · **[Music Services](#music-services)** · **[Privacy](#your-data)** · **[Build from source](#build)** · **[License](#license)**
+**[Install (DMG)](#install)** · **[Features](#whats-in-it)** · **[Music Services](#music-services)** · **[Privacy](PRIVACY.md)** · **[Build from source](#build)** · **[License](#license)**
 
 </div>
 
-A native macOS spatial music player combining **Swift 6 + AppKit/WKWebView** with a **WebGL2 Liquid Glass UI** ([bilalgursen/liquid-glass](https://github.com/bilalgursen/liquid-glass)) — physical edge refraction, chromatic dispersion, concentric geometry, Cover Flow, optical disc playback, and unified sync across local lossless audio, QQ Music, NetEase Cloud Music, and Apple Music.
+A native macOS spatial music player combining **Swift 6 + AppKit / SceneKit / WKWebView** with a **WebGL2 Liquid Glass UI** ([bilalgursen/liquid-glass](https://github.com/bilalgursen/liquid-glass)) — physical edge refraction, chromatic dispersion, Cover Flow, interactive 3D Vinyl Room, optical disc playback, and unified sync across local lossless audio, QQ Music, NetEase Cloud Music, and Apple Music.
 
-> CRYSTAL 是一个原生 macOS 液态玻璃音乐播放器：底层以 Swift 6 驱动 CoreAudio / AVFoundation / MusicKit / iTunesLibrary / WebKit 音频与系统级桌面集成，界面层以 WebGL2 实时渲染真实液态玻璃折射、光场扩散与 Cover Flow，并统一接入本地无损、QQ 音乐、网易云音乐与 Apple Music。
+> **CLAibum** 是一个原生 macOS 液态玻璃专辑工作室与音乐播放器：底层以 Swift 6 驱动 CoreAudio / AVFoundation / MusicKit / iTunesLibrary / SceneKit 3D 空间与系统级桌面集成，界面层以 WebGL2 实时渲染真实液态玻璃折射与 Cover Flow，并统一接入本地无损、QQ 音乐、网易云音乐与 Apple Music。
 >
-> Bundle ID 保持 `com.melt.music`、本地数据目录保持 `~/Library/Application Support/MELT/`，从旧版 MELT 升级不会丢失历史资料库与账号设置。
+> Bundle ID 保持 `com.melt.music`、本地数据目录保持 `~/Library/Application Support/MELT/`，平滑升级不丢失历史歌单与账号设置。
+
+---
+
+## Install
+
+1. Download **`CLAibum-macos-arm64.dmg`** from [GitHub Releases](https://github.com/clarenc122/CRYSTAL/releases/latest).
+2. Double-click the `.dmg` file and drag **`CLAibum.app`** into the **`Applications`** folder shortcut inside the disk image.
+3. Eject the disk image and open **CLAibum** from **Applications** or Spotlight (`⌘ Space`).
+
+> **First launch note (Open-Source Community Build):**
+> Unless built with a paid Apple Developer ID & notarization certificate (see below), macOS Gatekeeper may show *"Apple cannot check it for malicious software"* on first download from the internet.
+> To open a standard open-source macOS app:
+> - **Option A (GUI):** Right-click (or Control-click) **CLAibum.app** in Applications → choose **Open** → click **Open** (or go to **System Settings → Privacy & Security → Open Anyway**).
+> - **Option B (Terminal):** `xattr -dr com.apple.quarantine /Applications/CLAibum.app && open -a CLAibum`
+>
+> **For Maintainers (Zero-Warning Apple Notarization):**
+> Add GitHub repository secrets `APPLE_CERTIFICATE_P12`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_TEAM_ID`, and `APPLE_APP_SPECIFIC_PASSWORD`. Tagged releases (`v*`) in `.github/workflows/release.yml` will automatically codesign, notarize, and staple the DMG so every user can open it with zero Gatekeeper prompt.
+
+---
 
 ## What's in it
 
-- **WebGL2 Liquid Glass UI** (`WebUI/`) — Real optical refraction, bezel chromatic dispersion, specular rims, concentric corner radii ($R_{\text{outer}} = R_{\text{inner}} + \text{padding}$), light/dark workspace toggle, and dynamic aura lighting matching album covers.
-- **Cover Flow & Lossless Library** — 3D Cover Flow & grid views, category filtering (`全部专辑`, `母带无损`, `最近收藏`, `高解析`), instant command search (`⌘K`), on-device voice search, and one-click built-in WAV demo playback (`Resources/Demo/*.wav`).
-- **Optical Crystal Disc & Immersive Theater (`⌘⇧F`)** — Configurable RPM optical disc view with real-time visual acoustic response, plus a full-screen theater mode with synchronized lyric highlighting.
-- **Native macOS Desktop Integration** — Live menu bar now-playing activity (`CrystalDesktopCenter`), macOS media keys / Control Center (`MPRemoteCommandCenter`), two-finger trackpad paging & `⌘[` / `⌘]` navigation, `Space` play/pause, and real CoreAudio output device selection + crossfade.
+- **Cosmic Orbital Splash (`ESC` to skip)** — Space-horizon Earth sunrise splash with synchronized spatial audio and instant `ESC` skip.
+- **WebGL2 Liquid Glass UI** (`WebUI/`) — Real optical refraction, bezel chromatic dispersion, specular rims, concentric corner radii, live **中文 / English** switching, and dynamic aura lighting matching album covers.
+- **Cover Flow, Library & In-App Tutorials** — 3D Cover Flow & library views with built-in **User Guide (`使用教程`)** and contextual **Mini Guides (`小教程`)** under every feature, instant command search (`⌘K`), and on-device voice search.
+- **Vinyl Studio, 3D Room & Theater Mode (`⌘⇧F`)** — Configurable 33 / 45 / 78 RPM optical disc stage, SceneKit interactive 3D Vinyl Room, and full-screen Theater Mode with synchronized lyrics.
+- **Native macOS Desktop Integration** — Menu bar activity (`CrystalDesktopCenter`), macOS media keys / Control Center (`MPRemoteCommandCenter`), CoreAudio output device routing, and responsive audio seek bar.
+
+## Screenshots
+
+| Home | Library |
+| --- | --- |
+| ![](media/screenshots/home.png) | ![](media/screenshots/library.png) |
+
+| Vinyl Studio | Music Services |
+| --- | --- |
+| ![](media/screenshots/vinyl.png) | ![](media/screenshots/services.png) |
+
+| Settings | Theater |
+| --- | --- |
+| ![](media/screenshots/settings.png) | ![](media/screenshots/theater.png) |
 
 ## Music Services
 
-All online integrations stay strictly local inside your own macOS user session and isolated `WKWebsiteDataStore` containers — no external backend, no credential telemetry:
+All online integrations stay strictly local inside your own macOS user session and isolated `WKWebsiteDataStore` containers — see [PRIVACY.md](PRIVACY.md):
 
-- **Local Audio** (`AVPlayer`) — FLAC, WAV, ALAC, MP3, AAC, M4A; records file paths only without copying audio.
-- **QQ Music** — Reads local QQ Music desktop SQLite (`qqmusic.sqlite`, strictly read-only) after you connect it, plus authenticated WebKit session playlist sync (`musicu.fcg` + DOM fallback) and playlist URL / cookie binding.
-- **NetEase Cloud Music** — Isolated WebKit session sign-in, automatic user playlist discovery (`/api/user/playlist` + `/api/v6/playlist/detail`), and embedded playback.
-- **Apple Music** — 3-tier sync & playback: `MusicKit` system authorization, `iTunesLibrary` (`ITLibrary`), and `Music.app` Apple Events automation fallback.
+- **Local Audio** (`AVPlayer`) — FLAC, WAV, ALAC, MP3, AAC, M4A; references file paths only without copying or uploading audio.
+- **QQ Music** — Reads local QQ Music desktop SQLite (strictly read-only) only after you connect it, plus authenticated WebKit session playlist sync.
+- **NetEase Cloud Music** — Isolated WebKit session sign-in and playlist sync.
+- **Apple Music** — 3-tier sync & playback via `MusicKit`, `iTunesLibrary`, and `Music.app`.
 
-## Your data
+## Your data & Privacy
 
-A fresh install starts completely clean with no bundled user account or private playlists:
+See the full [Privacy Policy (PRIVACY.md)](PRIVACY.md). Fresh installs contain **zero** bundled user accounts or private playlists:
+- **Zero telemetry** — No analytics, tracking, or remote developer servers.
+- **No background disk scanning on launch** — External music databases are touched only after you connect that service.
+- **Isolated sessions & on-device voice dictation** — Speech recognition runs via Apple's system framework; sessions never leave your Mac.
 
-- **No background disk scanning on launch.** Other music apps' databases are only accessed after you connect that service in **音乐服务** (and can be toggled off via Auto-Sync).
-- **Isolated sessions.** Web platform sessions live in per-account `WKWebsiteDataStore(forIdentifier:)` stores on your Mac.
-- **On-device voice search.** Uses Apple Speech/Audio frameworks locally.
-- **Zero telemetry.** No analytics, crash reporting, or remote servers.
+---
 
 ## 中文
 
-CRYSTAL 支持开箱即用的内置演示音轨，也支持一键导入本地 FLAC/WAV/ALAC 音频或连接 QQ 音乐、网易云音乐、Apple Music：
+### 从 GitHub 直接下载安装
 
-- **首次体验演示**：未导入曲库时，直接点击「播放此曲」或进入资料库点击「体验演示专辑」，即可加载并播放内置 4 首无损 WAV 演示音轨。
-- **连接平台**：在「音乐服务」中点击对应平台即可登录或授权同步全部个人歌单；顶部音源下拉框支持按单个歌单切换浏览与播放。
-- **快捷键**：`←` / `→` 切换专辑 · `Space` 播放/暂停 · `⌘K` 搜索 · `⌘[` / `⌘]` 切换页面 · `⌘⇧F` 沉浸展厅 · `⌘,` 设置。
+1. 前往本仓库右侧 [**Releases**](https://github.com/clarenc122/CRYSTAL/releases/latest) 页面，直接下载标准安装包 **`CLAibum-macos-arm64.dmg`**（不是 `Source code.zip`）。
+2. 双击打开下载好的 `.dmg` 镜像，将 **`CLAibum`** 图标拖入右侧的 **`Applications（应用程序）`** 文件夹中。
+3. 从「应用程序」或聚焦搜索启动即可。软件内已自带 **「使用教程」** 与每个功能页底部的 **「小教程」**。
 
-## Requirements
+> **为什么从 GitHub 下载开源软件有时会弹出“无法验证开发者”？**
+> 这是 macOS Gatekeeper 对所有未向苹果购买付费公证（Notarization）的开源软件的统一提示，**不代表隐私或安全风险**：
+> - **图形界面打开（推荐）**：在「应用程序」中**右键点击 CLAibum → 打开**（或在弹窗后前往 **系统设置 → 隐私与安全性 → 仍要打开**），之后即可像普通软件一样直接双击打开。
+> - **若仓库管理员启用公证**：只需在 GitHub 仓库 Secrets 中配置 Apple Developer ID 证书与 App 专用密码，`.github/workflows/release.yml` 会在发布 Release 时自动完成签名与苹果官方公证，用户下载后双击直接打开且无任何系统提示。
 
-- macOS 14.0 or newer (macOS 26 SDK recommended for native build).
-- Swift 6 toolchain (macOS Command Line Tools is sufficient — full Xcode is not required).
-- Optional (only if modifying the React/TypeScript frontend): Node.js + npm (`./build.sh --rebuild-webui`).
+---
 
-## Build
+## Build from source
+
+Requirements: macOS 14.0+ and Swift 6 toolchain (Xcode Command Line Tools is sufficient). Node.js is optional unless editing `WebUI/`.
 
 ```sh
-./build.sh
+./build.sh              # Build CLAibum.app in repo root
+./verify.sh             # Run 89 regression checks
+./package-release.sh    # Build, verify, and package compressed DMG + SHA256SUMS.txt
 ```
 
-Builds `CRYSTAL.app` in the repository root using Command Line Tools (`-DMELT_PORTABLE`, ad-hoc signed with `codesign --force --sign -`) and bundles the prebuilt `Resources/WebUI/`.
-
-If you edit files under `WebUI/`, rebuild both WebUI and the native app with:
+To also rebuild the React + WebGL2 frontend:
 
 ```sh
 ./build.sh --rebuild-webui
 ```
 
-## Verify
-
-```sh
-./verify.sh
-```
-
-Compiles core audio queue, optics, particle, persistence, and health modules with `Tests/RegressionVerify.swift` and runs all **89 regression checks**.
-
-## Run
-
-```sh
-open CRYSTAL.app
-```
-
-If Gatekeeper warns on first launch of an ad-hoc build:
-
-```sh
-xattr -cr CRYSTAL.app
-```
-
-## Architecture
-
-```
-Sources/MELT/
-  MELTApp.swift                App lifecycle, menus, shortcuts, RootView
-  CrystalWebHost.swift         WKWebView host, custom crystal-ui:// scheme & disk artwork cache, CoreAudio enumeration, JS bridge
-  CrystalDesktop.swift         Menu bar live activity, MPRemoteCommandCenter media keys, trackpad & shortcut monitors
-  Player.swift                 Local AVPlayer queue, CoreAudio output device routing, crossfade
-  QQMusicLocal.swift           Async read-only QQ Music desktop SQLite importer
-  OnlineLibrary.swift          PlaylistImportService (QQ/NetEase API & DOM fetchers) & playlist URL importer
-  OnlinePlayback.swift         WebKit audio playback engine + batched artwork cache
-  AppleMusicService.swift      MusicKit + iTunesLibrary + Music.app 3-tier sync & playback
-  ServiceBrowser.swift         Isolated WKWebView login browser + NetEase/QQ sync actions
-  MusicAccounts.swift          Per-account library & playlist persistence
-WebUI/                         React 19 + TypeScript + Tailwind CSS v4 + WebGL2 bilalgursen/liquid-glass UI source
-Resources/WebUI/               Prebuilt production WebUI bundle embedded in CRYSTAL.app
-Tests/RegressionVerify.swift   89-check standalone regression gate
-ThirdParty/                    Vendored MIT shader sources & notices
-```
-
-## Legal
-
-CRYSTAL does not host, redistribute, or download copyrighted music, and does not bypass any DRM or paywall. Platform playback operates inside your own authenticated session or system Music framework. Not affiliated with Apple, Tencent, or NetEase.
-
 ## License
 
-MIT — see [LICENSE](LICENSE). Third-party attributions and asset notices are in [NOTICE.md](NOTICE.md).
+Released under the [MIT License](LICENSE). See [NOTICE.md](NOTICE.md) for third-party shader and icon attributions. CLAibum does not host, redistribute, or download copyrighted music, and does not bypass any DRM or paywall.

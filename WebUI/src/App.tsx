@@ -33,9 +33,11 @@ import {
   useState,
   useSyncExternalStore,
   type MouseEvent,
+  type RefObject,
 } from 'react'
 
 import { AlbumArtwork, CoverFlow } from '@/components/CoverFlow'
+import { FeatureGuide } from '@/components/FeatureGuide'
 import { RefractionGrid } from '@/components/RefractionGrid'
 import {
   GlassActionButton,
@@ -67,37 +69,42 @@ import {
   type PlaylistOption,
   type ThemeAccentKey,
 } from '@/data/albums'
+import { t, type AppLanguage } from '@/lib/i18n'
 import {
   isNativeHost,
   postNative,
   subscribeNativeSync,
   type NativeAudioDevice,
   type NativeTrackPayload,
+  type NativeUpdateState,
+  type NativeVoiceState,
 } from '@/lib/nativeBridge'
+import { GuideView } from '@/views/GuideView'
 import { LibraryView } from '@/views/LibraryView'
 import { ServicesView } from '@/views/ServicesView'
 import { SettingsView } from '@/views/SettingsView'
 import { TheaterView } from '@/views/TheaterView'
 import { VinylView } from '@/views/VinylView'
 
-type ViewKey = 'home' | 'library' | 'vinyl' | 'services' | 'settings' | 'theater'
-type NavKey = 'home' | 'library' | 'vinyl' | 'services' | 'settings'
+type ViewKey = 'home' | 'library' | 'vinyl' | 'services' | 'settings' | 'guide' | 'theater'
+type NavKey = 'home' | 'library' | 'vinyl' | 'services' | 'settings' | 'guide'
 
-const NAV_ITEMS: { key: Exclude<NavKey, 'settings'>; label: string; icon: typeof Home01Icon }[] = [
-  { key: 'home', label: '主页', icon: Home01Icon },
-  { key: 'library', label: '资料库', icon: LibraryIcon },
-  { key: 'vinyl', label: '黑胶', icon: CdIcon },
-  { key: 'services', label: '音乐服务', icon: GridViewIcon },
+const NAV_ITEMS: { key: Exclude<NavKey, 'settings' | 'guide'>; zh: string; en: string; icon: typeof Home01Icon }[] = [
+  { key: 'home', zh: '主页', en: 'Home', icon: Home01Icon },
+  { key: 'library', zh: '资料库', en: 'Library', icon: LibraryIcon },
+  { key: 'vinyl', zh: '黑胶', en: 'Vinyl', icon: CdIcon },
+  { key: 'services', zh: '音乐服务', en: 'Services', icon: GridViewIcon },
 ]
 
-const NAV_ORDER: NavKey[] = ['home', 'library', 'vinyl', 'services', 'settings']
+const NAV_ORDER: NavKey[] = ['home', 'library', 'vinyl', 'services', 'guide', 'settings']
 
-const PAGE_TITLES: Record<NavKey, string> = {
-  home: '主页',
-  library: '资料库',
-  vinyl: '晶盘展台',
-  services: '音乐服务',
-  settings: '设置',
+const PAGE_TITLES: Record<NavKey, { zh: string; en: string }> = {
+  home: { zh: '主页', en: 'Home' },
+  library: { zh: '资料库', en: 'Library' },
+  vinyl: { zh: '晶盘展台', en: 'Vinyl Studio' },
+  services: { zh: '音乐服务', en: 'Services' },
+  guide: { zh: '使用教程', en: 'User Guide' },
+  settings: { zh: '设置', en: 'Settings' },
 }
 
 const ARTWORK_KINDS: AlbumTrack['artworkKind'][] = ['velvet', 'reborn', 'willow', 'nocturne', 'prism']
@@ -170,6 +177,191 @@ function formatTime(totalSec: number) {
 type ProgressState = { progressSec: number; durationOverrideSec: number | null }
 let progressState: ProgressState = { progressSec: 42, durationOverrideSec: null }
 const progressListeners = new Set<() => void>()
+let seekDragging = false
+let pendingSeekSec: number | null = null
+let seekHoldUntil = 0
+
+function commitPendingSeek() {
+  if (!seekDragging && pendingSeekSec === null) return
+  seekDragging = false
+  if (pendingSeekSec !== null) {
+    const finalSec = pendingSeekSec
+    pendingSeekSec = null
+    seekHoldUntil = Date.now() + 2500
+    if (isNativeHost) postNative({ type: 'seek', seconds: finalSec })
+  }
+}
+
+let voiceState: NativeVoiceState = { listening: false, level: 0, transcript: '' }
+const voiceListeners = new Set<() => void>()
+
+function setVoiceSnapshot(next: NativeVoiceState) {
+  if (
+    voiceState.listening === next.listening &&
+    voiceState.level === next.level &&
+    voiceState.transcript === next.transcript
+  ) {
+    return
+  }
+  voiceState = next
+  voiceListeners.forEach((fn) => fn())
+}
+
+function useVoiceState(): NativeVoiceState {
+  return useSyncExternalStore(
+    (cb) => {
+      voiceListeners.add(cb)
+      return () => voiceListeners.delete(cb)
+    },
+    () => voiceState,
+  )
+}
+
+function InlineVoiceSearchPill({
+  lang,
+  darkMode,
+  accentHex,
+  onStop,
+  onCancel,
+}: {
+  lang: AppLanguage
+  darkMode: boolean
+  accentHex: string
+  onStop: () => void
+  onCancel: () => void
+}) {
+  const voice = useVoiceState()
+  const amp = Math.min(1, Math.max(0.08, voice.level))
+  const barScales = [0.58, 1.0, 0.78, 0.46]
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.stopPropagation()
+          onCancel()
+        }
+      }}
+      style={{
+        boxShadow: darkMode
+          ? `0 10px 30px rgba(0,0,0,0.45), 0 0 ${Math.round(14 + amp * 20)}px ${accentHex}38, inset 0 1px 0 rgba(255,255,255,0.22)`
+          : `0 10px 26px rgba(15,23,42,0.12), 0 0 ${Math.round(12 + amp * 16)}px ${accentHex}28, inset 0 1px 0 rgba(255,255,255,0.85)`,
+      }}
+      className={`flex h-12 w-72 items-center gap-3 rounded-full border px-3.5 backdrop-blur-2xl transition-shadow duration-150 ${
+        darkMode
+          ? 'border-white/20 bg-[#111324]/78 text-white'
+          : 'border-black/10 bg-white/78 text-neutral-900'
+      }`}
+    >
+      {/* Compact 4-bar studio acoustic level meter */}
+      <div aria-hidden className="flex h-4 shrink-0 items-center gap-[3px]">
+        {barScales.map((scale, i) => {
+          const px = Math.round(4 + amp * scale * 13)
+          return (
+            <span
+              key={i}
+              style={{
+                height: `${px}px`,
+                background: `linear-gradient(180deg, #38bdf8 0%, ${accentHex} 100%)`,
+              }}
+              className="w-[2.5px] rounded-full transition-[height] duration-75 ease-out"
+            />
+          )
+        })}
+      </div>
+
+      {/* Single-line live transcript or restrained listening prompt */}
+      <div className="min-w-0 flex-1">
+        {voice.transcript ? (
+          <p className="truncate text-[13px] font-medium tracking-tight">
+            {voice.transcript}
+          </p>
+        ) : (
+          <p className="flex items-center gap-1.5 truncate text-[13px] font-medium opacity-70">
+            <span
+              className="inline-block size-1.5 animate-pulse rounded-full"
+              style={{ backgroundColor: accentHex }}
+            />
+            <span>{t(lang, '正在聆听…', 'Listening…')}</span>
+          </p>
+        )}
+      </div>
+
+      {/* Minimal stop/commit pill button */}
+      <button
+        type="button"
+        aria-label={t(lang, '完成语音输入', 'Finish voice input')}
+        title={t(lang, '完成语音输入 (Esc 取消)', 'Finish voice input (Esc to cancel)')}
+        onClick={onStop}
+        className={`flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-colors outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
+          darkMode
+            ? 'border-white/15 bg-white/10 hover:bg-white/20'
+            : 'border-black/10 bg-black/6 hover:bg-black/12'
+        }`}
+      >
+        <span className="size-2.5 rounded-[2.5px] bg-current opacity-85" />
+      </button>
+    </div>
+  )
+}
+
+function TopSearchOrVoice({
+  lang,
+  darkMode,
+  accentHex,
+  searchLayers,
+  onSelectTrackIndex,
+  searchContainerRef,
+}: {
+  lang: AppLanguage
+  darkMode: boolean
+  accentHex: string
+  searchLayers: GlassSearchLayer[]
+  onSelectTrackIndex: (idx: number) => void
+  searchContainerRef: RefObject<HTMLDivElement | null>
+}) {
+  const listening = useSyncExternalStore(
+    (cb) => {
+      voiceListeners.add(cb)
+      return () => voiceListeners.delete(cb)
+    },
+    () => voiceState.listening,
+  )
+
+  return (
+    <div ref={searchContainerRef} className="w-72">
+      {listening ? (
+        <InlineVoiceSearchPill
+          lang={lang}
+          darkMode={darkMode}
+          accentHex={accentHex}
+          onStop={() => {
+            if (isNativeHost) postNative({ type: 'toggleVoice' })
+            else setVoiceSnapshot({ listening: false, level: 0, transcript: '' })
+          }}
+          onCancel={() => {
+            if (isNativeHost) postNative({ type: 'cancelVoice' })
+            else setVoiceSnapshot({ listening: false, level: 0, transcript: '' })
+          }}
+        />
+      ) : (
+        <GlassSearch
+          label={t(lang, '搜索专辑与曲目', 'Search albums and tracks')}
+          placeholder={t(lang, '搜索，或按麦克风说话', 'Search, or tap mic to speak')}
+          layers={searchLayers}
+          layersAfter={1600}
+          className="w-72"
+          onAction={(item) => {
+            const idx = Number(item.value)
+            if (!Number.isNaN(idx)) onSelectTrackIndex(idx)
+          }}
+        />
+      )}
+    </div>
+  )
+}
 
 function setProgressSnapshot(next: Partial<ProgressState>) {
   const updated: ProgressState = {
@@ -229,8 +421,19 @@ function PlaybackSeekBar({
   const { progressSec, durationOverrideSec } = usePlaybackProgress()
   const effDur =
     durationOverrideSec && durationOverrideSec > 0 ? durationOverrideSec : baseDurationSec
+  const handlePointerDownCapture = () => {
+    seekDragging = true
+    pendingSeekSec = null
+    window.addEventListener('pointerup', commitPendingSeek, { once: true })
+    window.addEventListener('pointercancel', commitPendingSeek, { once: true })
+  }
   return (
-    <div className="w-full px-2">
+    <div
+      className="w-full px-2"
+      onPointerDownCapture={handlePointerDownCapture}
+      onPointerUpCapture={commitPendingSeek}
+      onPointerCancelCapture={commitPendingSeek}
+    >
       <RangeSlider
         label=""
         showValue={false}
@@ -240,7 +443,12 @@ function PlaybackSeekBar({
         value={Math.min(progressSec, effDur)}
         onChange={(sec) => {
           setProgressSnapshot({ progressSec: sec })
-          if (isNativeHost) postNative({ type: 'seek', seconds: sec })
+          if (seekDragging) {
+            pendingSeekSec = sec
+          } else if (isNativeHost) {
+            seekHoldUntil = Date.now() + 2500
+            postNative({ type: 'seek', seconds: sec })
+          }
         }}
         color={accentHex}
       />
@@ -253,7 +461,7 @@ const EMPTY_TRACK: AlbumTrack = {
   id: '__empty__',
   index: 0,
   title: '歌单同步中或暂无曲目',
-  artist: 'CRYSTAL',
+  artist: 'CLAibum',
   album: '请稍候或检查平台登录状态',
   durationSec: 1,
   durationLabel: '0:00',
@@ -284,6 +492,9 @@ export function App() {
   const [activeIndex, setActiveIndex] = useState(0)
   const [services, setServices] = useState<MusicServiceItem[]>(INITIAL_SERVICES)
   const [viewMode, setViewMode] = useState<'coverflow' | 'grid'>('coverflow')
+  const [language, setLanguage] = useState<AppLanguage>(() => {
+    try { return localStorage.getItem('crystal.language') === 'en' ? 'en' : 'zh' } catch { return 'zh' }
+  })
   const [darkMode, setDarkMode] = useState(true)
   const [showGrid, setShowGrid] = useState(() => {
     try { return localStorage.getItem('crystal.showGrid') !== 'false' } catch { return true }
@@ -323,10 +534,33 @@ export function App() {
   const [preloadLossless, setPreloadLossless] = useState(() => {
     try { return localStorage.getItem('crystal.preloadLossless') !== 'false' } catch { return true }
   })
+  const [ignitionEnabled, setIgnitionEnabled] = useState(() => {
+    try { return localStorage.getItem('crystal.ignitionEnabled') !== 'false' } catch { return true }
+  })
+  const [ignitionSound, setIgnitionSound] = useState(() => {
+    try { return localStorage.getItem('crystal.ignitionSound') !== 'false' } catch { return true }
+  })
+  const [appVersion, setAppVersion] = useState('0.1.0')
+  const [appBuild, setAppBuild] = useState('2')
+  const [autoCheckUpdates, setAutoCheckUpdates] = useState(() => {
+    try { return localStorage.getItem('crystal.autoCheckUpdates') !== 'false' } catch { return true }
+  })
+  const [updateChannel, setUpdateChannel] = useState<'stable' | 'beta'>(() => {
+    try {
+      return localStorage.getItem('crystal.updateChannel') === 'beta' ? 'beta' : 'stable'
+    } catch { return 'stable' }
+  })
+  const [lastUpdateCheck, setLastUpdateCheck] = useState('')
+  const [updateState, setUpdateState] = useState<NativeUpdateState>({
+    status: 'idle',
+    message: '准备就绪',
+  })
 
   const lastSyncedTrackIdRef = useRef<string | undefined>(undefined)
   const lastStatusToastRef = useRef<string | null>(null)
   const searchContainerRef = useRef<HTMLDivElement | null>(null)
+  const albumsRef = useRef<AlbumTrack[]>(albums)
+  albumsRef.current = albums
 
   const safeIndex = Math.min(Math.max(0, activeIndex), Math.max(0, albums.length - 1))
   const currentAlbum =
@@ -339,10 +573,18 @@ export function App() {
     document.documentElement.classList.toggle('dark', darkMode)
   }, [darkMode])
 
+  useEffect(() => {
+    document.documentElement.lang = language === 'en' ? 'en' : 'zh-CN'
+  }, [language])
+
   // Subscribe to native macOS WKWebView state snapshots, lightweight ticks, & menu commands
   useEffect(() => {
     const unsub = subscribeNativeSync(
       (payload) => {
+        if (payload.language === 'zh' || payload.language === 'en') {
+          setLanguage(payload.language)
+          try { localStorage.setItem('crystal.language', payload.language) } catch { /* ignore */ }
+        }
         if (payload.playlists && payload.playlists.length > 0) {
           setPlaylists(payload.playlists)
         }
@@ -355,6 +597,7 @@ export function App() {
         if (payload.tracks) {
           if (payload.tracks.length > 0) {
             const mapped = payload.tracks.map(mapNativeTrack)
+            albumsRef.current = mapped
             setAlbums(mapped)
             if (payload.activeTrackId) {
               const foundIdx = mapped.findIndex((t) => t.id === payload.activeTrackId)
@@ -365,22 +608,25 @@ export function App() {
               setActiveIndex((prev) => Math.min(prev, mapped.length - 1))
             }
           } else {
+            albumsRef.current = payload.hasRealTracks ? [] : ALBUMS
             setAlbums(payload.hasRealTracks ? [] : ALBUMS)
           }
         } else if (payload.activeTrackId && lastSyncedTrackIdRef.current !== payload.activeTrackId) {
-          setAlbums((cur) => {
-            const foundIdx = cur.findIndex((t) => t.id === payload.activeTrackId)
-            if (foundIdx >= 0) setActiveIndex(foundIdx)
-            return cur
-          })
+          const foundIdx = albumsRef.current.findIndex((t) => t.id === payload.activeTrackId)
+          if (foundIdx >= 0) setActiveIndex(foundIdx)
         }
         if (payload.activeTrackId) {
           lastSyncedTrackIdRef.current = payload.activeTrackId
         }
         if (payload.playing !== undefined) setPlaying(payload.playing)
         if (payload.progressSec !== undefined || payload.durationSec !== undefined) {
+          const holdActive =
+            seekDragging ||
+            (Date.now() < seekHoldUntil &&
+              payload.progressSec !== undefined &&
+              Math.abs(payload.progressSec - progressState.progressSec) > 2.5)
           setProgressSnapshot({
-            progressSec: payload.progressSec,
+            progressSec: holdActive ? undefined : payload.progressSec,
             durationOverrideSec:
               payload.durationSec !== undefined
                 ? payload.durationSec > 0
@@ -402,6 +648,13 @@ export function App() {
         if (payload.dynamicAura !== undefined) setDynamicAura(payload.dynamicAura)
         if (payload.exclusiveMode !== undefined) setExclusiveMode(payload.exclusiveMode)
         if (payload.preloadLossless !== undefined) setPreloadLossless(payload.preloadLossless)
+        if (payload.appVersion !== undefined) setAppVersion(payload.appVersion)
+        if (payload.appBuild !== undefined) setAppBuild(payload.appBuild)
+        if (payload.autoCheckUpdates !== undefined) setAutoCheckUpdates(payload.autoCheckUpdates)
+        if (payload.updateChannel !== undefined) setUpdateChannel(payload.updateChannel)
+        if (payload.lastUpdateCheck !== undefined) setLastUpdateCheck(payload.lastUpdateCheck)
+        if (payload.ignitionEnabled !== undefined) setIgnitionEnabled(payload.ignitionEnabled)
+        if (payload.ignitionSound !== undefined) setIgnitionSound(payload.ignitionSound)
         if (payload.lyricIndex !== undefined) setLyricIndex(payload.lyricIndex)
         if (payload.lyrics && payload.lyrics.length > 0 && payload.activeTrackId) {
           const lines = payload.lyrics.map((line, i) => ({
@@ -427,8 +680,13 @@ export function App() {
       },
       (tick) => {
         if (tick.progressSec !== undefined || tick.durationSec !== undefined) {
+          const holdActive =
+            seekDragging ||
+            (Date.now() < seekHoldUntil &&
+              tick.progressSec !== undefined &&
+              Math.abs(tick.progressSec - progressState.progressSec) > 2.5)
           setProgressSnapshot({
-            progressSec: tick.progressSec,
+            progressSec: holdActive ? undefined : tick.progressSec,
             durationOverrideSec:
               tick.durationSec !== undefined
                 ? tick.durationSec > 0
@@ -442,11 +700,16 @@ export function App() {
         }
         if (tick.activeTrackId && lastSyncedTrackIdRef.current !== tick.activeTrackId) {
           lastSyncedTrackIdRef.current = tick.activeTrackId
-          setAlbums((cur) => {
-            const foundIdx = cur.findIndex((t) => t.id === tick.activeTrackId)
-            if (foundIdx >= 0) setActiveIndex(foundIdx)
-            return cur
-          })
+          const foundIdx = albumsRef.current.findIndex((t) => t.id === tick.activeTrackId)
+          if (foundIdx >= 0) setActiveIndex(foundIdx)
+        }
+        if (tick.activeTrackId && tick.activeArtworkUrl) {
+          const tid = tick.activeTrackId
+          const artUrl = tick.activeArtworkUrl
+          const existing = albumsRef.current.find((t) => t.id === tid)
+          if (existing && existing.artworkUrl !== artUrl) {
+            setAlbums((cur) => cur.map((a) => (a.id === tid ? { ...a, artworkUrl: artUrl } : a)))
+          }
         }
         if (tick.statusMessage !== undefined) {
           setStatusMessage((prev) => (prev === tick.statusMessage ? prev : (tick.statusMessage ?? null)))
@@ -499,6 +762,13 @@ export function App() {
       (notice) => {
         if (notice) toast.info(notice)
       },
+      (vState) => {
+        setVoiceSnapshot(vState)
+      },
+      (uState) => {
+        setUpdateState(uState)
+        if (uState.lastChecked) setLastUpdateCheck(uState.lastChecked)
+      },
     )
 
     postNative({ type: 'ready' })
@@ -535,8 +805,15 @@ export function App() {
       }
       if (e.code === 'Space' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault()
-        if (isNativeHost) postNative({ type: 'togglePlay' })
-        else setPlaying((v) => !v)
+        if (isNativeHost) {
+          if (!hasRealSource && !playing) {
+            postNative({ type: 'loadDemo', autoPlay: true })
+          } else {
+            postNative({ type: 'togglePlay', trackId: currentAlbum.id })
+          }
+        } else {
+          setPlaying((v) => !v)
+        }
       }
       if ((e.metaKey || e.ctrlKey) && e.key === ',') {
         e.preventDefault()
@@ -552,11 +829,18 @@ export function App() {
         e.preventDefault()
         setImmersive((v) => !v)
       }
-      if (e.key === 'Escape' && immersive) setImmersive(false)
+      if (e.key === 'Escape') {
+        if (voiceState.listening) {
+          if (isNativeHost) postNative({ type: 'cancelVoice' })
+          else setVoiceSnapshot({ listening: false, level: 0, transcript: '' })
+          return
+        }
+        if (immersive) setImmersive(false)
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [immersive, safeIndex, albums.length])
+  }, [immersive, safeIndex, albums.length, hasRealSource, playing, currentAlbum.id])
 
   const selectAlbum = useCallback(
     (idx: number, autoPlay = false) => {
@@ -589,27 +873,55 @@ export function App() {
 
   const handleTogglePlay = useCallback(() => {
     if (isNativeHost) {
-      postNative({ type: 'togglePlay' })
+      if (!hasRealSource && !playing) {
+        postNative({ type: 'loadDemo', autoPlay: true })
+      } else {
+        postNative({ type: 'togglePlay', trackId: currentAlbum.id })
+      }
     } else {
       setPlaying((v) => !v)
     }
-  }, [])
+  }, [hasRealSource, playing, currentAlbum.id])
 
   const handlePrev = useCallback(() => {
+    if (albums.length === 0) return
+    const prevIdx = (safeIndex - 1 + albums.length) % albums.length
+    const target = albums[prevIdx]
     if (isNativeHost) {
-      postNative({ type: 'prev' })
-    } else if (albums.length > 0) {
-      selectAlbum((safeIndex - 1 + albums.length) % albums.length)
+      if (!hasRealSource) {
+        selectAlbum(prevIdx, true)
+      } else if (!shuffle && target) {
+        lastSyncedTrackIdRef.current = target.id
+        setActiveIndex(prevIdx)
+        setProgressSnapshot({ progressSec: 0, durationOverrideSec: null })
+        postNative({ type: 'prev', trackId: target.id })
+      } else {
+        postNative({ type: 'prev' })
+      }
+    } else {
+      selectAlbum(prevIdx)
     }
-  }, [albums.length, safeIndex, selectAlbum])
+  }, [albums, safeIndex, hasRealSource, shuffle, selectAlbum])
 
   const handleNext = useCallback(() => {
+    if (albums.length === 0) return
+    const nextIdx = (safeIndex + 1) % albums.length
+    const target = albums[nextIdx]
     if (isNativeHost) {
-      postNative({ type: 'next' })
-    } else if (albums.length > 0) {
-      selectAlbum((safeIndex + 1) % albums.length)
+      if (!hasRealSource) {
+        selectAlbum(nextIdx, true)
+      } else if (!shuffle && target) {
+        lastSyncedTrackIdRef.current = target.id
+        setActiveIndex(nextIdx)
+        setProgressSnapshot({ progressSec: 0, durationOverrideSec: null })
+        postNative({ type: 'next', trackId: target.id })
+      } else {
+        postNative({ type: 'next' })
+      }
+    } else {
+      selectAlbum(nextIdx)
     }
-  }, [albums.length, safeIndex, selectAlbum])
+  }, [albums, safeIndex, hasRealSource, shuffle, selectAlbum])
 
   const handleImportMusic = useMemo(
     () => (isNativeHost ? () => postNative({ type: 'importMusic' }) : undefined),
@@ -639,7 +951,28 @@ export function App() {
     [],
   )
 
+  const handleSearchAction = useCallback(
+    (idx: number) => {
+      if (albums[idx]) {
+        selectAlbum(idx, true)
+        setNav('home')
+        toast.success(`已定位：${albums[idx].title}`)
+      }
+    },
+    [albums, selectAlbum],
+  )
+
   const handleClearVoiceFilter = useCallback(() => setVoiceFilter(''), [])
+
+  const handleOpenVinyl3D = useCallback(() => {
+    if (isNativeHost) {
+      postNative({ type: 'openVinyl3D' })
+    } else {
+      toast.info(t(language, '3D 黑胶空间', '3D Vinyl Room'), {
+        description: t(language, '在原生 macOS CLAibum 客户端中打开交互式 3D 专辑舞台', 'Open the interactive 3D album stage in macOS CLAibum'),
+      })
+    }
+  }, [language])
 
   const handleToggleAutoSync = useCallback((id: string, checked: boolean) => {
     setServices((prev) =>
@@ -654,7 +987,7 @@ export function App() {
     () => [
       {
         value: 'albums',
-        label: '专辑',
+        label: t(language, '专辑', 'Albums'),
         icon: <HugeiconsIcon icon={Album02Icon} />,
         items: albums.slice(0, 60).map((a, i) => ({
           value: String(i),
@@ -665,7 +998,7 @@ export function App() {
       },
       {
         value: 'tracks',
-        label: '曲目',
+        label: t(language, '曲目', 'Tracks'),
         icon: <HugeiconsIcon icon={MusicNote01Icon} />,
         items: albums.slice(0, 80).map((a, i) => ({
           value: String(i),
@@ -676,7 +1009,7 @@ export function App() {
       },
       {
         value: 'artists',
-        label: '歌手',
+        label: t(language, '歌手', 'Artists'),
         icon: <HugeiconsIcon icon={UserIcon} />,
         items: albums.slice(0, 60).map((a, i) => ({
           value: String(i),
@@ -686,7 +1019,7 @@ export function App() {
         })),
       },
     ],
-    [albums],
+    [albums, language],
   )
 
   const handlePlayAction = async () => {
@@ -702,10 +1035,10 @@ export function App() {
       setPlaying(true)
     }
     setPlayCount((n) => n + 1)
-    toast.success(`正在播放 ${currentAlbum.title}`, {
+    toast.success(`${t(language, '正在播放', 'Playing')} ${currentAlbum.title}`, {
       description: `${currentAlbum.artist} · ${currentAlbum.format}`,
       action: {
-        label: '暂停',
+        label: t(language, '暂停', 'Pause'),
         onAction: () => handleTogglePlay(),
       },
     })
@@ -772,17 +1105,17 @@ export function App() {
             <div className="mb-6 flex items-center gap-3 px-1.5">
               <img
                 src="./crystal-logo.png"
-                alt="CRYSTAL Logo"
+                alt="CLAibum Logo"
                 className="size-9 rounded-[10px] object-contain"
               />
               <div className="flex flex-col">
-                <span className="text-[14px] font-bold tracking-[0.16em]">CRYSTAL</span>
+                <span className="text-[14px] font-bold tracking-[0.16em]">CLAibum</span>
                 <span className="text-[10px] tracking-[0.12em] opacity-45">LIQUID AUDIO</span>
               </div>
             </div>
 
             {/* Concentric nav pill radii (14px + 12px sidebar padding = 26px outer macOS window curvature) */}
-            <nav aria-label="主导航" className="flex flex-col gap-1">
+            <nav aria-label={t(language, '主导航', 'Main Navigation')} className="flex flex-col gap-1">
               {NAV_ITEMS.map((item) => {
                 const active = nav === item.key
                 return (
@@ -806,7 +1139,7 @@ export function App() {
                       />
                     )}
                     <HugeiconsIcon icon={item.icon} className="size-4 shrink-0" />
-                    <span>{item.label}</span>
+                    <span>{language === 'en' ? item.en : item.zh}</span>
                   </button>
                 )
               })}
@@ -816,14 +1149,47 @@ export function App() {
           <div className="flex flex-col gap-1">
             <button
               type="button"
+              onClick={handleOpenVinyl3D}
+              className="flex h-10 cursor-pointer items-center justify-between rounded-[14px] px-3 text-[13px] opacity-65 transition-colors hover:bg-current/6 hover:opacity-100"
+            >
+              <span className="flex items-center gap-3">
+                <HugeiconsIcon icon={Album02Icon} className="size-4 shrink-0" />
+                <span>{t(language, '3D 专辑空间', '3D Room')}</span>
+              </span>
+            </button>
+            <button
+              type="button"
               onClick={() => setImmersive(true)}
               className="flex h-10 cursor-pointer items-center justify-between rounded-[14px] px-3 text-[13px] opacity-65 transition-colors hover:bg-current/6 hover:opacity-100"
             >
               <span className="flex items-center gap-3">
                 <HugeiconsIcon icon={MaximizeScreenIcon} className="size-4 shrink-0" />
-                <span>沉浸展厅</span>
+                <span>{t(language, '沉浸展厅', 'Theater')}</span>
               </span>
               <span className="text-[11px] opacity-45">⌘⇧F</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setNav('guide')}
+              className={`relative flex h-10 cursor-pointer items-center justify-between rounded-[14px] px-3 text-[13px] transition-colors ${
+                nav === 'guide'
+                  ? darkMode
+                    ? 'bg-violet-500/18 text-white opacity-100'
+                    : 'bg-violet-600/12 text-violet-950 opacity-100'
+                  : 'opacity-65 hover:bg-current/6 hover:opacity-100'
+              }`}
+            >
+              {nav === 'guide' && (
+                <span
+                  aria-hidden
+                  className="absolute top-2.5 bottom-2.5 left-0 w-1 rounded-r-full"
+                  style={{ backgroundColor: accent.hex }}
+                />
+              )}
+              <span className="flex items-center gap-3">
+                <HugeiconsIcon icon={InformationCircleIcon} className="size-4 shrink-0" />
+                <span>{t(language, '使用教程', 'User Guide')}</span>
+              </span>
             </button>
             <button
               type="button"
@@ -845,7 +1211,7 @@ export function App() {
               )}
               <span className="flex items-center gap-3">
                 <HugeiconsIcon icon={Settings01Icon} className="size-4 shrink-0" />
-                <span>设置</span>
+                <span>{t(language, '设置', 'Settings')}</span>
               </span>
               <span className="text-[11px] opacity-45">⌘,</span>
             </button>
@@ -867,11 +1233,11 @@ export function App() {
           >
             <div className="flex items-center gap-4">
               <h1 className="text-[24px] font-bold tracking-tight">
-                {PAGE_TITLES[nav]}
+                {language === 'en' ? PAGE_TITLES[nav].en : PAGE_TITLES[nav].zh}
               </h1>
               <GlassSelect
-                label={<span className="sr-only">音源歌单</span>}
-                placeholder="选择音源歌单"
+                label={<span className="sr-only">{t(language, '音源歌单', 'Source Playlist')}</span>}
+                placeholder={t(language, '选择音源歌单', 'Select playlist')}
                 value={playlist}
                 onValueChange={(next) => {
                   setPlaylist(next)
@@ -879,7 +1245,7 @@ export function App() {
                     postNative({ type: 'selectPlaylist', playlistId: next })
                   }
                   const found = playlists.find((p) => p.value === next)
-                  if (found) toast(`已切换歌单：${found.label}`)
+                  if (found) toast(`${t(language, '已切换歌单：', 'Playlist: ')}${found.label}`)
                 }}
                 options={playlists.map((p) => ({ value: p.value, label: p.label }))}
                 className="w-60 !gap-0"
@@ -887,23 +1253,14 @@ export function App() {
             </div>
 
             <div className="flex items-center gap-2.5">
-              <div ref={searchContainerRef}>
-                <GlassSearch
-                  label="搜索专辑与曲目"
-                  placeholder="搜索，或按麦克风说话"
-                  layers={searchLayers}
-                  layersAfter={1600}
-                  className="w-72"
-                  onAction={(item) => {
-                    const idx = Number(item.value)
-                    if (!Number.isNaN(idx) && albums[idx]) {
-                      selectAlbum(idx, true)
-                      setNav('home')
-                      toast.success(`已定位：${albums[idx].title}`)
-                    }
-                  }}
-                />
-              </div>
+              <TopSearchOrVoice
+                lang={language}
+                darkMode={darkMode}
+                accentHex={accent.hex}
+                searchLayers={searchLayers}
+                onSelectTrackIndex={handleSearchAction}
+                searchContainerRef={searchContainerRef}
+              />
 
               <GlassButtonGroup size="lg" material="clear" aria-label="视图与语音工具">
                 <GlassButtonGroupItem
@@ -912,7 +1269,11 @@ export function App() {
                     if (isNativeHost) {
                       postNative({ type: 'toggleVoice' })
                     } else {
-                      toast.info('语音指令就绪', { description: '请说出专辑或艺人名称' })
+                      setVoiceSnapshot(
+                        voiceState.listening
+                          ? { listening: false, level: 0, transcript: '' }
+                          : { listening: true, level: 0.45, transcript: '' },
+                      )
                     }
                   }}
                 >
@@ -959,6 +1320,7 @@ export function App() {
         {/* Active View Stage */}
         {immersive ? (
           <TheaterView
+            lang={language}
             album={currentAlbum}
             playing={playing}
             lyricIndex={lyricIndex}
@@ -966,6 +1328,10 @@ export function App() {
             onPrev={handlePrev}
             onNext={handleNext}
             onExit={() => setImmersive(false)}
+            onOpenGuide={() => {
+              setImmersive(false)
+              setNav('guide')
+            }}
             accent={accent}
             showGrid={showGrid}
           />
@@ -995,19 +1361,19 @@ export function App() {
                   size="lg"
                   material="tinted"
                   className={accent.buttonBgClass}
-                  pendingLabel="缓冲中"
-                  successLabel="正在播放"
+                  pendingLabel={t(language, '缓冲中', 'Loading')}
+                  successLabel={t(language, '正在播放', 'Playing')}
                   resetAfter={2200}
                   resetKey={`${currentAlbum.id}-${playCount}`}
                   onAction={handlePlayAction}
                 >
-                  播放此曲
+                  {t(language, '播放此曲', 'Play Track')}
                 </GlassActionButton>
 
                 <GlassPopover from="bottom">
                   <GlassPopoverTrigger className="px-5">
                     <HugeiconsIcon icon={InformationCircleIcon} />
-                    详情
+                    {t(language, '详情', 'Details')}
                   </GlassPopoverTrigger>
                   <GlassPopoverContent over="center">
                     <GlassPopoverTitle>{currentAlbum.title}</GlassPopoverTitle>
@@ -1016,31 +1382,60 @@ export function App() {
                     </GlassPopoverDescription>
                     <div className="flex flex-col gap-1.5 rounded-2xl bg-current/6 px-3.5 py-2.5 text-xs">
                       <div className="flex items-center justify-between">
-                        <span className="opacity-60">母带规格</span>
+                        <span className="opacity-60">{t(language, '母带规格', 'Format')}</span>
                         <span className="font-semibold">{currentAlbum.format}</span>
                       </div>
                       <div className="flex items-center justify-between">
-                        <span className="opacity-60">声场渲染</span>
-                        <span className="font-semibold">CRYSTAL {accent.label}</span>
+                        <span className="opacity-60">{t(language, '声场渲染', 'Spatial Audio')}</span>
+                        <span className="font-semibold">CLAibum {accent.label}</span>
                       </div>
                       <div className="flex items-center justify-between">
-                        <span className="opacity-60">歌单序列</span>
+                        <span className="opacity-60">{t(language, '歌单序列', 'Track Index')}</span>
                         <span className="font-semibold">
-                          第 {currentAlbum.index} / {currentPlaylist.count} 首
+                          {currentAlbum.index} / {currentPlaylist.count}
                         </span>
                       </div>
                     </div>
                     <div className="flex items-center justify-end gap-2">
-                      <GlassPopoverClose>关闭</GlassPopoverClose>
+                      <GlassPopoverClose>{t(language, '关闭', 'Close')}</GlassPopoverClose>
                       <GlassPopoverClose
                         variant="solid"
                         onClick={() => selectAlbum(safeIndex, true)}
                       >
-                        立即播放
+                        {t(language, '立即播放', 'Play Now')}
                       </GlassPopoverClose>
                     </div>
                   </GlassPopoverContent>
                 </GlassPopover>
+
+                <FeatureGuide
+                  lang={language}
+                  variant="popover"
+                  buttonLabel={t(language, '小教程', 'Guide')}
+                  triggerClassName="px-4"
+                  title={t(language, '什么是「主页轮盘」？', 'What is Home Cover Flow?')}
+                  summary={t(language, '3D 立体专辑选曲与播放主舞台。', '3D album browsing and live playback hub.')}
+                  whatItIs={t(
+                    language,
+                    '主页以 3D Cover Flow 立体方式呈现当前歌单的全部专辑封面，并同步驱动底部播放器进度控制与全界面光晕折射。',
+                    'Home presents your active playlist as an interactive 3D Cover Flow stage connected to the bottom player and ambient glass refraction.',
+                  )}
+                  steps={
+                    language === 'en'
+                      ? [
+                          'Switch playlists from the top-left source dropdown (QQ Music, NetEase, Apple Music, or Local).',
+                          'Click adjacent covers or press ← / → to switch albums; press Play Track or Space to play.',
+                          'Drag the bottom seek bar directly to jump to any timestamp, or use voice search at top-right.',
+                        ]
+                      : [
+                          '点击左上角歌单菜单切换 QQ 音乐、网易云、Apple Music 或本地歌单。',
+                          '点击左右封面或按键盘 ← / → 方向键顺序切歌，点「播放此曲」或按空格即可播控。',
+                          '直接拖动底部进度条可精确跳转秒数；右上角支持语音搜索与列表视角切换。',
+                        ]
+                  }
+                  tips={['Space', '← / →', '⌘K']}
+                  onOpenFullGuide={() => setNav('guide')}
+                />
 
                 <span className="pl-1 text-[12px] font-medium tabular-nums opacity-45">
                   {currentAlbum.index} / {currentPlaylist.count}
@@ -1050,6 +1445,7 @@ export function App() {
           </section>
         ) : nav === 'library' ? (
           <LibraryView
+            lang={language}
             albums={albums}
             totalCount={currentPlaylist.count}
             activeIndex={safeIndex}
@@ -1058,28 +1454,54 @@ export function App() {
             onSelectAlbum={selectAlbum}
             onImportMusic={handleImportMusic}
             onLoadDemo={handleLoadDemo}
+            onOpenGuide={() => setNav('guide')}
             accent={accent}
             showGrid={showGrid}
           />
         ) : nav === 'vinyl' ? (
           <VinylView
+            lang={language}
             album={currentAlbum}
             playing={playing}
             onTogglePlay={handleTogglePlay}
+            onOpen3D={handleOpenVinyl3D}
+            onOpenGuide={() => setNav('guide')}
             accent={accent}
             showGrid={showGrid}
           />
         ) : nav === 'services' ? (
           <ServicesView
+            lang={language}
             services={services}
             onToggleConnection={handleToggleConnection}
             onRefreshService={handleRefreshService}
             onToggleAutoSync={handleToggleAutoSync}
+            onOpenGuide={() => setNav('guide')}
             accent={accent}
             showGrid={showGrid}
           />
+        ) : nav === 'guide' ? (
+          <GuideView
+            lang={language}
+            accent={accent}
+            showGrid={showGrid}
+            onNavigate={(target) => setNav(target)}
+            onOpenVinyl3D={handleOpenVinyl3D}
+            onOpenTheater={() => setImmersive(true)}
+            onReplayIgnition={() => {
+              if (isNativeHost) postNative({ type: 'replayIgnition' })
+              else toast.info(t(language, '请在原生 CLAibum 应用内预览开屏动画', 'Preview splash inside native CLAibum app'))
+            }}
+          />
         ) : (
           <SettingsView
+            lang={language}
+            onLanguageChange={(nextLang) => {
+              setLanguage(nextLang)
+              try { localStorage.setItem('crystal.language', nextLang) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setLanguage', language: nextLang })
+              toast.success(nextLang === 'en' ? 'Language switched to English' : '界面已切换为中文')
+            }}
             darkMode={darkMode}
             onDarkModeChange={(v) => {
               setDarkMode(v)
@@ -1127,11 +1549,100 @@ export function App() {
               try { localStorage.setItem('crystal.preloadLossless', String(v)) } catch { /* ignore */ }
               if (isNativeHost) postNative({ type: 'setSetting', key: 'preloadLossless', value: v })
             }}
+            onRefreshAudioDevices={() => {
+              if (isNativeHost) postNative({ type: 'refreshAudioDevices' })
+              else toast.info('已刷新音频输出设备列表')
+            }}
             onClearCache={() => {
               if (isNativeHost) postNative({ type: 'clearCache' })
             }}
             cacheLabel={cacheLabel}
             cacheCount={cacheCount}
+            ignitionEnabled={ignitionEnabled}
+            onIgnitionEnabledChange={(v) => {
+              setIgnitionEnabled(v)
+              try { localStorage.setItem('crystal.ignitionEnabled', String(v)) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'ignitionEnabled', value: v })
+            }}
+            ignitionSound={ignitionSound}
+            onIgnitionSoundChange={(v) => {
+              setIgnitionSound(v)
+              try { localStorage.setItem('crystal.ignitionSound', String(v)) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'ignitionSound', value: v })
+            }}
+            onReplayIgnition={() => {
+              if (isNativeHost) postNative({ type: 'replayIgnition' })
+              else toast.info('预览宇宙日出开屏', { description: '请在原生 macOS CRYSTAL 应用内查看实时渲染' })
+            }}
+            appVersion={appVersion}
+            appBuild={appBuild}
+            autoCheckUpdates={autoCheckUpdates}
+            onAutoCheckUpdatesChange={(v) => {
+              setAutoCheckUpdates(v)
+              try { localStorage.setItem('crystal.autoCheckUpdates', String(v)) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'autoCheckUpdates', value: v })
+            }}
+            updateChannel={updateChannel}
+            onUpdateChannelChange={(ch) => {
+              setUpdateChannel(ch)
+              try { localStorage.setItem('crystal.updateChannel', ch) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'updateChannel', value: ch })
+            }}
+            lastUpdateCheck={lastUpdateCheck}
+            updateState={updateState}
+            onCheckForUpdates={() => {
+              if (isNativeHost) {
+                postNative({ type: 'checkForUpdates' })
+              } else {
+                const now = new Date()
+                const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
+                setUpdateState({ status: 'checking', message: t(language, '正在检查更新…', 'Checking for updates…') })
+                window.setTimeout(() => {
+                  setLastUpdateCheck(stamp)
+                  setUpdateState({
+                    status: 'upToDate',
+                    currentVersion: appVersion,
+                    latestVersion: appVersion,
+                    lastChecked: stamp,
+                    message: `${t(language, '当前已是最新版本', "You're up to date:")} v${appVersion}`,
+                  })
+                  toast.info(`${t(language, '当前已是最新版本', 'Up to date:')} v${appVersion}`)
+                }, 420)
+              }
+            }}
+            onOpenExternalURL={(url) => {
+              if (isNativeHost) postNative({ type: 'openExternalURL', url })
+              else window.open(url, '_blank', 'noopener,noreferrer')
+            }}
+            onResetSettings={() => {
+              setDarkMode(true)
+              setShowGrid(true)
+              setThemeAccentKey('violet')
+              setSelectedAudioDevice('')
+              setCrossfade(0)
+              setExclusiveMode(false)
+              setDynamicAura(true)
+              setPreloadLossless(true)
+              setIgnitionEnabled(true)
+              setIgnitionSound(true)
+              setAutoCheckUpdates(true)
+              setUpdateChannel('stable')
+              try {
+                for (const key of [
+                  'crystal.showGrid', 'crystal.themeAccentKey', 'crystal.crossfade',
+                  'crystal.exclusiveMode', 'crystal.dynamicAura', 'crystal.preloadLossless',
+                  'crystal.ignitionEnabled', 'crystal.ignitionSound',
+                  'crystal.autoCheckUpdates', 'crystal.updateChannel',
+                ]) {
+                  localStorage.removeItem(key)
+                }
+              } catch { /* ignore */ }
+              if (isNativeHost) {
+                postNative({ type: 'setAppearance', darkMode: true })
+                postNative({ type: 'resetSettings' })
+              }
+            }}
+            onOpenGuide={() => setNav('guide')}
             accent={accent}
           />
         )}
@@ -1282,8 +1793,8 @@ export function App() {
       </main>
 
       <GlassToaster
-        title="CRYSTAL 通知"
-        labels={{ less: '收起', clear: '清空' }}
+        title={t(language, 'CLAibum 通知', 'CLAibum')}
+        labels={{ less: t(language, '收起', 'Less'), clear: t(language, '清空', 'Clear') }}
         side="top"
         align="end"
       />

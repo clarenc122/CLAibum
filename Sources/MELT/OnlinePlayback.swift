@@ -1,6 +1,13 @@
 import SwiftUI
 import WebKit
 
+final class OnlineWebView: WKWebView {
+    var acceptsPointerInput = false
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        acceptsPointerInput ? super.hitTest(point) : nil
+    }
+}
+
 @MainActor final class OnlinePlayback: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
     static let shared = OnlinePlayback()
     @Published var current: AccountSong?
@@ -102,7 +109,48 @@ import WebKit
             configuration.websiteDataStore = WKWebsiteDataStore(forIdentifier: account.id)
             // Playback is initiated only by a native play/skip gesture.
             configuration.mediaTypesRequiringUserActionForPlayback = []
-            let view = WKWebView(frame: .zero, configuration: configuration)
+            let mediaHook = #"""
+            (() => {
+              if (window.__meltMediaHooked) return;
+              window.__meltMediaHooked = true;
+              const list = (window.__meltMedia = []);
+              const reg = (el) => {
+                try {
+                  if (!el || typeof el !== 'object') return el;
+                  if (!list.includes(el)) {
+                    list.push(el);
+                    if (list.length > 16) list.shift();
+                  }
+                } catch (_) {}
+                return el;
+              };
+              const origPlay = HTMLMediaElement.prototype.play;
+              HTMLMediaElement.prototype.play = function() {
+                reg(this);
+                return origPlay.apply(this, arguments);
+              };
+              const origLoad = HTMLMediaElement.prototype.load;
+              HTMLMediaElement.prototype.load = function() {
+                reg(this);
+                return origLoad.apply(this, arguments);
+              };
+              const OrigAudio = window.Audio;
+              if (typeof OrigAudio === 'function') {
+                window.Audio = function(...args) { return reg(new OrigAudio(...args)); };
+                window.Audio.prototype = OrigAudio.prototype;
+              }
+              const origCreate = document.createElement.bind(document);
+              document.createElement = function(tag, opts) {
+                const el = origCreate(tag, opts);
+                if (typeof tag === 'string' && /^(audio|video)$/i.test(tag)) reg(el);
+                return el;
+              };
+            })();
+            """#
+            configuration.userContentController.addUserScript(
+                WKUserScript(source: mediaHook, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+            )
+            let view = OnlineWebView(frame: .zero, configuration: configuration)
             view.navigationDelegate = self; view.uiDelegate = self
             webView = view; accountID = account.id
         }
@@ -152,6 +200,7 @@ import WebKit
         if providerID == "netease" {
             webView?.evaluateJavaScript(Self.neteasePauseScript, completionHandler: nil)
         }
+        webView?.evaluateJavaScript("(window.__meltMedia || []).forEach(e => { try { e.pause(); } catch (_) {} })", completionHandler: nil)
         webView?.pauseAllMediaPlayback(completionHandler: nil)
         playing = false
     }
@@ -182,28 +231,89 @@ import WebKit
 
     func setVolume(_ value: Double) {
         volume = min(1, max(0, value))
-        webView?.evaluateJavaScript("document.querySelectorAll('audio,video').forEach(e => e.volume = \(volume))", completionHandler: nil)
+        let volScript = """
+        (() => {
+          const v = \(volume);
+          const seen = new Set();
+          const docs = [document];
+          for (const f of document.querySelectorAll('iframe')) {
+            try { if (f.contentDocument) docs.push(f.contentDocument) } catch (_) {}
+          }
+          for (const d of docs) {
+            const w = d.defaultView;
+            const all = [...((w && w.__meltMedia) || []), ...d.querySelectorAll('audio,video')];
+            for (const e of all) {
+              if (e && !seen.has(e)) { seen.add(e); try { e.volume = v; } catch (_) {} }
+            }
+          }
+        })()
+        """
+        webView?.evaluateJavaScript(volScript, completionHandler: nil)
     }
 
     func seek(_ value: Double) {
         guard value.isFinite else { return }
         let target = duration > 0 ? min(duration, max(0, value)) : max(0, value)
+        let knownDuration = duration > 0 ? duration : 0
         // Paint the thumb and clocks immediately; lock briefly so stale polling
         // ticks cannot snap progress backward while WebKit seeks.
         seekTarget = target
-        seekLockUntil = Date().addingTimeInterval(1.1)
+        seekLockUntil = Date().addingTimeInterval(2.5)
         progress = target
         let script = """
         (() => {
           const target = \(target);
+          const knownDuration = \(knownDuration);
           const docs = [document];
           for (const frame of document.querySelectorAll('iframe')) {
             try { if (frame.contentDocument) docs.push(frame.contentDocument) } catch (_) {}
           }
+          const seen = new Set();
+          const candidates = [];
           for (const doc of docs) {
-            doc.querySelectorAll('audio,video').forEach(e => {
-              try { e.currentTime = target } catch (_) {}
+            const win = doc.defaultView;
+            const list = [...((win && win.__meltMedia) || []), ...doc.querySelectorAll('audio,video')];
+            for (const el of list) {
+              if (el && !seen.has(el)) { seen.add(el); candidates.push(el); }
+            }
+          }
+          candidates.sort((a, b) => {
+            const aScore = ((Number.isFinite(a.duration) && a.duration > 0) ? 4 : 0) + (!a.paused ? 2 : 0) + (a.readyState >= 1 ? 1 : 0);
+            const bScore = ((Number.isFinite(b.duration) && b.duration > 0) ? 4 : 0) + (!b.paused ? 2 : 0) + (b.readyState >= 1 ? 1 : 0);
+            return bScore - aScore;
+          });
+          let seekedMedia = false;
+          for (const e of candidates) {
+            if (Number.isFinite(e.duration) && e.duration > 0 && e.readyState >= 1) {
+              const d = e.duration;
+              const clamped = Math.min(Math.max(0, target), Math.max(0, d - 0.1));
+              try {
+                e.currentTime = clamped;
+                if (typeof e.fastSeek === 'function' && Math.abs((e.currentTime || 0) - clamped) > 1.5) {
+                  e.fastSeek(clamped);
+                }
+                if (e.seeking === true || Math.abs((e.currentTime || 0) - clamped) <= 4.0) {
+                  seekedMedia = true;
+                }
+              } catch (_) {}
+            }
+          }
+          if (!seekedMedia && knownDuration > 0) {
+            const ratio = Math.min(0.995, Math.max(0.005, target / knownDuration));
+            const bars = [...document.querySelectorAll('.player_progress__inner, .player_progress, #progress, .m-pbar .barbg, .barbg')];
+            const bar = bars.find(el => {
+              const r = el.getBoundingClientRect();
+              return r.width > 40 && r.height > 0;
             });
+            if (bar) {
+              const rect = bar.getBoundingClientRect();
+              const x = rect.left + rect.width * ratio;
+              const y = rect.top + rect.height / 2;
+              ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(type => {
+                const Ev = type.startsWith('pointer') && typeof PointerEvent === 'function' ? PointerEvent : MouseEvent;
+                bar.dispatchEvent(new Ev(type, { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y }));
+              });
+            }
           }
         })()
         """
@@ -350,10 +460,32 @@ import WebKit
                   generation == selectionID else { return }
             let remaining = result["remaining"] as? Double ?? -1
             let reported = result["playing"] as? Bool ?? false
-            Self.trace("ne tick remaining=\(remaining) playing=\(reported) attempts=\(playAttempts)")
+            let mediaDur = result["mediaDuration"] as? Double ?? 0
+            let mediaTime = result["mediaTime"] as? Double ?? 0
+            let mediaPlaying = result["mediaPlaying"] as? Bool ?? false
+            Self.trace("ne tick remaining=\(remaining) mediaTime=\(mediaTime)/\(mediaDur) playing=\(reported || mediaPlaying) attempts=\(playAttempts)")
+
+            if mediaDur > 0 {
+                duration = mediaDur
+                playing = mediaPlaying || reported
+                if Date() < seekLockUntil && abs(mediaTime - seekTarget) > 1.5 {
+                    progress = seekTarget
+                } else {
+                    progress = mediaTime
+                }
+                loading = false
+                if message != nil, progress > 0 { message = nil }
+                let finished = mediaTime >= mediaDur - 0.55 && !mediaPlaying
+                if finished, endHandledFor != song.id {
+                    endHandledFor = song.id
+                    playing = false
+                    if let localPlayer, !queue.isEmpty { skip(1, local: localPlayer, automatic: true) }
+                }
+                return
+            }
 
             // The official embed plays through a detached media element, so the
-            // countdown is the only honest clock it exposes.
+            // countdown is the only honest clock if no media hook matched.
             if remaining >= 0 {
                 if duration == 0 || remaining > duration { duration = remaining }
                 if reported || remaining < duration { playing = true }
@@ -419,7 +551,19 @@ import WebKit
       const pauseHidden = !!document.querySelector('#pause.f-hide, .pause-sm.f-hide');
       const playing = pauseShown && !pauseHidden;
       const matches = body.indexOf(title) >= 0;
-      return { matches, artwork: '', remaining, playing, title: body.slice(0, 90) };
+      const allMedia = [...(window.__meltMedia || []), ...document.querySelectorAll('audio,video')];
+      const active = allMedia.find(e => Number.isFinite(e.duration) && e.duration > 0 && (!e.paused || e.currentTime > 0))
+        || allMedia.find(e => Number.isFinite(e.duration) && e.duration > 0);
+      return {
+        matches,
+        artwork: '',
+        remaining,
+        playing,
+        mediaTime: active ? (active.currentTime || 0) : -1,
+        mediaDuration: active ? (active.duration || 0) : 0,
+        mediaPlaying: active ? (!active.paused && !active.ended) : false,
+        title: body.slice(0, 90)
+      };
     })()
     """#
     private static let playScript = #"""
@@ -432,7 +576,7 @@ import WebKit
       if (button) { button.click(); return 'text:' + button.textContent.trim(); }
       const bar = document.querySelector('.btn_play, .player__btn--play, [class*="btn_play"], [class*="play_btn"], [class*="btn-play"]');
       if (bar) { bar.click(); return 'class'; }
-      const media = [...document.querySelectorAll('audio,video')];
+      const media = [...(window.__meltMedia || []), ...document.querySelectorAll('audio,video')];
       if (media.length) { media.forEach(e => { try { e.play(); } catch (_) {} }); return 'media'; }
       return 'none';
     })()
@@ -442,7 +586,9 @@ import WebKit
       const clean = e => { const src = e.currentSrc || e.src || ''; return !/logo|favicon|icon|sprite|avatar|default|placeholder|loading/i.test(src + ' ' + (e.className || '')); };
       const title = __TITLE__;
       const detail = location.pathname.includes('/songDetail/');
-      const media = [...document.querySelectorAll('audio,video')].find(e => Number.isFinite(e.duration) && e.duration > 0);
+      const allMedia = [...(window.__meltMedia || []), ...document.querySelectorAll('audio,video')];
+      const media = allMedia.find(e => Number.isFinite(e.duration) && e.duration > 0 && (!e.paused || e.currentTime > 0))
+        || allMedia.find(e => Number.isFinite(e.duration) && e.duration > 0);
       // The artwork / match lookup walks the DOM; do it once per page instead
       // of on every tick.
       const cache = window.__meltSnapshot || (window.__meltSnapshot = {});
@@ -499,6 +645,12 @@ import WebKit
 
 struct OnlineSurface: NSViewRepresentable {
     let webView: WKWebView
-    func makeNSView(context: Context) -> WKWebView { webView }
-    func updateNSView(_ view: WKWebView, context: Context) {}
+    var interactive: Bool = true
+    func makeNSView(context: Context) -> WKWebView {
+        (webView as? OnlineWebView)?.acceptsPointerInput = interactive
+        return webView
+    }
+    func updateNSView(_ view: WKWebView, context: Context) {
+        (view as? OnlineWebView)?.acceptsPointerInput = interactive
+    }
 }

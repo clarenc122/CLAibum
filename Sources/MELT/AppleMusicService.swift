@@ -47,6 +47,8 @@ private struct ITLibrarySnapshot: Sendable {
     private var localArtworkData: [String: Data] = [:]
     private var avPlayer: AVPlayer?
     private var pollTask: Task<Void, Never>?
+    private var seekLockUntil: Date = .distantPast
+    private var seekTarget: Double = 0
 
     var index: Int {
         guard let currentSong else { return 0 }
@@ -498,13 +500,16 @@ private struct ITLibrarySnapshot: Sendable {
 
     func seek(_ value: Double) {
         guard value.isFinite else { return }
-        progress = max(0, value)
+        let target = duration > 0 ? min(duration, max(0, value)) : max(0, value)
+        seekTarget = target
+        seekLockUntil = Date().addingTimeInterval(2.0)
+        progress = target
         if let song = currentSong, itLocalURLs[song.id] != nil {
-            avPlayer?.seek(to: CMTime(seconds: progress, preferredTimescale: 600))
+            avPlayer?.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
             return
         }
         if let song = currentSong, song.id.hasPrefix("melt://apple/musicapp/") {
-            let pos = progress
+            let pos = target
             Task.detached {
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
@@ -514,7 +519,7 @@ private struct ITLibrarySnapshot: Sendable {
             }
             return
         }
-        ApplicationMusicPlayer.shared.playbackTime = progress
+        ApplicationMusicPlayer.shared.playbackTime = target
     }
 
     func setVolume(_ value: Double) {
@@ -534,13 +539,25 @@ private struct ITLibrarySnapshot: Sendable {
                 case .avPlayer:
                     if let av = self.avPlayer {
                         let t = av.currentTime().seconds
-                        if t.isFinite { self.progress = t }
+                        if t.isFinite {
+                            if Date() < self.seekLockUntil && abs(t - self.seekTarget) > 1.5 {
+                                self.progress = self.seekTarget
+                            } else {
+                                self.progress = t
+                            }
+                        }
                         if let d = av.currentItem?.duration.seconds, d.isFinite { self.duration = d }
                         self.playing = av.timeControlStatus == .playing
                     }
                 case .musicKit:
                     let t = ApplicationMusicPlayer.shared.playbackTime
-                    if t.isFinite { self.progress = t }
+                    if t.isFinite {
+                        if Date() < self.seekLockUntil && abs(t - self.seekTarget) > 1.5 {
+                            self.progress = self.seekTarget
+                        } else {
+                            self.progress = t
+                        }
+                    }
                     self.playing = ApplicationMusicPlayer.shared.state.playbackStatus == .playing
                 case .musicApp:
                     let res = await Task.detached { () -> (Double, Double, Bool)? in
@@ -565,7 +582,11 @@ private struct ITLibrarySnapshot: Sendable {
                         return (obj["pos"] as? Double ?? 0, obj["dur"] as? Double ?? 0, obj["playing"] as? Bool ?? false)
                     }.value
                     if let res {
-                        self.progress = res.0
+                        if Date() < self.seekLockUntil && abs(res.0 - self.seekTarget) > 1.5 {
+                            self.progress = self.seekTarget
+                        } else {
+                            self.progress = res.0
+                        }
                         if res.1 > 0 { self.duration = res.1 }
                         self.playing = res.2
                     }

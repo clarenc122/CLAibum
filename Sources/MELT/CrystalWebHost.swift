@@ -381,10 +381,12 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
     var onLoadDemo: () -> Void
     var onOpenService: (MusicProvider, MusicAccount) -> Void
     var onOpenApple: () -> Void
+    var onOpenVinyl3D: () -> Void
     var onSetAppearance: (Bool) -> Void
     var onVoiceQuery: (String) -> Void
 
     var selectedPlaylistId: String = ""
+    @Published var showVinyl3D: Bool = false
     private var jsReady = false
     private var localTrackCache: [String: Track] = [:]
     private var onlineSongCache: [String: (song: AccountSong, account: MusicAccount)] = [:]
@@ -392,6 +394,19 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
     private var fetchingPlaylists = Set<String>()
     private var lastTickSignature: String = ""
     private var pendingAutoPlayDemo = false
+    private var cancellables = Set<AnyCancellable>()
+    private var tickTask: Task<Void, Never>?
+    private var voicePollTask: Task<Void, Never>?
+    private var lastVoiceSignature: String = ""
+    private var observersStarted = false
+    private var didAutoCheckUpdates = false
+    private var updateTask: Task<Void, Never>?
+    private static let artworkIDAllowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+
+    private static func artworkURLString(for id: String) -> String? {
+        guard let encoded = id.addingPercentEncoding(withAllowedCharacters: artworkIDAllowed) else { return nil }
+        return "crystal-ui://app/artwork?id=\(encoded)"
+    }
 
     init(
         player: Player,
@@ -403,6 +418,7 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
         onLoadDemo: @escaping () -> Void,
         onOpenService: @escaping (MusicProvider, MusicAccount) -> Void,
         onOpenApple: @escaping () -> Void,
+        onOpenVinyl3D: @escaping () -> Void = {},
         onSetAppearance: @escaping (Bool) -> Void,
         onVoiceQuery: @escaping (String) -> Void
     ) {
@@ -415,6 +431,7 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
         self.onLoadDemo = onLoadDemo
         self.onOpenService = onOpenService
         self.onOpenApple = onOpenApple
+        self.onOpenVinyl3D = onOpenVinyl3D
         self.onSetAppearance = onSetAppearance
         self.onVoiceQuery = onVoiceQuery
         super.init()
@@ -429,6 +446,59 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         pushLibrarySync()
+    }
+
+    func startObserving() {
+        guard !observersStarted else { return }
+        observersStarted = true
+
+        accounts.$accounts
+            .debounce(for: .milliseconds(250), scheduler: RunLoop.main)
+            .sink { [weak self] _ in self?.pushLibrarySync() }
+            .store(in: &cancellables)
+
+        online.$artwork
+            .debounce(for: .milliseconds(400), scheduler: RunLoop.main)
+            .sink { [weak self] _ in self?.pushLibrarySync() }
+            .store(in: &cancellables)
+
+        apple.$revision
+            .sink { [weak self] _ in self?.pushLibrarySync() }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: .meltToggleImmersive)
+            .sink { [weak self] _ in self?.sendCommand("immersive") }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: .meltOpenQuickSwitch)
+            .sink { [weak self] _ in self?.sendCommand("search") }
+            .store(in: &cancellables)
+
+        tickTask?.cancel()
+        tickTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled, let self else { return }
+                if self.player.playing || self.online.playing || self.apple.playing {
+                    self.pushPlaybackTick()
+                }
+            }
+        }
+
+        if !didAutoCheckUpdates {
+            didAutoCheckUpdates = true
+            let autoUpdates = (UserDefaults.standard.object(forKey: "crystal.autoCheckUpdates") as? Bool) ?? true
+            if autoUpdates {
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(4))
+                    guard !Task.isCancelled, let self else { return }
+                    let stillEnabled = (UserDefaults.standard.object(forKey: "crystal.autoCheckUpdates") as? Bool) ?? true
+                    if stillEnabled {
+                        self.performUpdateCheck(manual: false)
+                    }
+                }
+            }
+        }
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -462,41 +532,71 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
                 apple.toggle()
             } else if online.active {
                 online.toggle()
-            } else {
+            } else if player.current != nil || !player.queue.isEmpty {
                 player.toggle()
+            } else if let id = body["trackId"] as? String, !id.isEmpty {
+                playTrack(id: id)
+            } else if let first = currentOnlineQueue.first {
+                playTrack(id: first.id)
+            } else if let firstLocal = latestTracks.first {
+                playTrack(id: firstLocal.id)
             }
             pushPlaybackTick(force: true)
 
         case "next":
-            if apple.active {
+            let isShuffle = player.shuffle || online.shuffle || apple.shuffle
+            if !isShuffle,
+               let id = body["trackId"] as? String, !id.isEmpty,
+               (localTrackCache[id] != nil || onlineSongCache[id] != nil) {
+                playTrack(id: id)
+            } else if apple.active {
                 apple.skip(1, localPlayer: player)
             } else if online.active {
                 online.skip(1, local: player)
-            } else {
+            } else if player.current != nil || !player.queue.isEmpty {
                 player.next()
+            } else if let id = body["trackId"] as? String, !id.isEmpty {
+                playTrack(id: id)
+            } else if let first = currentOnlineQueue.first {
+                playTrack(id: first.id)
+            } else if let firstLocal = latestTracks.first {
+                playTrack(id: firstLocal.id)
             }
             pushPlaybackTick(force: true)
 
         case "prev":
-            if apple.active {
+            let isShuffle = player.shuffle || online.shuffle || apple.shuffle
+            if !isShuffle,
+               let id = body["trackId"] as? String, !id.isEmpty,
+               (localTrackCache[id] != nil || onlineSongCache[id] != nil) {
+                playTrack(id: id)
+            } else if apple.active {
                 apple.skip(-1, localPlayer: player)
             } else if online.active {
                 online.skip(-1, local: player)
-            } else {
+            } else if player.current != nil || !player.queue.isEmpty {
                 player.previous()
+            } else if let id = body["trackId"] as? String, !id.isEmpty {
+                playTrack(id: id)
+            } else if let first = currentOnlineQueue.first {
+                playTrack(id: first.id)
+            } else if let firstLocal = latestTracks.first {
+                playTrack(id: firstLocal.id)
             }
             pushPlaybackTick(force: true)
 
         case "seek":
-            if let sec = body["seconds"] as? Double {
+            if let sec = (body["seconds"] as? NSNumber)?.doubleValue {
                 if apple.active {
                     apple.seek(sec)
+                    pushPlaybackTick(force: true)
                 } else if online.active {
                     online.seek(sec)
-                } else {
+                    pushPlaybackTick(force: true)
+                } else if player.current != nil {
                     player.seek(sec)
+                    pushPlaybackTick(force: true)
                 }
-                pushPlaybackTick(force: true)
             }
 
         case "setVolume":
@@ -534,11 +634,51 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
             }
 
         case "setSetting":
-            if let key = body["key"] as? String,
-               ["dynamicAura", "exclusiveMode", "preloadLossless", "showGrid", "themeAccentKey"].contains(key),
-               let val = body["value"] {
-                UserDefaults.standard.set(val, forKey: "crystal.\(key)")
+            if let key = body["key"] as? String, let val = body["value"] {
+                if ["ignitionEnabled", "ignitionSound"].contains(key) {
+                    UserDefaults.standard.set(val, forKey: key)
+                } else if ["dynamicAura", "exclusiveMode", "preloadLossless", "showGrid", "themeAccentKey", "autoCheckUpdates", "updateChannel"].contains(key) {
+                    UserDefaults.standard.set(val, forKey: "crystal.\(key)")
+                }
             }
+
+        case "setLanguage":
+            if let lang = body["language"] as? String, lang == "zh" || lang == "en" {
+                UserDefaults.standard.set(lang, forKey: "language")
+                pushLibrarySync()
+            }
+
+        case "replayIgnition":
+            MeltIgnitionRunner.shared.begin(mode: .full, speed: .standard)
+
+        case "refreshAudioDevices":
+            pushLibrarySync()
+            pushNotice(tr("已刷新音频输出设备列表", "Audio output devices refreshed"))
+
+        case "checkForUpdates":
+            performUpdateCheck(manual: true)
+
+        case "openExternalURL":
+            if let raw = body["url"] as? String,
+               let url = URL(string: raw),
+               url.scheme == "https" {
+                NSWorkspace.shared.open(url)
+            }
+
+        case "resetSettings":
+            let defaults = UserDefaults.standard
+            for k in [
+                "crystal.dynamicAura", "crystal.exclusiveMode", "crystal.preloadLossless",
+                "crystal.showGrid", "crystal.themeAccentKey", "crystal.autoCheckUpdates",
+                "crystal.updateChannel", "audioOutputDeviceUID", "crossfadeSeconds",
+                "ignitionEnabled", "ignitionSound"
+            ] {
+                defaults.removeObject(forKey: k)
+            }
+            player.outputDeviceUID = nil
+            player.crossfadeSeconds = 0
+            pushLibrarySync()
+            pushNotice(tr("已恢复默认设置", "Settings restored to defaults"))
 
         case "setServiceAutoSync":
             let rawID = (body["providerId"] as? String) ?? ""
@@ -575,7 +715,21 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
                     let arg = String(json.dropFirst().dropLast())
                     self.webView?.evaluateJavaScript("window.__crystalVoiceResult && window.__crystalVoiceResult(\(arg))", completionHandler: nil)
                 }
+                self.pushVoiceState(force: true)
             }
+            pushVoiceState(force: true)
+            if voice.listening {
+                startVoicePolling()
+            } else {
+                voicePollTask?.cancel()
+                voicePollTask = nil
+            }
+
+        case "cancelVoice":
+            voice.cancel()
+            voicePollTask?.cancel()
+            voicePollTask = nil
+            pushVoiceState(force: true)
 
         case "clearCache":
             schemeHandler.clearRemoteCache()
@@ -586,8 +740,28 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
                 onSetAppearance(dark)
             }
 
+        case "setVinylProfile":
+            if let rpm = body["rpm"] as? String {
+                UserDefaults.standard.set(rpm, forKey: "crystal.vinyl.rpm")
+            }
+            if let stageWidth = body["stageWidth"] as? Double {
+                UserDefaults.standard.set(stageWidth, forKey: "crystal.vinyl.stageWidth")
+            }
+            if let reverb = body["reverb"] as? Double {
+                UserDefaults.standard.set(reverb, forKey: "crystal.vinyl.reverb")
+            }
+            if let subBass = body["subBass"] as? Double {
+                UserDefaults.standard.set(subBass, forKey: "crystal.vinyl.subBass")
+            }
+
         case "openPlaybackPage":
             online.showSource = true
+
+        case "openVinyl3D":
+            withAnimation(.easeOut(duration: 0.25)) {
+                showVinyl3D = true
+            }
+            onOpenVinyl3D()
 
         default:
             break
@@ -686,6 +860,165 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
         webView.evaluateJavaScript("window.__crystalNotice && window.__crystalNotice(\(arg))", completionHandler: nil)
     }
 
+    private func pushUpdateState(_ payload: [String: Any]) {
+        guard jsReady, let webView,
+              let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        webView.evaluateJavaScript("window.__crystalUpdateState && window.__crystalUpdateState(\(json))", completionHandler: nil)
+    }
+
+    private static func isVersion(_ remote: String, newerThan current: String) -> Bool {
+        let a = remote.trimmingCharacters(in: CharacterSet(charactersIn: "vV ")).split(separator: ".").compactMap { Int($0) }
+        let b = current.trimmingCharacters(in: CharacterSet(charactersIn: "vV ")).split(separator: ".").compactMap { Int($0) }
+        for i in 0..<max(a.count, b.count) {
+            let av = i < a.count ? a[i] : 0
+            let bv = i < b.count ? b[i] : 0
+            if av != bv { return av > bv }
+        }
+        return false
+    }
+
+    func performUpdateCheck(manual: Bool) {
+        updateTask?.cancel()
+        let shortVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.0"
+        let buildNum = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "2"
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd HH:mm"
+        let stamp = fmt.string(from: Date())
+
+        if manual {
+            pushUpdateState([
+                "status": "checking",
+                "currentVersion": shortVersion,
+                "build": buildNum,
+                "message": tr("正在检查更新…", "Checking for updates…"),
+            ])
+        }
+
+        let feedStr = (Bundle.main.infoDictionary?["CrystalUpdateFeedURL"] as? String)
+            ?? UserDefaults.standard.string(forKey: "crystal.updateFeedURL")
+            ?? ""
+
+        updateTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            UserDefaults.standard.set(stamp, forKey: "crystal.lastUpdateCheck")
+
+            if let url = URL(string: feedStr), url.scheme == "https" {
+                var req = URLRequest(url: url, timeoutInterval: 8)
+                req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+                do {
+                    let (data, response) = try await URLSession.shared.data(for: req)
+                    if Task.isCancelled { return }
+                    let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    guard (200..<300).contains(code),
+                          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                          let tag = obj["tag_name"] as? String else {
+                        self.pushUpdateState([
+                            "status": "error",
+                            "currentVersion": shortVersion,
+                            "build": buildNum,
+                            "lastChecked": stamp,
+                            "message": tr("暂时无法解析更新信息，请稍后重试", "Unable to parse update feed"),
+                        ])
+                        if manual { self.pushNotice(tr("检查更新失败，请稍后重试", "Update check failed")) }
+                        self.pushLibrarySync()
+                        return
+                    }
+                    let latest = tag.trimmingCharacters(in: CharacterSet(charactersIn: "vV "))
+                    let htmlURL = (obj["html_url"] as? String) ?? ""
+                    if Self.isVersion(latest, newerThan: shortVersion) {
+                        self.pushUpdateState([
+                            "status": "available",
+                            "currentVersion": shortVersion,
+                            "latestVersion": latest,
+                            "build": buildNum,
+                            "releaseUrl": htmlURL,
+                            "lastChecked": stamp,
+                            "message": tr("发现新版本 v\(latest)", "Update available: v\(latest)"),
+                        ])
+                        if manual { self.pushNotice(tr("发现新版本 v\(latest)", "New version v\(latest) available")) }
+                    } else {
+                        self.pushUpdateState([
+                            "status": "upToDate",
+                            "currentVersion": shortVersion,
+                            "latestVersion": shortVersion,
+                            "build": buildNum,
+                            "lastChecked": stamp,
+                            "message": tr("当前已是最新版本 v\(shortVersion)", "You're up to date: v\(shortVersion)"),
+                        ])
+                        if manual { self.pushNotice(tr("当前已是最新版本 v\(shortVersion)", "Already on latest v\(shortVersion)")) }
+                    }
+                    self.pushLibrarySync()
+                    return
+                } catch {
+                    if Task.isCancelled { return }
+                    self.pushUpdateState([
+                        "status": "error",
+                        "currentVersion": shortVersion,
+                        "build": buildNum,
+                        "lastChecked": stamp,
+                        "message": tr("网络连接失败，请稍后重试", "Network error while checking updates"),
+                    ])
+                    if manual { self.pushNotice(tr("检查更新失败，请检查网络连接", "Update check failed")) }
+                    self.pushLibrarySync()
+                    return
+                }
+            }
+
+            if manual {
+                try? await Task.sleep(for: .milliseconds(420))
+                if Task.isCancelled { return }
+            }
+            self.pushUpdateState([
+                "status": "upToDate",
+                "currentVersion": shortVersion,
+                "latestVersion": shortVersion,
+                "build": buildNum,
+                "lastChecked": stamp,
+                "message": tr("当前已是最新版本 v\(shortVersion)", "Up to date: v\(shortVersion)"),
+            ])
+            if manual {
+                self.pushNotice(tr("当前已是最新版本 v\(shortVersion)", "Already up to date (v\(shortVersion))"))
+            }
+            self.pushLibrarySync()
+        }
+    }
+
+    func pushVoiceState(force: Bool = false) {
+        guard jsReady, let webView else { return }
+        let level = voice.listening ? min(1, max(0, voice.level)) : 0
+        let transcript = voice.listening ? voice.transcript : ""
+        let sig = "\(voice.listening)|\(Int((level * 100).rounded()))|\(transcript)"
+        if !force && sig == lastVoiceSignature { return }
+        lastVoiceSignature = sig
+        let payload: [String: Any] = [
+            "listening": voice.listening,
+            "level": level,
+            "transcript": transcript,
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        webView.evaluateJavaScript("window.__crystalVoiceState && window.__crystalVoiceState(\(json))", completionHandler: nil)
+    }
+
+    private func startVoicePolling() {
+        voicePollTask?.cancel()
+        voicePollTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(80))
+                guard !Task.isCancelled, let self else { return }
+                self.pushVoiceState()
+                if !self.voice.listening {
+                    if let msg = self.voice.message, !msg.isEmpty {
+                        self.pushNotice(msg)
+                    }
+                    self.pushVoiceState(force: true)
+                    break
+                }
+            }
+        }
+    }
+
     private func playTrack(id: String) {
         if let local = localTrackCache[id] {
             apple.stopPlayback()
@@ -708,11 +1041,11 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
 
     private static func providerDisplayPrefix(_ providerID: String) -> String {
         switch providerID {
-        case "qq": return "QQ 音乐"
-        case "netease": return "网易云"
+        case "qq": return tr("QQ 音乐", "QQ Music")
+        case "netease": return tr("网易云", "NetEase")
         case "apple": return "Apple Music"
-        case "kugou": return "酷狗"
-        case "soda": return "汽水"
+        case "kugou": return tr("酷狗", "Kugou")
+        case "soda": return tr("汽水", "Soda")
         default: return providerID
         }
     }
@@ -807,7 +1140,16 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
         let safeDur = dur.isFinite ? dur : 0
         let roundedProg = Int(safeProg.rounded())
         let lIdx = online.active ? online.domLyricIndex : -1
-        let sig = "\(activeEngine)|\(activeTrackID)|\(isPlaying)|\(roundedProg)|\(Int(safeDur.rounded()))|\(statusMsg ?? "")|\(lIdx)|\(online.domLyrics.count)"
+        var activeArtURL: String? = nil
+        if !activeTrackID.isEmpty {
+            let hasArt = localTrackCache[activeTrackID]?.artwork != nil
+                || apple.artworkData(for: activeTrackID) != nil
+                || online.artwork[activeTrackID] != nil
+            if hasArt {
+                activeArtURL = Self.artworkURLString(for: activeTrackID)
+            }
+        }
+        let sig = "\(activeEngine)|\(activeTrackID)|\(isPlaying)|\(roundedProg)|\(Int(safeDur.rounded()))|\(statusMsg ?? "")|\(lIdx)|\(online.domLyrics.count)|\(activeArtURL ?? "")"
         if !force && sig == lastTickSignature {
             return
         }
@@ -820,6 +1162,9 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
             "durationSec": safeDur,
             "volume": vol,
         ]
+        if let activeArtURL {
+            payload["activeArtworkUrl"] = activeArtURL
+        }
         if let statusMsg {
             payload["statusMessage"] = statusMsg
         } else {
@@ -862,7 +1207,7 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
                 if firstOnlineOption == nil { firstOnlineOption = allID }
                 playlists.append([
                     "value": allID,
-                    "label": "\(prefix) · 全部歌曲 · \(imported.count)",
+                    "label": "\(prefix) · \(tr("全部歌曲", "All Songs")) · \(imported.count)",
                     "count": imported.count,
                 ])
             }
@@ -871,8 +1216,8 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
                 let plID = "pl:\(acc.id.uuidString)::\(pl.id)"
                 if firstOnlineOption == nil && count > 0 { firstOnlineOption = plID }
                 let label = count > 0
-                    ? "\(prefix) · \(pl.title) · \(count)"
-                    : "\(prefix) · \(pl.title) (点击同步)"
+                    ? "\(prefix) · \(libraryTitle(pl.title)) · \(count)"
+                    : "\(prefix) · \(libraryTitle(pl.title)) (\(tr("点击同步", "Sync")))"
                 playlists.append([
                     "value": plID,
                     "label": label,
@@ -883,7 +1228,7 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
 
         playlists.append([
             "value": "local",
-            "label": "本地音乐 · \(localTracks.count)",
+            "label": "\(tr("本地音乐", "Local Music")) · \(localTracks.count)",
             "count": localTracks.count,
         ])
 
@@ -910,8 +1255,9 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
 
         let source = resolvedSourceSongs()
         if selectedPlaylistId != "local", let selectedAccount = source.account {
-            currentOnlineQueue = source.songs
-            for (idx, song) in source.songs.prefix(240).enumerated() {
+            let visibleOnline = Array(source.songs.prefix(500))
+            currentOnlineQueue = visibleOnline
+            for (idx, song) in visibleOnline.enumerated() {
                 onlineSongCache[song.id] = (song, selectedAccount)
                 var item: [String: Any] = [
                     "id": song.id,
@@ -926,13 +1272,13 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
                 ]
                 let hasLocalArt = apple.artworkData(for: song.id) != nil
                 if (hasLocalArt || online.artwork[song.id] != nil),
-                   let encodedID = song.id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-                    item["artworkUrl"] = "crystal-ui://app/artwork?id=\(encodedID)"
+                   let artURL = Self.artworkURLString(for: song.id) {
+                    item["artworkUrl"] = artURL
                 }
                 trackPayloads.append(item)
             }
         } else {
-            for (idx, t) in localTracks.prefix(240).enumerated() {
+            for (idx, t) in localTracks.prefix(500).enumerated() {
                 var item: [String: Any] = [
                     "id": t.id,
                     "rawId": t.id,
@@ -944,8 +1290,8 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
                     "durationSec": max(1, t.duration),
                 ]
                 if t.artwork != nil,
-                   let encodedID = t.id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-                    item["artworkUrl"] = "crystal-ui://app/artwork?id=\(encodedID)"
+                   let artURL = Self.artworkURLString(for: t.id) {
+                    item["artworkUrl"] = artURL
                 }
                 trackPayloads.append(item)
             }
@@ -973,45 +1319,45 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
         let servicePayloads: [[String: Any]] = [
             [
                 "id": "qq-music",
-                "name": "QQ 音乐",
-                "subtitle": qqAcc?.status ?? "臻品母带 · 个人歌单与本地曲库同步",
+                "name": tr("QQ 音乐", "QQ Music"),
+                "subtitle": qqAcc?.status ?? tr("臻品母带 · 个人歌单与本地曲库同步", "Hi-Res · Personal playlists & local library sync"),
                 "badge": "Hi-Res",
                 "badgeClass": "bg-emerald-600 text-white",
                 "auraGradient": "radial-gradient(circle at 24% 20%, rgba(16, 185, 129, 0.46), rgba(56, 189, 248, 0.18) 58%, transparent 80%)",
-                "tracksCount": qqConnected ? "\(qqLists) 歌单 · \(qqSongs) 首" : "等待登录连接",
+                "tracksCount": qqConnected ? "\(playlistsLabel(qqLists)) · \(songsLabel(qqSongs))" : tr("等待登录连接", "Sign in to connect"),
                 "connected": qqConnected,
                 "autoSync": qqAutoSync,
             ],
             [
                 "id": "apple-music",
                 "name": "Apple Music",
-                "subtitle": appleAcc?.status ?? (apple.busy ? apple.status : "空间音频 · 系统音乐与资料库同步"),
+                "subtitle": appleAcc?.status ?? (apple.busy ? apple.status : tr("空间音频 · 系统音乐与资料库同步", "Spatial Audio · System Music & library sync")),
                 "badge": "Synced",
                 "badgeClass": "bg-rose-600 text-white",
                 "auraGradient": "radial-gradient(circle at 75% 22%, rgba(244, 63, 94, 0.44), rgba(168, 85, 247, 0.22) 58%, transparent 80%)",
-                "tracksCount": appleConnected ? "\(apLists) 歌单 · \(apSongs) 首" : "点击接入或同步",
+                "tracksCount": appleConnected ? "\(playlistsLabel(apLists)) · \(songsLabel(apSongs))" : tr("点击接入或同步", "Click to connect or sync"),
                 "connected": appleConnected,
                 "autoSync": apAutoSync,
             ],
             [
                 "id": "netease",
-                "name": "网易云音乐",
-                "subtitle": neteaseAcc?.status ?? "云盘收藏 · 黑胶歌单与个人主页同步",
+                "name": tr("网易云音乐", "NetEase Cloud Music"),
+                "subtitle": neteaseAcc?.status ?? tr("云盘收藏 · 黑胶歌单与个人主页同步", "Cloud library · Playlists & profile sync"),
                 "badge": "Cloud",
                 "badgeClass": "bg-violet-600 text-white",
                 "auraGradient": "radial-gradient(circle at 28% 76%, rgba(139, 92, 246, 0.46), rgba(99, 102, 241, 0.22) 58%, transparent 80%)",
-                "tracksCount": neteaseConnected ? "\(neLists) 歌单 · \(neSongs) 首" : "待授权登录",
+                "tracksCount": neteaseConnected ? "\(playlistsLabel(neLists)) · \(songsLabel(neSongs))" : tr("待授权登录", "Sign in required"),
                 "connected": neteaseConnected,
                 "autoSync": neAutoSync,
             ],
             [
                 "id": "nas-local",
-                "name": "本地无损音乐库",
-                "subtitle": "FLAC / WAV / ALAC 本地母带直读",
+                "name": tr("本地无损音乐库", "Local Lossless Library"),
+                "subtitle": tr("FLAC / WAV / ALAC 本地母带直读", "Direct local FLAC / WAV / ALAC playback"),
                 "badge": "Local",
                 "badgeClass": "bg-sky-600 text-white",
                 "auraGradient": "radial-gradient(circle at 76% 74%, rgba(14, 165, 233, 0.46), rgba(45, 212, 191, 0.20) 58%, transparent 80%)",
-                "tracksCount": "\(localTracks.count) 首本地曲目",
+                "tracksCount": "\(localTracks.count) \(tr("首本地曲目", localTracks.count == 1 ? "local track" : "local tracks"))",
                 "connected": true,
                 "autoSync": true,
             ],
@@ -1051,9 +1397,10 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
         let selectedAudio = UserDefaults.standard.string(forKey: "audioOutputDeviceUID") ?? ""
         let disk = schemeHandler.diskStats()
         let formattedSize = ByteCountFormatter.string(fromByteCount: disk.bytes, countStyle: .file)
-        let cacheLabel = "\(formattedSize) · \(disk.files) 张高清封面"
+        let cacheLabel = "\(formattedSize) · \(disk.files) \(tr("张高清封面", disk.files == 1 ? "cover" : "covers"))"
 
         var payload: [String: Any] = [
+            "language": MeltLocale.isEnglish ? "en" : "zh",
             "playlists": playlists,
             "selectedPlaylistId": selectedPlaylistId,
             "hasRealTracks": (selectedPlaylistId == "local" ? !localTracks.isEmpty : source.isRealSelection),
@@ -1075,6 +1422,13 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
             "dynamicAura": (UserDefaults.standard.object(forKey: "crystal.dynamicAura") as? Bool) ?? true,
             "exclusiveMode": (UserDefaults.standard.object(forKey: "crystal.exclusiveMode") as? Bool) ?? false,
             "preloadLossless": (UserDefaults.standard.object(forKey: "crystal.preloadLossless") as? Bool) ?? true,
+            "appVersion": (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.0",
+            "appBuild": (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "2",
+            "autoCheckUpdates": (UserDefaults.standard.object(forKey: "crystal.autoCheckUpdates") as? Bool) ?? true,
+            "updateChannel": UserDefaults.standard.string(forKey: "crystal.updateChannel") ?? "stable",
+            "lastUpdateCheck": UserDefaults.standard.string(forKey: "crystal.lastUpdateCheck") ?? "",
+            "ignitionEnabled": (UserDefaults.standard.object(forKey: "ignitionEnabled") as? Bool) ?? true,
+            "ignitionSound": (UserDefaults.standard.object(forKey: "ignitionSound") as? Bool) ?? true,
         ]
         if let statusMsg {
             payload["statusMessage"] = statusMsg
@@ -1105,6 +1459,7 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
 
 struct CrystalWebView: NSViewRepresentable {
     @ObservedObject var bridge: CrystalWebBridge
+    var isHidden: Bool
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -1117,6 +1472,7 @@ struct CrystalWebView: NSViewRepresentable {
         webView.setValue(false, forKey: "drawsBackground")
         webView.wantsLayer = true
         webView.layer?.backgroundColor = NSColor(red: 0.031, green: 0.035, blue: 0.071, alpha: 1.0).cgColor
+        webView.isHidden = isHidden
         bridge.webView = webView
 
         if let url = URL(string: "crystal-ui://app/index.html") {
@@ -1125,7 +1481,11 @@ struct CrystalWebView: NSViewRepresentable {
         return webView
     }
 
-    func updateNSView(_ nsView: WKWebView, context: Context) {}
+    func updateNSView(_ nsView: WKWebView, context: Context) {
+        if nsView.isHidden != isHidden {
+            nsView.isHidden = isHidden
+        }
+    }
 }
 
 // MARK: - Full-App Native Host Container
@@ -1200,7 +1560,12 @@ struct CrystalWebHostRoot: View {
                 onOpenService: { provider, account in
                     serviceSheet = ServiceSheetSelection(provider: provider, account: account)
                 },
-                onOpenApple: { showAppleSheet = true }
+                onOpenApple: { showAppleSheet = true },
+                onOpenVinyl3D: {
+                    withAnimation(.easeOut(duration: 0.25)) {
+                        bridge.showVinyl3D = true
+                    }
+                }
             ))
             .sheet(item: $serviceSheet, onDismiss: { bridge.pushLibrarySync() }) { sheet in
                 ServiceBrowser(provider: sheet.provider, account: sheet.account)
@@ -1213,15 +1578,14 @@ struct CrystalWebHostRoot: View {
 
     @ViewBuilder
     private var mainStage: some View {
+        let showOnlineSource = online.showSource && !bridge.showVinyl3D
         ZStack(alignment: .bottom) {
-            CrystalWebView(bridge: bridge)
-                .ignoresSafeArea()
-
             // Hidden or expandable WebKit playback surface for QQ Music / NetEase real audio.
-            // Keep non-trivial dimensions when hidden so WebKit does not throttle media timers.
+            // Keep behind CrystalWebView with desktop bounds when hidden so it never intercepts
+            // clicks/drags on the bottom seek bar while keeping QQ Music's desktop player active.
             if let webView = online.webView {
                 VStack(spacing: 0) {
-                    if online.showSource {
+                    if showOnlineSource {
                         HStack {
                             Text("平台播放页（登录后即可继续播放）")
                                 .font(.system(size: 12, weight: .semibold))
@@ -1234,21 +1598,46 @@ struct CrystalWebHostRoot: View {
                         .padding(.vertical, 8)
                         .background(.ultraThinMaterial)
                     }
-                    OnlineSurface(webView: webView)
-                        .frame(width: online.showSource ? nil : 320, height: online.showSource ? 320 : 180)
-                        .opacity(online.showSource ? 1 : 0.001)
-                        .allowsHitTesting(online.showSource)
+                    OnlineSurface(webView: webView, interactive: showOnlineSource)
+                        .frame(width: showOnlineSource ? nil : 960, height: showOnlineSource ? 320 : 600)
+                        .opacity(showOnlineSource ? 1 : 0.01)
+                        .allowsHitTesting(showOnlineSource)
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .padding(online.showSource ? 18 : 0)
+                .padding(showOnlineSource ? 18 : 0)
+                .zIndex(showOnlineSource ? 12 : -1)
             }
 
-            if voice.listening {
-                VoiceDock(level: voice.level, transcript: voice.transcript, palette: .siri) {
-                    voice.stop()
+            CrystalWebView(bridge: bridge, isHidden: bridge.showVinyl3D)
+                .ignoresSafeArea()
+                .allowsHitTesting(!bridge.showVinyl3D)
+                .zIndex(1)
+
+            if bridge.showVinyl3D {
+                ZStack {
+                    Color(red: 0.031, green: 0.035, blue: 0.071)
+                        .ignoresSafeArea()
+                    RadialGradient(
+                        colors: [
+                            Color(red: 0.42, green: 0.30, blue: 0.90).opacity(0.28),
+                            Color(red: 0.16, green: 0.56, blue: 0.92).opacity(0.12),
+                            .clear
+                        ],
+                        center: .center,
+                        startRadius: 60,
+                        endRadius: 620
+                    )
+                    .ignoresSafeArea()
+                    VinylPage(player: player, tracks: tracks) {
+                        withAnimation(.easeOut(duration: 0.25)) {
+                            bridge.showVinyl3D = false
+                        }
+                        bridge.pushPlaybackTick(force: true)
+                    }
                 }
-                .padding(.bottom, 128)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .ignoresSafeArea()
+                .transition(.opacity)
+                .zIndex(20)
             }
         }
     }
@@ -1263,20 +1652,24 @@ private struct CrystalHostSyncModifier: ViewModifier {
     let tracks: [Track]
     let onOpenService: (MusicProvider, MusicAccount) -> Void
     let onOpenApple: () -> Void
+    let onOpenVinyl3D: () -> Void
 
     func body(content: Content) -> some View {
         content
             .onAppear {
-                bridge.latestTracks = tracks
-                CrystalDesktopCenter.shared.navigate = { [weak bridge] step in
-                    bridge?.navigateSection(step: step)
+                let weakBridge = bridge
+                weakBridge.latestTracks = tracks
+                CrystalDesktopCenter.shared.navigate = { [weak weakBridge] step in
+                    weakBridge?.navigateSection(step: step)
                 }
-                CrystalDesktopCenter.shared.toggleImmersive = { [weak bridge] in
-                    bridge?.sendCommand("immersive")
+                CrystalDesktopCenter.shared.toggleImmersive = { [weak weakBridge] in
+                    weakBridge?.sendCommand("immersive")
                 }
-                bridge.onOpenService = onOpenService
-                bridge.onOpenApple = onOpenApple
-                bridge.pushLibrarySync()
+                weakBridge.onOpenService = onOpenService
+                weakBridge.onOpenApple = onOpenApple
+                weakBridge.onOpenVinyl3D = onOpenVinyl3D
+                weakBridge.startObserving()
+                weakBridge.pushLibrarySync()
                 if let qq = accounts.current("qq"),
                    qq.nickname != nil || !qq.playlists.isEmpty,
                    (UserDefaults.standard.object(forKey: "serviceAutoSync.qq") as? Bool ?? true) {
@@ -1289,34 +1682,12 @@ private struct CrystalHostSyncModifier: ViewModifier {
                 bridge.latestTracks = tracks
                 bridge.pushLibrarySync()
             }
-            .onChange(of: player.current?.id) { _, _ in bridge.pushPlaybackTick(force: true) }
             .onChange(of: player.playing) { _, _ in bridge.pushPlaybackTick(force: true) }
-            .onChange(of: online.current?.id) { _, _ in bridge.pushPlaybackTick(force: true) }
+            .onChange(of: player.current?.id) { _, _ in bridge.pushPlaybackTick(force: true) }
             .onChange(of: online.playing) { _, _ in bridge.pushPlaybackTick(force: true) }
-            .onChange(of: online.active) { _, _ in bridge.pushPlaybackTick(force: true) }
+            .onChange(of: online.current?.id) { _, _ in bridge.pushPlaybackTick(force: true) }
             .onChange(of: online.message) { _, _ in bridge.pushPlaybackTick(force: true) }
-            .onChange(of: apple.currentSong?.id) { _, _ in bridge.pushPlaybackTick(force: true) }
             .onChange(of: apple.playing) { _, _ in bridge.pushPlaybackTick(force: true) }
-            .onChange(of: apple.active) { _, _ in bridge.pushPlaybackTick(force: true) }
-            .onReceive(accounts.$accounts.debounce(for: .milliseconds(250), scheduler: RunLoop.main)) { _ in
-                bridge.pushLibrarySync()
-            }
-            .onReceive(online.$artwork.debounce(for: .milliseconds(400), scheduler: RunLoop.main)) { _ in
-                bridge.pushLibrarySync()
-            }
-            .onReceive(apple.$revision) { _ in
-                bridge.pushLibrarySync()
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .meltToggleImmersive)) { _ in
-                bridge.sendCommand("immersive")
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .meltOpenQuickSwitch)) { _ in
-                bridge.sendCommand("search")
-            }
-            .onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) { _ in
-                if player.playing || online.playing || apple.playing {
-                    bridge.pushPlaybackTick()
-                }
-            }
+            .onChange(of: apple.currentSong?.id) { _, _ in bridge.pushPlaybackTick(force: true) }
     }
 }

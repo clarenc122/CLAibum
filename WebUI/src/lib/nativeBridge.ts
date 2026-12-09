@@ -41,6 +41,7 @@ export type NativeAudioDevice = {
 }
 
 export type NativeSyncPayload = {
+  language?: 'zh' | 'en'
   playlists?: NativePlaylistPayload[]
   selectedPlaylistId?: string
   hasRealTracks?: boolean
@@ -65,10 +66,18 @@ export type NativeSyncPayload = {
   dynamicAura?: boolean
   exclusiveMode?: boolean
   preloadLossless?: boolean
+  appVersion?: string
+  appBuild?: string
+  autoCheckUpdates?: boolean
+  updateChannel?: 'stable' | 'beta'
+  lastUpdateCheck?: string
+  ignitionEnabled?: boolean
+  ignitionSound?: boolean
 }
 
 export type NativeTickPayload = {
   activeTrackId?: string
+  activeArtworkUrl?: string
   playing?: boolean
   progressSec?: number
   durationSec?: number
@@ -76,6 +85,22 @@ export type NativeTickPayload = {
   statusMessage?: string | null
   lyrics?: string[]
   lyricIndex?: number
+}
+
+export type NativeVoiceState = {
+  listening: boolean
+  level: number
+  transcript: string
+}
+
+export type NativeUpdateState = {
+  status: 'idle' | 'checking' | 'upToDate' | 'available' | 'error'
+  currentVersion?: string
+  latestVersion?: string
+  build?: string
+  releaseUrl?: string
+  lastChecked?: string
+  message?: string
 }
 
 export type NativeCommand =
@@ -101,7 +126,9 @@ declare global {
     __crystalTick?: (payload: NativeTickPayload) => void
     __crystalCommand?: (cmd: NativeCommand) => void
     __crystalVoiceResult?: (query: string) => void
+    __crystalVoiceState?: (state: NativeVoiceState) => void
     __crystalNotice?: (message: string) => void
+    __crystalUpdateState?: (state: NativeUpdateState) => void
   }
 }
 
@@ -123,17 +150,23 @@ export function subscribeNativeSync(
   onCommand?: (cmd: NativeCommand) => void,
   onVoiceResult?: (query: string) => void,
   onNotice?: (message: string) => void,
+  onVoiceState?: (state: NativeVoiceState) => void,
+  onUpdateState?: (state: NativeUpdateState) => void,
 ): () => void {
   window.__crystalSync = onSync
   if (onTick) window.__crystalTick = onTick
   if (onCommand) window.__crystalCommand = onCommand
   if (onVoiceResult) window.__crystalVoiceResult = onVoiceResult
   if (onNotice) window.__crystalNotice = onNotice
+  if (onVoiceState) window.__crystalVoiceState = onVoiceState
+  if (onUpdateState) window.__crystalUpdateState = onUpdateState
   return () => {
     if (window.__crystalSync === onSync) delete window.__crystalSync
     if (onTick && window.__crystalTick === onTick) delete window.__crystalTick
     if (onCommand && window.__crystalCommand === onCommand) delete window.__crystalCommand
     if (onVoiceResult && window.__crystalVoiceResult === onVoiceResult) delete window.__crystalVoiceResult
     if (onNotice && window.__crystalNotice === onNotice) delete window.__crystalNotice
+    if (onVoiceState && window.__crystalVoiceState === onVoiceState) delete window.__crystalVoiceState
+    if (onUpdateState && window.__crystalUpdateState === onUpdateState) delete window.__crystalUpdateState
   }
 }

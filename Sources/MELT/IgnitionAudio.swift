@@ -55,6 +55,35 @@ final class MeltIgnitionAudio {
         running = true
     }
 
+    func startOrbital(duration: Double, logoOnly: Bool, volume: Double, atHostTime hostTime: UInt64? = nil) {
+        guard duration > 0.05 else { return }
+        stop(fade: 0, immediately: true)
+
+        guard let buffer = renderOrbital(duration: duration, logoOnly: logoOnly) else { return }
+        if !wired {
+            engine.attach(player)
+            engine.attach(reverb)
+            engine.connect(player, to: reverb, format: buffer.format)
+            engine.connect(reverb, to: engine.mainMixerNode, format: buffer.format)
+            reverb.loadFactoryPreset(.cathedral)
+            reverb.wetDryMix = 22
+            wired = true
+        }
+        engine.prepare()
+        do { try engine.start() } catch {
+            running = false
+            return
+        }
+        player.volume = Float(MeltIgnitionEase.clamp(volume))
+        player.scheduleBuffer(buffer, at: nil, options: [], completionHandler: nil)
+        if let hostTime {
+            player.play(at: AVAudioTime(hostTime: hostTime))
+        } else {
+            player.play()
+        }
+        running = true
+    }
+
     /// Called on skip, on finish, when the window closes, or when the setting is
     /// switched off mid-fade. A short ramp avoids the click of a hard stop.
     func stop(fade: Double = 0.12, immediately: Bool = false) {
@@ -200,6 +229,70 @@ final class MeltIgnitionAudio {
                 "IGNITION audio frames=\(frames) seconds=\(String(format: "%.2f", Double(frames) / sr)) peak=\(String(format: "%.3f", peak)) gain=\(String(format: "%.3f", gain))\n"
                     .data(using: .utf8)!)
         }
+        return buffer
+    }
+
+    private func renderOrbital(duration: Double, logoOnly: Bool) -> AVAudioPCMBuffer? {
+        let sr = 48_000.0
+        let frames = Int((duration + 1.6) * sr)
+        guard frames > 0,
+              let format = AVAudioFormat(standardFormatWithSampleRate: sr, channels: 2),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames))
+        else { return nil }
+
+        var left = [Double](repeating: 0, count: frames)
+        var right = [Double](repeating: 0, count: frames)
+        var rng = LCG(seed: 0xC415_7A11)
+
+        if !logoOnly {
+            // 01 · Cosmic deep-space pad while Earth & sunrise unfold (fades out completely by 0.64 * duration)
+            let cosmosDur = duration * 0.645
+            let spaceFilter = OnePole(cutoff: 220, sr: sr)
+            addVoice(&left, &right, sr: sr, start: 0, duration: cosmosDur) { t, channel in
+                let detune = channel == 0 ? 1.0 : 1.0032
+                let u = t / max(0.1, duration)
+                let riseEnv = MeltIgnitionEase.window(u, 0.0, 0.22) * (1 - MeltIgnitionEase.window(u, 0.50, 0.64))
+                let fundamental = 0.54 * sin(2 * .pi * 55.0 * detune * t)
+                    + 0.28 * sin(2 * .pi * 82.5 * detune * t + 0.6)
+                    + 0.14 * sin(2 * .pi * 110.0 * t + 1.2)
+                let shimmerGain = MeltIgnitionEase.window(u, 0.18, 0.42) * (1 - MeltIgnitionEase.window(u, 0.48, 0.62))
+                let shimmer = (0.38 * sin(2 * .pi * 220.0 * detune * t) + 0.22 * sin(2 * .pi * 330.0 * t + 0.5)) * shimmerGain
+                let air = spaceFilter.process(rng.next()) * 0.12
+                return (fundamental + shimmer + air) * riseEnv * 0.068
+            }
+        }
+
+        // 02 · Pure crystalline glass chord chime strictly as the CRYSTAL logo emerges
+        let chimeStart = logoOnly ? duration * 0.12 : duration * 0.67
+        addVoice(&left, &right, sr: sr, start: chimeStart, duration: min(2.4, duration - chimeStart + 1.2)) { t, channel in
+            let partials: [(Double, Double, Double)] = [
+                (587.33, 0.85, 1.35),
+                (880.00, 0.92, 1.55),
+                (1174.66, 0.52, 1.15),
+                (1760.00, 0.30, 0.85),
+                (2637.02, 0.14, 0.55)
+            ]
+            var sum = 0.0
+            for (freq, gain, decay) in partials {
+                let detune = channel == 0 ? 1.0 : 1.0016
+                sum += sin(2 * .pi * freq * detune * t) * gain * exp(-t * decay)
+            }
+            let attack = min(1.0, t / 0.045)
+            return sum * attack * 0.055
+        }
+
+        var peak = 0.0
+        for index in 0..<frames {
+            peak = max(peak, abs(left[index]), abs(right[index]))
+        }
+        let gain = peak > 0.001 ? min(1.0, 0.82 / peak) : 1.0
+
+        guard let channels = buffer.floatChannelData else { return nil }
+        for index in 0..<frames {
+            channels[0][index] = Float(left[index] * gain)
+            channels[1][index] = Float(right[index] * gain)
+        }
+        buffer.frameLength = AVAudioFrameCount(frames)
         return buffer
     }
 

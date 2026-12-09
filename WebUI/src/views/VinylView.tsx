@@ -1,25 +1,25 @@
 import { HugeiconsIcon } from '@hugeicons/react'
-import { PauseIcon, PlayIcon } from '@hugeicons/core-free-icons'
-import { memo, useEffect, useState } from 'react'
+import { Album02Icon, PauseIcon, PlayIcon } from '@hugeicons/core-free-icons'
+import { memo, useCallback, useEffect, useState } from 'react'
 
 import { AlbumArtwork } from '@/components/CoverFlow'
+import { FeatureGuide } from '@/components/FeatureGuide'
 import { RefractionGrid } from '@/components/RefractionGrid'
-import { GlassBadge, GlassButton, GlassCard, GlassTabs } from '@/components/liquid-glass'
+import { GlassButton, GlassCard, GlassTabs } from '@/components/liquid-glass'
 import { RangeSlider } from '@/components/liquid-glass/controls/RangeSlider'
 import type { AlbumTrack, ThemeAccent } from '@/data/albums'
+import { t, type AppLanguage } from '@/lib/i18n'
+import { isNativeHost, postNative } from '@/lib/nativeBridge'
 
 type RpmMode = '33' | '45' | '78'
 
-const RPM_OPTIONS = [
-  { value: '33', label: '33 RPM 暖声' },
-  { value: '45', label: '45 RPM 母带' },
-  { value: '78', label: '78 RPM 典藏' },
-] as const
-
 type VinylViewProps = {
+  lang: AppLanguage
   album: AlbumTrack
   playing: boolean
   onTogglePlay: () => void
+  onOpen3D?: () => void
+  onOpenGuide?: () => void
   accent: ThemeAccent
   showGrid: boolean
 }
@@ -36,12 +36,30 @@ function readStoredNumber(key: string, fallback: number): number {
 }
 
 export const VinylView = memo(function VinylView({
+  lang,
   album,
   playing,
   onTogglePlay,
+  onOpen3D,
+  onOpenGuide,
   accent,
   showGrid,
 }: VinylViewProps) {
+  const rpmOptions = [
+    { value: '33', label: t(lang, '33 RPM 暖声', '33 RPM Warm') },
+    { value: '45', label: t(lang, '45 RPM 母带', '45 RPM Master') },
+    { value: '78', label: t(lang, '78 RPM 典藏', '78 RPM Archive') },
+  ] as const
+
+  const rpmPresets: Record<
+    RpmMode,
+    { stageWidth: number; reverb: number; subBass: number; toneLabel: string }
+  > = {
+    '33': { stageWidth: 72, reverb: 64, subBass: 80, toneLabel: t(lang, '暖声调音', 'Warm Tone') },
+    '45': { stageWidth: 76, reverb: 48, subBass: 64, toneLabel: t(lang, '母带直出', 'Studio Direct') },
+    '78': { stageWidth: 56, reverb: 30, subBass: 42, toneLabel: t(lang, '典藏复古', 'Vintage Crisp') },
+  }
+
   const [rpm, setRpm] = useState<RpmMode>(() => {
     try {
       const saved = localStorage.getItem('crystal.vinyl.rpm')
@@ -64,142 +82,212 @@ export const VinylView = memo(function VinylView({
     } catch {
       // ignore storage errors
     }
+    if (isNativeHost) {
+      postNative({
+        type: 'setVinylProfile',
+        rpm,
+        stageWidth,
+        reverb: amethystReverb,
+        subBass,
+      })
+    }
   }, [rpm, stageWidth, amethystReverb, subBass])
 
+  const handleRpmChange = useCallback((next: RpmMode) => {
+    const preset = rpmPresets[next]
+    setRpm(next)
+    setStageWidth(preset.stageWidth)
+    setAmethystReverb(preset.reverb)
+    setSubBass(preset.subBass)
+  }, [])
+
   const spinSeconds = rpm === '33' ? '14s' : rpm === '45' ? '9s' : '5.5s'
-  const glowSpread = Math.round(30 + (subBass / 100) * 55)
-  const glowAlpha = (0.22 + (amethystReverb / 100) * 0.48).toFixed(2)
-  const rimAlpha = (0.28 + (stageWidth / 100) * 0.52).toFixed(2)
+  const glowSpread = Math.round(28 + (subBass / 100) * 52)
+  const glowAlpha = (0.20 + (amethystReverb / 100) * 0.44).toFixed(2)
+  const rimAlpha = (0.28 + (stageWidth / 100) * 0.50).toFixed(2)
 
   return (
-    <section className="relative flex min-h-0 flex-col justify-between gap-5 overflow-auto px-8 pt-2 pb-6">
+    <section className="relative flex min-h-0 flex-col gap-4 overflow-auto px-8 pt-2 pb-6">
       {showGrid && <RefractionGrid className="absolute top-6 left-1/2 -z-10 -translate-x-1/2" />}
 
-      {/* Top Row: Speed Mode Tabs + Disc Play Toggle */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* Top Row: Speed Mode Tabs + 3D Space & Disc Play Toggle */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3">
         <GlassTabs<RpmMode>
-          aria-label="晶盘转速模式"
+          aria-label={t(lang, '晶盘转速模式', 'Turntable RPM')}
           size="md"
           value={rpm}
-          onValueChange={setRpm}
-          options={RPM_OPTIONS}
+          onValueChange={handleRpmChange}
+          options={rpmOptions}
         />
 
-        <GlassButton
-          size="md"
-          material="tinted"
-          className={accent.buttonBgClass}
-          icon={<HugeiconsIcon icon={playing ? PauseIcon : PlayIcon} />}
-          iconPosition="start"
-          onClick={onTogglePlay}
-        >
-          {playing ? '暂停晶盘' : '启动晶盘'}
-        </GlassButton>
-      </div>
-
-      {/* Main CRYSTAL Optical Disc Stage + Real-Time Acoustic Controls */}
-      <div className="grid grid-cols-1 items-center gap-8 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
-        {/* Left: CRYSTAL Logo-Inspired Translucent Sleeve + Spinning Optical Crystal Disc */}
-        <div className="relative isolate flex h-[340px] items-center justify-center">
-          <div
-            aria-hidden
-            className="pointer-events-none absolute inset-0 -z-10 rounded-[36px] transition-all duration-300"
-            style={{
-              background: `radial-gradient(circle at 46% 50%, ${accent.primaryAura}, ${accent.secondaryAura} ${Math.round(35 + (stageWidth / 100) * 30)}%, transparent 74%)`,
-            }}
-          />
-
-          <div className="relative flex items-center">
-            {/* Optical Crystal Disc (No cliché black vinyl grooves — luminous translucent prismatic crystal) */}
-            <div
-              className="relative -mr-32 flex size-[268px] items-center justify-center rounded-full border border-white/55 transition-shadow duration-300"
-              style={{
-                background:
-                  'radial-gradient(circle at 38% 34%, rgba(255,255,255,0.72) 0%, rgba(196,181,253,0.34) 46%, rgba(56,189,248,0.28) 100%)',
-                boxShadow: `0 0 ${glowSpread}px rgba(139, 92, 246, ${glowAlpha})`,
-                animation: `spin ${spinSeconds} linear infinite`,
-                animationPlayState: playing ? 'running' : 'paused',
-              }}
+        <div className="flex items-center gap-2.5">
+          {onOpen3D && (
+            <GlassButton
+              size="md"
+              material="clear"
+              icon={<HugeiconsIcon icon={Album02Icon} />}
+              iconPosition="start"
+              onClick={onOpen3D}
             >
-              <div
-                aria-hidden
-                className="pointer-events-none absolute inset-3 rounded-full border"
-                style={{
-                  borderColor: `rgba(255, 255, 255, ${rimAlpha})`,
-                  background:
-                    'linear-gradient(135deg, rgba(255,255,255,0.42) 0%, transparent 45%, rgba(165,243,252,0.45) 100%)',
-                }}
-              />
-              <div className="flex size-24 items-center justify-center rounded-full border border-white/55 bg-white/18">
-                <div className="size-10 rounded-full border border-white/60 bg-violet-400/50 shadow-[0_0_20px_rgba(237,233,254,0.9)]" />
-              </div>
-            </div>
-
-            {/* Front Frosted Translucent Sleeve (34px outer = 24px inner + 10px padding) */}
-            <div className="relative z-10 -ml-16 size-[260px] overflow-hidden rounded-[34px] border border-white/35 bg-white/12 p-2.5 shadow-[0_28px_60px_rgba(0,0,0,0.55)] backdrop-blur-2xl">
-              <div className="size-full overflow-hidden rounded-[24px]">
-                <AlbumArtwork kind={album.artworkKind} title={album.title} artworkUrl={album.artworkUrl} />
-              </div>
-              <div
-                aria-hidden
-                className="pointer-events-none absolute inset-0 rounded-[inherit]"
-                style={{
-                  background:
-                    'linear-gradient(155deg, rgba(255,255,255,0.28) 0%, rgba(255,255,255,0.03) 34%, transparent 65%)',
-                }}
-              />
-            </div>
-          </div>
+              {t(lang, '3D 专辑空间', '3D Album Room')}
+            </GlassButton>
+          )}
+          <GlassButton
+            size="md"
+            material="tinted"
+            className={accent.buttonBgClass}
+            icon={<HugeiconsIcon icon={playing ? PauseIcon : PlayIcon} />}
+            iconPosition="start"
+            onClick={onTogglePlay}
+          >
+            {playing ? t(lang, '暂停晶盘', 'Pause Disc') : t(lang, '启动晶盘', 'Spin Disc')}
+          </GlassButton>
         </div>
+      </div>
 
-        {/* Right: GlassCard Readout + WebGL2 RangeSlider Tone Engine */}
-        <div className="relative isolate flex flex-col gap-5 rounded-[28px] p-2">
-          <div
-            aria-hidden
-            className="pointer-events-none absolute inset-0 -z-10 rounded-[28px]"
-            style={{
-              background: `radial-gradient(ellipse at 70% 28%, ${accent.primaryAura}, transparent 68%)`,
-            }}
-          />
+      {/* Centered CLAibum Optical Disc Stage + Real-Time Acoustic Controls */}
+      <div className="flex flex-1 items-center justify-center py-2">
+        <div className="grid w-full max-w-[1040px] grid-cols-1 items-center gap-10 lg:grid-cols-[minmax(0,1.08fr)_minmax(0,0.92fr)]">
+          {/* Left: Sleeve on left + translucent crystal disc emerging cleanly on the right (clickable to toggle play) */}
+          <div className="relative isolate flex h-[340px] items-center justify-center">
+            <div
+              aria-hidden
+              className="pointer-events-none absolute -inset-12 -z-10 rounded-full transition-all duration-300"
+              style={{
+                background: `radial-gradient(circle at 50% 50%, ${accent.primaryAura} 0%, ${accent.secondaryAura} ${Math.round(22 + (stageWidth / 100) * 18)}%, transparent 58%)`,
+              }}
+            />
 
-          <GlassCard className="flex items-center justify-between gap-4 p-5">
-            <div>
-              <div className="flex items-center gap-2.5">
-                <span className="text-[16px] font-bold">{album.title}</span>
-                <GlassBadge className={accent.badgeBgClass}>192kHz</GlassBadge>
+            <button
+              type="button"
+              onClick={onTogglePlay}
+              aria-label={playing ? '暂停晶盘播放' : '启动晶盘播放'}
+              title={playing ? '点击暂停播放' : '点击启动晶盘播放'}
+              className="group relative flex cursor-pointer items-center rounded-[36px] text-left transition-transform duration-300 hover:scale-[1.015] active:scale-[0.99] outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+            >
+              {/* Front Frosted Translucent Sleeve */}
+              <div className="relative z-10 size-[256px] overflow-hidden rounded-[32px] border border-white/25 bg-white/[0.06] p-1.5 shadow-[0_28px_64px_rgba(0,0,0,0.58)] backdrop-blur-xl">
+                <div className="size-full overflow-hidden rounded-[26px]">
+                  <AlbumArtwork kind={album.artworkKind} title={album.title} artworkUrl={album.artworkUrl} />
+                </div>
+                <div
+                  aria-hidden
+                  className="pointer-events-none absolute inset-0 rounded-[inherit]"
+                  style={{
+                    background:
+                      'linear-gradient(155deg, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0.03) 34%, transparent 65%)',
+                  }}
+                />
               </div>
-              <p className="mt-1 text-[13px] opacity-65">
-                {album.artist} · {album.dynamicRange} · {album.bitrate}
-              </p>
-            </div>
-            <span className="text-[13px] font-semibold tabular-nums opacity-75">{rpm} RPM</span>
-          </GlassCard>
 
-          <div className="flex flex-col gap-4 rounded-[26px] border border-white/10 bg-white/[0.04] p-5">
-            <RangeSlider
-              label="声场宽度 (Soundstage)"
-              value={stageWidth}
-              onChange={setStageWidth}
-              size="sm"
-              color={accent.hex}
-            />
-            <RangeSlider
-              label="紫晶光学混响 (Amethyst Reverb)"
-              value={amethystReverb}
-              onChange={setAmethystReverb}
-              size="sm"
-              color={accent.hex}
-            />
-            <RangeSlider
-              label="低频下潜 (Sub-Bass Depth)"
-              value={subBass}
-              onChange={setSubBass}
-              size="sm"
-              color={accent.hex}
-            />
+              {/* Optical Crystal Disc emerging from the right side of the sleeve */}
+              <div
+                className="relative -ml-28 flex size-[246px] items-center justify-center rounded-full border border-white/50 transition-shadow duration-300"
+                style={{
+                  background:
+                    'radial-gradient(circle at 38% 34%, rgba(255,255,255,0.68) 0%, rgba(196,181,253,0.30) 46%, rgba(56,189,248,0.24) 100%)',
+                  boxShadow: `0 0 ${glowSpread}px rgba(139, 92, 246, ${glowAlpha})`,
+                  animation: `spin ${spinSeconds} linear infinite`,
+                  animationPlayState: playing ? 'running' : 'paused',
+                }}
+              >
+                <div
+                  aria-hidden
+                  className="pointer-events-none absolute inset-3 rounded-full border"
+                  style={{
+                    borderColor: `rgba(255, 255, 255, ${rimAlpha})`,
+                    background:
+                      'linear-gradient(135deg, rgba(255,255,255,0.40) 0%, transparent 45%, rgba(165,243,252,0.40) 100%)',
+                  }}
+                />
+                <div className="flex size-20 items-center justify-center rounded-full border border-white/55 bg-white/18">
+                  <div className="size-8 rounded-full border border-white/60 bg-violet-400/50 shadow-[0_0_20px_rgba(237,233,254,0.9)]" />
+                </div>
+              </div>
+            </button>
+          </div>
+
+          {/* Right: Clean GlassCard Readout + WebGL2 RangeSlider Tone Engine */}
+          <div className="relative flex flex-col gap-5">
+            <GlassCard className="flex items-center justify-between gap-4 p-5">
+              <div className="min-w-0 flex-1">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <span className="truncate text-[16px] font-bold">{album.title}</span>
+                  <span
+                    className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-white/20 px-2.5 py-0.5 text-[11px] font-semibold tracking-wide shadow-sm ${accent.badgeBgClass}`}
+                  >
+                    192kHz
+                  </span>
+                </div>
+                <p className="mt-1 truncate text-[13px] opacity-65">
+                  {album.artist} · {album.dynamicRange} · {album.bitrate}
+                </p>
+              </div>
+              <div className="shrink-0 text-right">
+                <span className="block text-[13px] font-semibold tabular-nums opacity-80">{rpm} RPM</span>
+                <span className="block text-[11px] opacity-55">{rpmPresets[rpm].toneLabel}</span>
+              </div>
+            </GlassCard>
+
+            <div className="flex flex-col gap-4 rounded-[26px] border border-white/10 bg-white/[0.04] p-5">
+              <RangeSlider
+                label={t(lang, '声场宽度 (Soundstage)', 'Soundstage Width')}
+                value={stageWidth}
+                onChange={setStageWidth}
+                size="sm"
+                color={accent.hex}
+              />
+              <RangeSlider
+                label={t(lang, '紫晶光学混响 (Amethyst Reverb)', 'Amethyst Optics Reverb')}
+                value={amethystReverb}
+                onChange={setAmethystReverb}
+                size="sm"
+                color={accent.hex}
+              />
+              <RangeSlider
+                label={t(lang, '低频下潜 (Sub-Bass Depth)', 'Sub-Bass Depth')}
+                value={subBass}
+                onChange={setSubBass}
+                size="sm"
+                color={accent.hex}
+              />
+            </div>
           </div>
         </div>
       </div>
+
+      <FeatureGuide
+        lang={lang}
+        title={t(lang, '什么是「黑胶晶盘与 3D 专辑空间」？', 'What is Vinyl Studio & 3D Room?')}
+        summary={t(
+          lang,
+          '模拟 33 / 45 / 78 RPM 唱机转速与光学混响声场，并支持一键进入原生 3D 立体专辑空间。',
+          'Simulates classic 33 / 45 / 78 RPM turntable dynamics, soundstage optics, and an interactive 3D Vinyl Room.',
+        )}
+        whatItIs={t(
+          lang,
+          '晶盘展台将当前专辑化为可点击控播的紫晶黑胶唱盘，通过转速预设与三段声场滑块塑造不同听感与光晕氛围。',
+          'Vinyl Studio turns your active album into an interactive turntable with curated acoustic presets and a native 3D room viewer.',
+        )}
+        steps={
+          lang === 'en'
+            ? [
+                'Choose 33 RPM (Warm), 45 RPM (Master), or 78 RPM (Archive) to load matched speed & tone presets.',
+                'Click the spinning vinyl disc directly (or top-right Play button) to start or pause playback.',
+                'Click "3D Vinyl Room" in the top-right to explore your album collection in interactive 3D space.',
+              ]
+            : [
+                '在左上角切换 33 RPM 暖声 / 45 RPM 母带 / 78 RPM 典藏，自动应用对应音色与转速。',
+                '直接点击左侧转动唱片（或右上角播放按钮）即可快速控播，拖动右侧滑块可实时微调声场与低频。',
+                '点击右上角「3D 专辑空间」进入原生 3D 立体唱片室自由旋转查看专辑。',
+              ]
+        }
+        tips={[
+          t(lang, '点击唱片即可播放/暂停', 'Click Disc to Play/Pause'),
+          t(lang, '调音参数自动保存', 'Auto-saved Presets'),
+        ]}
+        onOpenFullGuide={onOpenGuide}
+      />
     </section>
   )
 })

@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh-Hans</string>
 	<key>CFBundleDisplayName</key>
-	<string>CRYSTAL</string>
+	<string>CLAibum</string>
 	<key>CFBundleExecutable</key>
 	<string>MELT</string>
 	<key>CFBundleIconFile</key>
@@ -18,24 +18,28 @@
 		<string>en</string>
 	</array>
 	<key>CFBundleName</key>
-	<string>CRYSTAL</string>
+	<string>CLAibum</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
 	<string>0.1.0</string>
 	<key>CFBundleVersion</key>
 	<string>2</string>
+	<key>CrystalUpdateFeedURL</key>
+	<string>https://api.github.com/repos/clarenc122/CRYSTAL/releases/latest</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.music</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>CRYSTAL 需要访问“音乐”应用以同步你的 Apple Music 歌单并控制播放。</string>
+	<string>CLAibum 需要访问“音乐”应用以同步你的 Apple Music 歌单并控制播放，所有操作仅在本机完成。</string>
 	<key>NSAppleMusicUsageDescription</key>
-	<string>CRYSTAL 使用你的授权来读取音乐资料库并播放音乐。</string>
+	<string>CLAibum 仅在你的授权下读取本机音乐资料库并播放音乐，不上传任何曲库信息。</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>CRYSTAL 使用麦克风来接受语音搜索，音频只在本机处理。</string>
+	<string>CLAibum 使用麦克风接受语音搜索，音频仅在本机端处理。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>CRYSTAL 使用语音识别把你说的话填入搜索框，识别结果只保存在本机。</string>
+	<string>CLAibum 使用本机语音识别把你说的话填入搜索框，识别结果不会上传至第三方服务器。</string>
 </dict>
 </plist>

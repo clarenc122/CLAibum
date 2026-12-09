@@ -1,11 +1,11 @@
 import SwiftUI
 import AppKit
 
-// MARK: - MELT IGNITION · runner
+// MARK: - CRYSTAL ORBITAL IGNITION · runner
 //
-// One observable decides whether the film is on screen. RootView attaches the
-// overlay above every other layer, the settings pane can replay it, and the
-// overlay removes itself when the last stage ends or the user skips.
+// One observable decides whether the cosmic sunrise splash is on screen.
+// RootView attaches the overlay above every other layer, Settings can replay
+// it on demand, and the overlay dissolves directly onto the live CRYSTAL UI.
 
 @MainActor
 final class MeltIgnitionRunner: ObservableObject {
@@ -31,13 +31,11 @@ final class MeltIgnitionRunner: ObservableObject {
         token = nil
     }
 
-    /// Called by RootView once the library is already on screen: the film is an
-    /// overlay, never a gate. Missing keys fall back to the shipped defaults.
+    /// Called once the live library is already mounted underneath: the opening
+    /// splash is an overlay, never a blocking gate.
     func beginIfNeeded(defaults: UserDefaults = .standard) {
         let env = ProcessInfo.processInfo.environment
         guard env["MELT_IGNITION_OFF"] != "1" else { return }
-        // Automation shots of the library, the immersive stage or the settings
-        // pane should not be covered by the film.
         if env["MELT_OPEN_SETTINGS"] == "1" || env["MELT_IMMERSIVE"] == "1" || env["MELT_IMMERSIVE_LAYOUT"] != nil {
             guard env["MELT_IGNITION_HOLD"] != nil else { return }
         }
@@ -53,8 +51,40 @@ final class MeltIgnitionRunner: ObservableObject {
         guard mode != .direct else { return }
 
         defaults.set(true, forKey: "ignitionEverPlayed")
-        FileHandle.standardError.write("IGNITION begin mode=\(mode.rawValue) speed=\(speed.rawValue)\n".data(using: .utf8)!)
         begin(mode: mode, speed: speed)
+    }
+}
+
+// MARK: - Main-thread ESC key monitor (works even over WKWebView)
+
+@MainActor
+private final class IgnitionKeyMonitor: ObservableObject {
+    private var monitor: Any?
+
+    func start(onEscape: @escaping @MainActor () -> Void) {
+        stop()
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 53 { // Escape
+                Task { @MainActor in
+                    onEscape()
+                }
+                return nil
+            }
+            return event
+        }
+    }
+
+    func stop() {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+    }
+
+    isolated deinit {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+        }
     }
 }
 
@@ -71,15 +101,38 @@ struct IgnitionOverlay: View {
     @AppStorage("ignitionParticles") private var particles = 0.65
     @AppStorage("ignitionSound") private var sound = true
     @AppStorage("ignitionVolume") private var volumeSetting = 0.72
-    @Environment(\.accessibilityReduceMotion) private var reduce
 
-    @State private var origin: Double = CACurrentMediaTime()
-    @State private var leadIn: Double = 0.10
+    @StateObject private var keyMonitor = IgnitionKeyMonitor()
+    @State private var origin: Double = Date().timeIntervalSinceReferenceDate
+    @State private var leadIn: Double = 0.08
     @State private var skipAt: Double?
     @State private var finished = false
-    @State private var ignitionDebugTick = -1
+    @State private var skipHovered = false
 
     private var hold: Double? { ProcessInfo.processInfo.environment["MELT_IGNITION_HOLD"].flatMap(Double.init) }
+
+    private var filmDuration: Double {
+        let base: Double
+        switch timeline.mode {
+        case .full: base = 7.0
+        case .lite: base = 4.8
+        case .logoOnly: base = 2.8
+        case .direct: base = 0.0
+        }
+        return base * timeline.speed.scale
+    }
+
+    private static let cachedCrystalLogo: NSImage? = {
+        if let brandURL = Bundle.main.url(forResource: "BrandIcon", withExtension: "png"),
+           let img = NSImage(contentsOf: brandURL) {
+            return img
+        }
+        if let webLogoURL = Bundle.main.resourceURL?.appendingPathComponent("WebUI/crystal-logo.png"),
+           let img = NSImage(contentsOf: webLogoURL) {
+            return img
+        }
+        return NSApp.applicationIconImage
+    }()
 
     var body: some View {
         GeometryReader { geo in
@@ -98,25 +151,40 @@ struct IgnitionOverlay: View {
         }
         .ignoresSafeArea()
         .onAppear {
-            FileHandle.standardError.write("IGNITION overlay appear\n".data(using: .utf8)!)
             start()
+            keyMonitor.start {
+                skip()
+            }
         }
-        .onDisappear { MeltIgnitionAudio.shared.stop(fade: 0.1) }
+        .onDisappear {
+            keyMonitor.stop()
+            MeltIgnitionAudio.shared.stop(fade: 0.1)
+        }
     }
 
     // MARK: Clock + audio
 
     private func start() {
-        origin = Date().timeIntervalSinceReferenceDate
-        leadIn = hold == nil ? 0.10 : 0
-        if sound, timeline.mode != .direct {
-            MeltIgnitionAudio.shared.start(timeline: timeline,
-                                           volume: volumeSetting * 0.9,
-                                           atHostTime: hostTicksFromNow(leadIn))
+        let total = filmDuration
+        guard total > 0.05 else {
+            finish()
+            return
         }
-        let deadline = leadIn + (hold == nil ? timeline.total + 0.06 : 0)
+        origin = Date().timeIntervalSinceReferenceDate
+        leadIn = hold == nil ? 0.08 : 0
+        if sound {
+            MeltIgnitionAudio.shared.startOrbital(
+                duration: total,
+                logoOnly: timeline.mode == .logoOnly,
+                volume: volumeSetting * 0.85,
+                atHostTime: hostTicksFromNow(leadIn)
+            )
+        }
         guard hold == nil else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + deadline) { finish() }
+        let deadline = leadIn + total + 0.06
+        DispatchQueue.main.asyncAfter(deadline: .now() + deadline) {
+            finish()
+        }
     }
 
     private func hostTicksFromNow(_ seconds: Double) -> UInt64 {
@@ -128,14 +196,18 @@ struct IgnitionOverlay: View {
 
     private func skip() {
         guard !finished, skipAt == nil else { return }
+        keyMonitor.stop()
         MeltIgnitionAudio.shared.stop(fade: 0.16)
         skipAt = Date().timeIntervalSinceReferenceDate
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) { finish() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
+            finish()
+        }
     }
 
     private func finish() {
         guard !finished else { return }
         finished = true
+        keyMonitor.stop()
         MeltIgnitionAudio.shared.stop(fade: 0.18)
         onFinish()
     }
@@ -149,782 +221,566 @@ struct IgnitionOverlay: View {
 
     private var skipButton: some View {
         Button(action: skip) {
-            HStack(spacing: 6) {
-                Text(tr("跳过", "Skip")).font(.system(size: 11.5, weight: .medium))
-                Text("ESC").font(.system(size: 9, weight: .semibold)).tracking(0.6).opacity(0.5)
+            HStack(spacing: 7) {
+                Text("ESC")
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .tracking(0.8)
+                    .foregroundStyle(.white.opacity(0.88))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(.white.opacity(0.14))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .strokeBorder(.white.opacity(0.24), lineWidth: 0.6)
+                    )
+                Text(tr("跳过", "Skip"))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.84))
             }
-            .foregroundStyle(.white.opacity(0.62))
             .padding(.horizontal, 12)
-            .frame(height: 28)
-            .background(Capsule().fill(.white.opacity(0.06)))
-            .overlay(Capsule().strokeBorder(.white.opacity(0.10), lineWidth: 0.7))
+            .frame(height: 32)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(.white.opacity(skipHovered ? 0.16 : 0.08))
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(.white.opacity(skipHovered ? 0.34 : 0.18), lineWidth: 0.8)
+            )
+            .shadow(color: .black.opacity(0.42), radius: 12, y: 4)
         }
         .buttonStyle(.plain)
-        .padding(.trailing, 26)
-        .padding(.bottom, 24)
-        .opacity(timeline.total > 1.2 ? 1 : 0)
-        .animation(.easeInOut(duration: 0.6), value: timeline.total)
-    }
-
-    private func logState(t: Double, state: IgnitionFilmState, size: CGSize) {
-        guard ProcessInfo.processInfo.environment["MELT_IGNITION_DEBUG"] == "1" else { return }
-        let tick = Int(t * 4)
-        guard tick != ignitionDebugTick else { return }
-        ignitionDebugTick = tick
-        FileHandle.standardError.write("IGN t=\(t) alphas=\(state.sculpture.letterAlphas) veil=\(state.veil) size=\(size)\n".data(using: .utf8)!)
+        .onHover { hovering in
+            skipHovered = hovering
+        }
+        .padding(.trailing, 28)
+        .padding(.bottom, 26)
+        .accessibilityLabel(tr("跳过开屏动画 (ESC)", "Skip intro (ESC)"))
     }
 
     // MARK: Film
 
     @ViewBuilder
     private func film(t: Double, size: CGSize) -> some View {
-        let state = IgnitionFilmState(timeline: timeline, time: t,
-                                      spotlight: spotlight, glass: glass, particles: particles)
-        let _ = logState(t: t, state: state, size: size)
+        let state = OrbitalSplashState(
+            time: t,
+            duration: max(0.1, filmDuration),
+            logoOnly: timeline.mode == .logoOnly,
+            spotlight: spotlight,
+            glass: glass,
+            particles: particles
+        )
 
         ZStack {
-            Color.black
+            // Deep cosmic backdrop
+            Color(red: 0.008, green: 0.010, blue: 0.026)
 
-            // 01 · the unlit room
-            IgnitionField(center: state.emitter, radius: max(size.width, size.height) * 0.62,
-                          color: accent.primary, light: state.ambient)
-
-            // 02 · almost-invisible dust
-            IgnitionDust(time: t, amount: state.dust, size: size)
-
-            // 03 · welcome typography
-            if state.welcome.opacity > 0.002 {
-                IgnitionWelcome(title: tr("欢迎来到新世界", "WELCOME TO A NEW WORLD"),
-                                detail: tr("WELCOME TO A NEW WORLD", "欢迎来到新世界"),
-                                style: state.welcome,
-                                accent: accent.primary)
+            // Acts 1-3: Deep-space Earth + Cosmic Sunrise illuminating the horizon -> Sunlight extinguishes
+            if state.cosmosAlpha > 0.002 {
+                OrbitalCosmosStage(
+                    size: size,
+                    state: state,
+                    accent: accent.primary
+                )
+                .opacity(state.cosmosAlpha)
             }
 
-            // 04 · spotlight + crystal sculpture + assembled lockup
-            if state.sculpture.opacity > 0.002 {
-                IgnitionSculpture(size: size, state: state.sculpture, accent: accent.primary, glass: glass)
+            // Act 4: Official CRYSTAL Logo slowly emerges AFTER sunlight goes dark
+            if state.logoAlpha > 0.002 {
+                CrystalBrandReveal(
+                    logo: Self.cachedCrystalLogo,
+                    state: state,
+                    accent: accent.primary,
+                    size: size
+                )
             }
 
-            // 05 · dissolution particles
-            if state.emission > 0.001 {
-                IgnitionEmission(time: t, start: state.emissionStart, amount: state.emission,
-                                 region: state.emitter, size: size, color: accent.primary)
+            // Subtle film grain & cinema vignette
+            OrbitalVignette()
+
+            // Persistent bottom-right ESC Skip pill
+            if state.skipAlpha > 0.01 {
+                skipButton
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .opacity(state.skipAlpha)
             }
-
-            // 06 · vignette + grain keep the black cinematic
-            IgnitionGrain(time: t)
-            IgnitionVignette()
-
-            skipButton
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                .opacity(timeline.stage(at: t) == .handoff ? 0 : 1)
         }
         .compositingGroup()
-        // 07 · handoff: the room opens onto the real library that was already
-        // assembled underneath, so there is no second black screen.
         .opacity(state.veil)
         .frame(width: size.width, height: size.height)
         .clipped()
     }
 }
 
-// MARK: - Film state
+// MARK: - Pure Orbital Timeline State
 
-/// Every animated quantity for one instant, derived from the single timeline.
-/// Keeping this pure makes the film deterministic and screenshot-testable.
-struct IgnitionFilmState {
-    struct Welcome {
-        var opacity: Double = 0
-        var blur: Double = 0
-        var tracking: Double = 0
-        var rise: Double = 0
-        var glow: Double = 0
-    }
-    struct Sculpture {
-        var opacity: Double = 0
-        var spotlight: Double = 0
-        var heroAlpha: Double = 0
-        var heroBlend: Double = 0     // 0 hero pose · 1 final slot
-        var heroScale: Double = 1
-        var letterAlphas: [Double] = [0, 0, 0, 0]
-        var letterBlur: Double = 0
-        var light: Double = 0
-        var sweep: Double = -1
-        var spread: Double = 0
-        var tagline: Double = 0
-        var ghost: Double = 0
-        var flare: Double = 0
-    }
+private struct OrbitalSplashState {
+    var time: Double
+    var u: Double
 
-    var ambient: Double = 0
-    var dust: Double = 0
-    var welcome = Welcome()
-    var sculpture = Sculpture()
-    var emission: Double = 0
-    var emissionStart: Double = 0
-    var emitter = CGPoint(x: 0.5, y: 0.48)
+    // Acts 1-3 (Earth & Orbital Sunrise)
+    var cosmosAlpha: Double = 0
+    var starAlpha: Double = 0
+    var earthRise: Double = 0
+    var earthAlpha: Double = 0
+    var horizonGlow: Double = 0
+    var sunRise: Double = 0       // 0 = hidden below limb, 1 = crests horizon
+    var sunIntensity: Double = 0  // corona & rays brightness
+    var cityLightAlpha: Double = 0
+
+    // Act 4 (CRYSTAL Logo reveal strictly AFTER sunlight extinguishes)
+    var logoAlpha: Double = 0
+    var logoScale: Double = 0.88
+    var logoOffsetY: Double = 14
+    var logoBlur: Double = 10
+    var wordmarkAlpha: Double = 0
+    var wordmarkTracking: Double = 14
+    var subtitleAlpha: Double = 0
+    var sweepProgress: Double = -0.35
+
+    // Final veil & skip pill
     var veil: Double = 1
+    var skipAlpha: Double = 1
 
-    init(timeline: MeltIgnitionTimeline, time t: Double,
-         spotlight: Double, glass: Double, particles: Double) {
-        let e = MeltIgnitionEase.self
-        emitter = CGPoint(x: 0.5, y: 0.47)
+    init(time: Double, duration: Double, logoOnly: Bool, spotlight: Double, glass: Double, particles: Double) {
+        self.time = time
+        let norm = MeltIgnitionEase.clamp(time / duration)
+        self.u = norm
 
-        // Void — a room that is felt, not seen.
-        if let span = timeline.span(.void), t >= span.start {
-            let p = e.clamp((t - span.start) / span.duration)
-            ambient = 0.012 + 0.028 * e.smootherstep(p)
-            dust = 0.25 + 0.35 * e.smootherstep(p)
+        if logoOnly {
+            cosmosAlpha = 0
+            logoAlpha = MeltIgnitionEase.window(norm, 0.08, 0.42)
+            let rise = MeltIgnitionEase.smootherstep(MeltIgnitionEase.clamp((norm - 0.08) / 0.40))
+            logoScale = 0.90 + 0.10 * rise
+            logoOffsetY = (1 - rise) * 12
+            logoBlur = (1 - rise) * 8 * MeltIgnitionEase.clamp(glass)
+            wordmarkAlpha = MeltIgnitionEase.window(norm, 0.24, 0.56)
+            wordmarkTracking = 13.5 - 3.5 * wordmarkAlpha
+            subtitleAlpha = MeltIgnitionEase.window(norm, 0.36, 0.68) * 0.55
+            sweepProgress = -0.3 + 1.6 * MeltIgnitionEase.window(norm, 0.42, 0.80)
+            veil = 1 - MeltIgnitionEase.window(norm, 0.84, 1.0)
+            skipAlpha = MeltIgnitionEase.window(norm, 0.05, 0.18) * (1 - MeltIgnitionEase.window(norm, 0.80, 0.94))
+            return
         }
 
-        // Welcome — kinetic, optical, then absorbed by the dark.
-        if let span = timeline.span(.welcome), t >= span.start {
-            let p = e.clamp((t - span.start) / span.duration)
-            var w = Welcome()
-            w.opacity = e.window(p, 0.02, 0.34) * (1 - e.window(p, 0.70, 0.98))
-            w.blur = 9 * (1 - e.window(p, 0.02, 0.42)) + 5 * e.window(p, 0.74, 1)
-            w.tracking = e.lerp(0.46, 0.06, e.easeOutCubic(p / 0.75)) * 40
-            w.rise = e.lerp(10, 0, e.easeOutCubic(p / 0.6))
-            w.glow = 0.10 * e.window(p, 0.05, 0.4) * (1 - e.window(p, 0.8, 1))
-            welcome = w
-            ambient = max(ambient, 0.012 + 0.05 * w.opacity)
-            dust = max(dust, 0.30 + 0.25 * w.opacity)
-        }
+        // Act 1: Deep space stars & Earth gently appear from below
+        starAlpha = MeltIgnitionEase.window(norm, 0.01, 0.16)
+            * (0.45 + 0.55 * MeltIgnitionEase.clamp(particles))
+            * (1 - MeltIgnitionEase.window(norm, 0.54, 0.64))
+        earthRise = MeltIgnitionEase.easeOutCubic(MeltIgnitionEase.clamp(norm / 0.28))
+        earthAlpha = MeltIgnitionEase.window(norm, 0.02, 0.20) * (1 - MeltIgnitionEase.window(norm, 0.52, 0.64))
+        cityLightAlpha = MeltIgnitionEase.window(norm, 0.06, 0.20) * (1 - MeltIgnitionEase.window(norm, 0.36, 0.54))
 
-        // Anticipation — everything leans back; the M exists but is unlit.
-        if let span = timeline.span(.anticipation), t >= span.start {
-            let p = e.clamp((t - span.start) / span.duration)
-            ambient = max(ambient, 0.010 * (1 - e.smootherstep(p)))
-            sculpture.opacity = 1
-            sculpture.ghost = 0.055 * e.window(p, 0.0, 0.45) * (1 - e.window(p, 0.8, 1))
-        }
+        // Act 2: Cosmic sun rises behind Earth's curved horizon & illuminates the limb
+        sunRise = MeltIgnitionEase.smootherstep(MeltIgnitionEase.clamp((norm - 0.17) / 0.31))
+        let sunEnvelope = MeltIgnitionEase.window(norm, 0.16, 0.38) * (1 - MeltIgnitionEase.window(norm, 0.49, 0.635))
+        horizonGlow = MeltIgnitionEase.window(norm, 0.14, 0.35) * (1 - MeltIgnitionEase.window(norm, 0.50, 0.64))
+            * (0.45 + 0.55 * MeltIgnitionEase.clamp(spotlight))
+        sunIntensity = sunEnvelope * (0.45 + 0.55 * MeltIgnitionEase.clamp(spotlight))
 
-        // Ignition — the spotlight strikes.
-        if let span = timeline.span(.ignition), t >= span.start {
-            let p = e.clamp((t - span.start) / span.duration)
-            let attack = min(1, p / 0.34)
-            let settle = 0.78 + 0.22 * exp(-max(0, p - 0.34) * 4.4)
-            sculpture.opacity = 1
-            sculpture.spotlight = e.smootherstep(attack) * settle * spotlight
-            sculpture.light = 0.20 + 0.80 * e.smootherstep(attack) * settle
-            ambient = max(ambient, 0.02 + 0.06 * sculpture.spotlight)
-            sculpture.letterAlphas = [0, 0, 0, 0]
-            sculpture.heroAlpha = 1
-        }
+        // Overall cosmos fade-out guarantees complete darkness by u = 0.645
+        cosmosAlpha = MeltIgnitionEase.window(norm, 0.00, 0.06) * (1 - MeltIgnitionEase.window(norm, 0.52, 0.645))
 
-        // Assembly — M settles into the lockup, E · L · T latch on.
-        if let span = timeline.span(.assembly), t >= span.start {
-            let p = e.clamp((t - span.start) / span.duration)
-            sculpture.opacity = 1
-            sculpture.spotlight = max(sculpture.spotlight, 0.82 * spotlight)
-            sculpture.light = 1
-            sculpture.heroBlend = e.smootherstep(p / 0.66)
-            sculpture.heroAlpha = 1 - e.window(p, 0.78, 0.95)
-            let appear = [0.06, 0.13, 0.20]
-            var alphas = [e.window(p, 0.72, 0.93)]     // the M glyph in the lockup
-            for a in appear { alphas.append(e.window(p, a, a + 0.26)) }
-            sculpture.letterAlphas = alphas
-            sculpture.letterBlur = 7 * (1 - e.window(p, 0.0, 0.5))
-            ambient = max(ambient, 0.05)
-        }
+        // Act 4: Strictly after sunlight fades out (u >= 0.665), CRYSTAL Logo slowly reveals
+        let emerge = MeltIgnitionEase.smootherstep(MeltIgnitionEase.clamp((norm - 0.665) / 0.165))
+        logoAlpha = emerge
+        logoScale = 0.86 + 0.14 * emerge
+        logoOffsetY = (1 - emerge) * 16
+        logoBlur = (1 - emerge) * (10 * MeltIgnitionEase.clamp(glass) + 2)
 
-        // Signature — crystal hold, one liquid light sweep.
-        if let span = timeline.span(.signature), t >= span.start {
-            let p = e.clamp((t - span.start) / span.duration)
-            sculpture.opacity = 1
-            sculpture.spotlight = max(sculpture.spotlight, 0.62 * spotlight)
-            sculpture.light = 1.06 - 0.06 * cos(.pi * p)
-            sculpture.heroAlpha = 0
-            sculpture.heroBlend = 1
-            sculpture.letterAlphas = [1, 1, 1, 1]
-            sculpture.sweep = e.easeInOutSine(e.clamp((p - 0.06) / 0.78))
-            sculpture.tagline = e.window(p, 0.34, 0.66) * 0.62
-            ambient = max(ambient, 0.05)
-        }
+        wordmarkAlpha = MeltIgnitionEase.window(norm, 0.72, 0.83)
+        wordmarkTracking = 14.0 - 4.0 * wordmarkAlpha
+        subtitleAlpha = MeltIgnitionEase.window(norm, 0.76, 0.86) * 0.52
+        sweepProgress = -0.35 + 1.7 * MeltIgnitionEase.window(norm, 0.77, 0.90)
 
-        // Dissolution — the mark turns back into light.
-        if let span = timeline.span(.dissolution), t >= span.start {
-            let p = e.clamp((t - span.start) / span.duration)
-            sculpture.opacity = 1
-            sculpture.spotlight = max(sculpture.spotlight, 0.40 * spotlight * (1 - p))
-            sculpture.light = max(0, 1.02 - 1.0 * e.smootherstep(p))
-            sculpture.heroAlpha = 0
-            sculpture.heroBlend = 1
-            sculpture.sweep = -1
-            sculpture.spread = 10 * e.smootherstep(p)
-            sculpture.letterBlur = 8 * e.smootherstep(p)
-            sculpture.letterAlphas = (0..<4).map { index in
-                let fade = 1 - e.smootherstep(e.clamp((p - 0.04 - 0.025 * Double(index)) / 0.88))
-                return fade
-            }
-            sculpture.tagline = 0
-            emission = particles * e.window(p, 0.02, 0.34) * (1 - e.window(p, 0.85, 1))
-            sculpture.flare = e.window(p, 0.0, 0.16) * (1 - e.window(p, 0.16, 0.62))
-            emissionStart = span.start
-            ambient = max(ambient, 0.04 * (1 - p))
-            dust = max(dust, 0.4)
-        }
-
-        // Handoff — the black curtain lifts onto the real library.
-        if let span = timeline.span(.handoff), t >= span.start {
-            let p = e.clamp((t - span.start) / span.duration)
-            let lift = e.smootherstep(p / 0.86)
-            veil = 1 - lift
-            sculpture.opacity = max(0, 1 - e.window(p, 0.0, 0.34))
-            emission = max(0, emission * (1 - e.smootherstep(p * 2)))
-            ambient = max(ambient, 0.05 * (1 - lift * 0.5))
-        }
-
-        if timeline.total <= 0 || t >= timeline.total { veil = 0 }
+        // Act 5: Dissolve onto the live CRYSTAL window
+        veil = 1 - MeltIgnitionEase.window(norm, 0.91, 1.0)
+        skipAlpha = MeltIgnitionEase.window(norm, 0.04, 0.12) * (1 - MeltIgnitionEase.window(norm, 0.89, 0.96))
     }
 }
 
-// MARK: - Ambient field
+// MARK: - Orbital Cosmos Canvas (Earth + Cosmic Sunrise)
 
-private struct IgnitionField: View {
-    let center: CGPoint
-    let radius: CGFloat
-    let color: Color
-    let light: Double
-
-    var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                RadialGradient(colors: [Color(red: 0.74, green: 0.82, blue: 0.94).opacity(0.55),
-                                        Color(red: 0.42, green: 0.52, blue: 0.68).opacity(0.18),
-                                        .clear],
-                               center: .center, startRadius: 0, endRadius: radius * 0.62)
-                    .frame(width: radius * 1.6, height: radius * 1.6)
-                    .position(x: geo.size.width * center.x, y: geo.size.height * center.y)
-                RadialGradient(colors: [color.opacity(0.30), .clear],
-                               center: .center, startRadius: 0, endRadius: radius)
-                    .frame(width: radius * 2.2, height: radius * 2.2)
-                    .position(x: geo.size.width * center.x, y: geo.size.height * center.y)
-            }
-            .opacity(light * 4.2)
-            .blur(radius: 30)
-            .blendMode(.plusLighter)
-            .allowsHitTesting(false)
-        }
-    }
-}
-
-// MARK: - Dust
-
-private struct IgnitionDust: View {
-    let time: Double
-    let amount: Double
+private struct OrbitalCosmosStage: View {
     let size: CGSize
-
-    var body: some View {
-        Canvas(opaque: false) { context, canvas in
-            guard amount > 0.001 else { return }
-            let count = 90
-            for index in 0..<count {
-                let a = ignitionSeed(index, 1.7)
-                let b = ignitionSeed(index, 5.3)
-                let c = ignitionSeed(index, 9.1)
-                let drift = time * (0.006 + 0.010 * c)
-                let x = canvas.width * (a + 0.04 * sin(drift * 6 + b * 6.28))
-                let y = canvas.height * ((b + drift).truncatingRemainder(dividingBy: 1))
-                let radius = 0.5 + 1.4 * c
-                let alpha = (0.05 + 0.20 * c) * amount * (0.6 + 0.4 * sin(time * 0.6 + b * 9))
-                context.fill(Path(ellipseIn: CGRect(x: x, y: y, width: radius, height: radius)),
-                             with: .color(.white.opacity(max(0, alpha))))
-            }
-        }
-        .blur(radius: 0.4)
-        .allowsHitTesting(false)
-    }
-}
-
-// MARK: - Welcome typography
-
-private struct IgnitionWelcome: View {
-    let title: String
-    let detail: String
-    let style: IgnitionFilmState.Welcome
+    let state: OrbitalSplashState
     let accent: Color
 
     var body: some View {
-        VStack(spacing: 22) {
-            Text(title)
-                .font(.system(size: 34, weight: .light, design: .rounded))
-                .tracking(style.tracking)
-                .foregroundStyle(LinearGradient(colors: [.white.opacity(0.98), .white.opacity(0.78)],
-                                                startPoint: .top, endPoint: .bottom))
-                .shadow(color: .white.opacity(0.35), radius: 1)
-                .blur(radius: style.blur)
-                .background {
-                    Ellipse()
-                        .fill(RadialGradient(colors: [Color(red: 0.78, green: 0.86, blue: 0.99).opacity(0.5), .clear],
-                                             center: .center, startRadius: 0, endRadius: 320))
-                        .frame(width: 760, height: 260)
-                        .blur(radius: 60)
-                        .opacity(style.glow * 3)
+        Canvas { context, canvasSize in
+            let w = canvasSize.width
+            let h = canvasSize.height
+
+            // 1 · Deep-space starfield & cosmic nebula haze
+            if state.starAlpha > 0.005 {
+                let nebulaCenter = CGPoint(x: w * 0.5, y: h * 0.58)
+                let nebula = Gradient(colors: [
+                    Color(red: 0.24, green: 0.16, blue: 0.58).opacity(0.18 * state.starAlpha),
+                    Color(red: 0.07, green: 0.18, blue: 0.42).opacity(0.10 * state.starAlpha),
+                    .clear
+                ])
+                context.fill(
+                    Path(CGRect(origin: .zero, size: canvasSize)),
+                    with: .radialGradient(nebula, center: nebulaCenter, startRadius: 10, endRadius: max(w, h) * 0.68)
+                )
+
+                var seed: UInt64 = 0xC415_7A10
+                for i in 0..<170 {
+                    seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                    let rx = Double((seed >> 16) & 0xFFFF) / 65535.0
+                    seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                    let ry = Double((seed >> 16) & 0xFFFF) / 65535.0
+                    let x = rx * w
+                    let y = ry * h * 0.86
+                    let twinkle = 0.55 + 0.45 * sin(state.time * (1.2 + Double(i % 7) * 0.28) + Double(i))
+                    let radius = (i % 9 == 0) ? 1.55 : ((i % 3 == 0) ? 1.05 : 0.7)
+                    let starColor: Color = (i % 11 == 0)
+                        ? Color(red: 0.72, green: 0.88, blue: 1.0)
+                        : (i % 13 == 0 ? Color(red: 0.86, green: 0.78, blue: 1.0) : .white)
+                    let rect = CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2)
+                    context.fill(Path(ellipseIn: rect), with: .color(starColor.opacity(0.75 * twinkle * state.starAlpha)))
+                }
+            }
+
+            // Earth geometry — grand planetary curvature sweeping across the bottom
+            let earthRadius = max(w * 1.15, h * 1.48)
+            let apexY = h * 0.69 + (1.0 - state.earthRise) * 44.0
+            let earthCenter = CGPoint(x: w * 0.5, y: apexY + earthRadius)
+            let earthRect = CGRect(
+                x: earthCenter.x - earthRadius,
+                y: earthCenter.y - earthRadius,
+                width: earthRadius * 2,
+                height: earthRadius * 2
+            )
+            let earthPath = Path(ellipseIn: earthRect)
+
+            // Sun position behind Earth's apex — rises slowly from beneath the horizon into clear orbit
+            let sunX = w * 0.5 + w * 0.04 * (state.sunRise - 0.5)
+            let sunY = (apexY + 34.0) - state.sunRise * 62.0
+            let sunCenter = CGPoint(x: sunX, y: sunY)
+
+            // 2 · Outer atmospheric Rayleigh scatter & rising sun corona BEHIND Earth's limb
+            if state.horizonGlow > 0.004 || state.sunIntensity > 0.004 {
+                context.drawLayer { layer in
+                    layer.blendMode = .plusLighter
+
+                    // Broad upper-atmosphere blue/indigo glow curving over Earth's top arc
+                    let atmoGrad = Gradient(stops: [
+                        .init(color: Color(red: 0.78, green: 0.93, blue: 1.0).opacity(0.44 * state.horizonGlow), location: 0.0),
+                        .init(color: Color(red: 0.22, green: 0.68, blue: 0.98).opacity(0.34 * state.horizonGlow), location: 0.22),
+                        .init(color: Color(red: 0.45, green: 0.36, blue: 0.94).opacity(0.18 * state.horizonGlow), location: 0.54),
+                        .init(color: .clear, location: 1.0)
+                    ])
+                    layer.fill(
+                        Path(CGRect(origin: .zero, size: canvasSize)),
+                        with: .radialGradient(atmoGrad, center: sunCenter, startRadius: 6, endRadius: w * 0.68)
+                    )
+
+                    // Volumetric sunbeams fanning upward into deep space
+                    if state.sunIntensity > 0.01 {
+                        let rayCount = 9
+                        for idx in 0..<rayCount {
+                            let frac = (Double(idx) / Double(rayCount - 1)) - 0.5 // -0.5 ... 0.5
+                            let angle = -Double.pi / 2 + frac * 1.48
+                            let rayLen = max(w, h) * (0.42 + (idx % 2 == 0 ? 0.16 : 0.0)) * (0.5 + 0.5 * state.sunRise)
+                            let spread = 0.075
+                            var ray = Path()
+                            ray.move(to: sunCenter)
+                            ray.addLine(to: CGPoint(x: sunCenter.x + cos(angle - spread) * rayLen,
+                                                    y: sunCenter.y + sin(angle - spread) * rayLen))
+                            ray.addLine(to: CGPoint(x: sunCenter.x + cos(angle + spread) * rayLen,
+                                                    y: sunCenter.y + sin(angle + spread) * rayLen))
+                            ray.closeSubpath()
+                            let alpha = (0.045 * (1.0 - abs(frac) * 1.1)) * state.sunIntensity
+                            layer.fill(
+                                ray,
+                                with: .radialGradient(
+                                    Gradient(colors: [
+                                        Color(red: 0.95, green: 0.97, blue: 1.0).opacity(alpha),
+                                        Color(red: 0.38, green: 0.78, blue: 1.0).opacity(alpha * 0.4),
+                                        .clear
+                                    ]),
+                                    center: sunCenter,
+                                    startRadius: 4,
+                                    endRadius: rayLen
+                                )
+                            )
+                        }
+                    }
+
+                    // Solar core + diamond-ring bloom breaking over the curved limb
+                    let solarCoronaRadius = 110.0 + 95.0 * state.sunRise
+                    let solarGrad = Gradient(stops: [
+                        .init(color: Color.white.opacity(0.98 * state.sunIntensity), location: 0.0),
+                        .init(color: Color(red: 1.0, green: 0.96, blue: 0.86).opacity(0.86 * state.sunIntensity), location: 0.09),
+                        .init(color: Color(red: 0.52, green: 0.84, blue: 1.0).opacity(0.50 * state.sunIntensity), location: 0.28),
+                        .init(color: Color(red: 0.54, green: 0.38, blue: 0.96).opacity(0.20 * state.sunIntensity), location: 0.58),
+                        .init(color: .clear, location: 1.0)
+                    ])
+                    layer.fill(
+                        Path(ellipseIn: CGRect(
+                            x: sunCenter.x - solarCoronaRadius,
+                            y: sunCenter.y - solarCoronaRadius,
+                            width: solarCoronaRadius * 2,
+                            height: solarCoronaRadius * 2
+                        )),
+                        with: .radialGradient(solarGrad, center: sunCenter, startRadius: 1, endRadius: solarCoronaRadius)
+                    )
+
+                    // Crisp anamorphic horizontal lens gleam when sunlight peaks over the horizon
+                    let streakAlpha = pow(state.sunIntensity, 1.35) * 0.72
+                    let streakW = w * (0.42 + 0.36 * state.sunRise)
+                    let streakRect = CGRect(x: sunCenter.x - streakW * 0.5, y: sunCenter.y - 3.0, width: streakW, height: 6.0)
+                    layer.fill(
+                        Path(ellipseIn: streakRect),
+                        with: .linearGradient(
+                            Gradient(stops: [
+                                .init(color: .clear, location: 0.0),
+                                .init(color: Color(red: 0.35, green: 0.76, blue: 1.0).opacity(0.35 * streakAlpha), location: 0.24),
+                                .init(color: Color.white.opacity(0.92 * streakAlpha), location: 0.5),
+                                .init(color: Color(red: 0.35, green: 0.76, blue: 1.0).opacity(0.35 * streakAlpha), location: 0.76),
+                                .init(color: .clear, location: 1.0)
+                            ]),
+                            startPoint: CGPoint(x: streakRect.minX, y: sunCenter.y),
+                            endPoint: CGPoint(x: streakRect.maxX, y: sunCenter.y)
+                        )
+                    )
+                }
+            }
+
+            // 3 · Earth Sphere Body (silhouetted hemisphere + faint illuminated ocean/cloud surface + city lights)
+            if state.earthAlpha > 0.004 {
+                context.drawLayer { earthLayer in
+                    earthLayer.clip(to: earthPath)
+
+                    // Dark curved planetary body lit at top rim by the rising orbital sun
+                    let planetGrad = Gradient(stops: [
+                        .init(color: Color(red: 0.07, green: 0.20, blue: 0.42).opacity((0.45 + 0.55 * state.horizonGlow) * state.earthAlpha), location: 0.0),
+                        .init(color: Color(red: 0.025, green: 0.065, blue: 0.16).opacity(state.earthAlpha), location: 0.055),
+                        .init(color: Color(red: 0.010, green: 0.018, blue: 0.048).opacity(state.earthAlpha), location: 0.16),
+                        .init(color: Color(red: 0.004, green: 0.006, blue: 0.015).opacity(state.earthAlpha), location: 1.0)
+                    ])
+                    earthLayer.fill(
+                        earthPath,
+                        with: .radialGradient(
+                            planetGrad,
+                            center: CGPoint(x: sunCenter.x, y: apexY - earthRadius * 0.03),
+                            startRadius: earthRadius * 0.02,
+                            endRadius: earthRadius * 0.46
+                        )
+                    )
+
+                    // Subtle diagonal orbital cloud/continent sheen along Earth's top arc
+                    let drift = state.time * 4.0
+                    for band in 0..<4 {
+                        let yBand = apexY + 18.0 + Double(band) * 26.0
+                        let bandRect = CGRect(x: w * 0.12 + drift * Double(band + 1) * 0.25,
+                                              y: yBand,
+                                              width: w * 0.76,
+                                              height: 18.0)
+                        earthLayer.fill(
+                            Path(ellipseIn: bandRect),
+                            with: .linearGradient(
+                                Gradient(colors: [
+                                    .clear,
+                                    Color(red: 0.48, green: 0.78, blue: 0.98).opacity(0.055 * (0.3 + 0.7 * state.horizonGlow) * state.earthAlpha),
+                                    .clear
+                                ]),
+                                startPoint: CGPoint(x: bandRect.minX, y: bandRect.midY),
+                                endPoint: CGPoint(x: bandRect.maxX, y: bandRect.midY)
+                            )
+                        )
+                    }
+
+                    // Delicate golden-amber & cyan orbital city lights scattered on night hemisphere
+                    if state.cityLightAlpha > 0.005 {
+                        var citySeed: UInt64 = 0xE477_9001
+                        for c in 0..<48 {
+                            citySeed = citySeed &* 6364136223846793005 &+ 1442695040888963407
+                            let cx = 0.14 * w + (Double((citySeed >> 16) & 0xFFFF) / 65535.0) * 0.72 * w
+                            citySeed = citySeed &* 6364136223846793005 &+ 1442695040888963407
+                            let depth = 16.0 + (Double((citySeed >> 16) & 0xFFFF) / 65535.0) * (h * 0.22)
+                            let dx = cx - earthCenter.x
+                            let limbTopY = earthCenter.y - sqrt(max(0, earthRadius * earthRadius - dx * dx))
+                            let cy = limbTopY + depth
+                            let warm = c % 4 != 0
+                            let color = warm
+                                ? Color(red: 1.0, green: 0.78, blue: 0.44)
+                                : Color(red: 0.48, green: 0.86, blue: 1.0)
+                            let r = (c % 6 == 0) ? 1.4 : 0.85
+                            let twinkle = 0.65 + 0.35 * sin(state.time * 2.1 + Double(c))
+                            earthLayer.fill(
+                                Path(ellipseIn: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2)),
+                                with: .color(color.opacity(0.45 * twinkle * state.cityLightAlpha))
+                            )
+                        }
+                    }
+                }
+
+                // 4 · Razor-crisp Rayleigh Atmospheric Horizon Arc tracing Earth's curved silhouette
+                let outerArcOpacity = (0.14 + 0.78 * state.horizonGlow) * state.earthAlpha
+                let innerArcOpacity = (0.08 + 0.92 * state.horizonGlow) * state.earthAlpha
+
+                context.drawLayer { rimLayer in
+                    rimLayer.blendMode = .plusLighter
+
+                    // Wide soft cyan-indigo atmospheric sheath
+                    rimLayer.stroke(
+                        earthPath,
+                        with: .radialGradient(
+                            Gradient(stops: [
+                                .init(color: Color.white.opacity(innerArcOpacity), location: 0.0),
+                                .init(color: Color(red: 0.36, green: 0.80, blue: 1.0).opacity(outerArcOpacity), location: 0.24),
+                                .init(color: accent.opacity(outerArcOpacity * 0.65), location: 0.56),
+                                .init(color: .clear, location: 1.0)
+                            ]),
+                            center: sunCenter,
+                            startRadius: 12,
+                            endRadius: w * 0.58
+                        ),
+                        lineWidth: 9.0
+                    )
+
+                    // Razor-thin bright orbital daylight rim
+                    rimLayer.stroke(
+                        earthPath,
+                        with: .radialGradient(
+                            Gradient(stops: [
+                                .init(color: Color.white.opacity(innerArcOpacity), location: 0.0),
+                                .init(color: Color(red: 0.62, green: 0.90, blue: 1.0).opacity(innerArcOpacity * 0.82), location: 0.20),
+                                .init(color: Color(red: 0.38, green: 0.48, blue: 0.98).opacity(outerArcOpacity * 0.32), location: 0.48),
+                                .init(color: .clear, location: 0.82)
+                            ]),
+                            center: sunCenter,
+                            startRadius: 8,
+                            endRadius: w * 0.52
+                        ),
+                        lineWidth: 2.2
+                    )
+                }
+            }
+        }
+    }
+}
+
+// MARK: - CRYSTAL Brand Reveal (Post-Sunrise)
+
+private struct CrystalBrandReveal: View {
+    let logo: NSImage?
+    let state: OrbitalSplashState
+    let accent: Color
+    let size: CGSize
+
+    var body: some View {
+        ZStack {
+            // Soft liquid-glass aura behind the CRYSTAL emblem
+            RadialGradient(
+                stops: [
+                    .init(color: accent.opacity(0.32 * state.logoAlpha), location: 0.0),
+                    .init(color: Color(red: 0.22, green: 0.74, blue: 0.97).opacity(0.16 * state.logoAlpha), location: 0.42),
+                    .init(color: .clear, location: 0.76)
+                ],
+                center: .center,
+                startRadius: 8,
+                endRadius: min(size.width, size.height) * 0.42
+            )
+
+            VStack(spacing: 22) {
+                // High-resolution CRYSTAL squircle icon inside subtle frosted glass rim
+                ZStack {
+                    if let logo {
+                        Image(nsImage: logo)
+                            .resizable()
+                            .interpolation(.high)
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: 116, height: 116)
+                            .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                    } else {
+                        RoundedRectangle(cornerRadius: 28, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [accent, Color(red: 0.22, green: 0.74, blue: 0.97)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                            .frame(width: 116, height: 116)
+                    }
+
+                    // Diagonal liquid-glass light sweep across icon surface
+                    RoundedRectangle(cornerRadius: 28, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: max(0, state.sweepProgress - 0.18)),
+                                    .init(color: .white.opacity(0.34), location: min(1, max(0, state.sweepProgress))),
+                                    .init(color: .clear, location: min(1, state.sweepProgress + 0.18))
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: 116, height: 116)
                         .blendMode(.plusLighter)
+
+                    // Outer glass bezel glint
+                    RoundedRectangle(cornerRadius: 28, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [.white.opacity(0.45), .white.opacity(0.08), Color(red: 0.52, green: 0.86, blue: 1.0).opacity(0.28)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1.1
+                        )
+                        .frame(width: 116, height: 116)
                 }
-            Text(detail)
-                .font(.system(size: 10, weight: .medium))
-                .tracking(6)
-                .foregroundStyle(.white.opacity(0.34))
-                .opacity(style.opacity)
-        }
-        .multilineTextAlignment(.center)
-        .opacity(style.opacity)
-        .offset(y: style.rise)
-        .allowsHitTesting(false)
-    }
-}
+                .shadow(color: accent.opacity(0.38 * state.logoAlpha), radius: 28, y: 12)
+                .shadow(color: .black.opacity(0.60 * state.logoAlpha), radius: 20, y: 10)
+                .scaleEffect(state.logoScale)
+                .offset(y: state.logoOffsetY)
+                .blur(radius: state.logoBlur)
+                .opacity(state.logoAlpha)
 
-// MARK: - Spotlight, sculpture, lockup
+                // Wordmark: CLAibum · LIQUID AUDIO
+                VStack(spacing: 8) {
+                    Text("CLAibum")
+                        .font(.system(size: 32, weight: .bold, design: .rounded))
+                        .tracking(state.wordmarkTracking)
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [.white, Color(red: 0.88, green: 0.90, blue: 1.0)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .shadow(color: accent.opacity(0.30 * state.wordmarkAlpha), radius: 14, y: 3)
+                        .opacity(state.wordmarkAlpha)
 
-private struct IgnitionSculpture: View {
-    let size: CGSize
-    let state: IgnitionFilmState.Sculpture
-    let accent: Color
-    let glass: Double
-
-    var body: some View {
-        let metrics = IgnitionLockupMetrics(size: size)
-        ZStack {
-            // A last breath of light as the crystal gives way.
-            if state.flare > 0.001 {
-                Ellipse()
-                    .fill(RadialGradient(colors: [.white.opacity(0.30), .white.opacity(0.06), .clear],
-                                         center: .center, startRadius: 0, endRadius: size.height * 0.42))
-                    .frame(width: size.width * 0.9, height: size.height * 0.8)
-                    .position(x: size.width * 0.5, y: size.height * 0.47)
-                    .blur(radius: 50)
-                    .blendMode(.plusLighter)
-                    .opacity(state.flare)
-            }
-
-            spotlight(metrics: metrics)
-
-            // Unlit silhouette in the anticipation beat.
-            if state.ghost > 0.001 {
-                MeltCrystalGlyph(text: "M", size: metrics.heroFont, light: 0, sweep: -1, tint: accent)
-                    .opacity(state.ghost)
-                    .position(x: size.width * 0.5, y: size.height * 0.47)
-            }
-
-            // The hero M, lit by the spotlight, then flying into its slot.
-            if state.heroAlpha > 0.002 {
-                let heroCenter = CGPoint(x: size.width * 0.5, y: size.height * 0.47)
-                let slotCenter = CGPoint(x: size.width * 0.5 + metrics.mCenter, y: metrics.baselineY)
-                let blend = state.heroBlend
-                let scale = MeltIgnitionEase.lerp(metrics.heroScale, 1, blend)
-                MeltCrystalGlyph(text: "M", size: metrics.heroFont, light: state.light, sweep: -1, tint: accent)
-                    .scaleEffect(scale)
-                    .position(x: MeltIgnitionEase.lerp(heroCenter.x, slotCenter.x, blend),
-                              y: MeltIgnitionEase.lerp(heroCenter.y, slotCenter.y, blend))
-                    .opacity(state.heroAlpha)
-                    .blur(radius: state.letterBlur * 0.4 * blend)
-            }
-
-            // The complete lockup.
-            if state.letterAlphas.contains(where: { $0 > 0.002 }) {
-                IgnitionLockup(metrics: metrics, state: state, accent: accent, size: size)
-            }
-
-            if state.tagline > 0.002 {
-                Text(tr("声音的新世界", "A NEW WORLD OF SOUND"))
-                    .font(.system(size: 10.5, weight: .medium))
-                    .tracking(7.5)
-                    .foregroundStyle(.white.opacity(0.62))
-                    .position(x: size.width * 0.5, y: metrics.taglineY)
-                    .opacity(state.tagline)
-            }
-        }
-        .opacity(state.opacity)
-        .allowsHitTesting(false)
-    }
-
-    @ViewBuilder
-    private func spotlight(metrics: IgnitionLockupMetrics) -> some View {
-        let intensity = state.spotlight
-        if intensity > 0.001 {
-            ZStack {
-                // Volumetric-inspired cone: a soft directional wash, plusLighter.
-                SpotlightCone(size: size, spread: size.width * 0.40, softness: 38, openAngle: 0.26)
-                    .blendMode(.plusLighter)
-                    .opacity(0.62 * intensity)
-                    .blur(radius: 26)
-
-                SpotlightCone(size: size, spread: size.width * 0.12, softness: 9, core: true, openAngle: 0.27)
-                    .blendMode(.plusLighter)
-                    .opacity(0.55 * intensity)
-                    .blur(radius: 13)
-
-                // The lamp itself, just off the top-left corner of the frame.
-                Circle()
-                    .fill(RadialGradient(colors: [.white.opacity(0.55), .white.opacity(0.12), .clear],
-                                         center: .center, startRadius: 0, endRadius: size.width * 0.16))
-                    .frame(width: size.width * 0.34, height: size.width * 0.34)
-                    .position(x: size.width * 0.26, y: -size.height * 0.02)
-                    .blur(radius: 40)
-                    .blendMode(.plusLighter)
-                    .opacity(intensity)
-
-                // Pool of light where the beam lands.
-                Ellipse()
-                    .fill(RadialGradient(colors: [.white.opacity(0.18), .white.opacity(0.05), .clear],
-                                         center: .center, startRadius: 0, endRadius: size.height * 0.38))
-                    .frame(width: size.width * 0.86, height: size.height * 0.72)
-                    .position(x: size.width * 0.5, y: size.height * 0.46)
-                    .blendMode(.plusLighter)
-                    .opacity(intensity)
-
-                // Cool optical bounce under the mark.
-                Ellipse()
-                    .fill(RadialGradient(colors: [accent.opacity(0.22), .clear],
-                                         center: .center, startRadius: 0, endRadius: size.height * 0.22))
-                    .frame(width: size.width * 0.5, height: size.height * 0.2)
-                    .position(x: size.width * 0.5, y: metrics.baselineY + size.height * 0.16)
-                    .blur(radius: 40)
-                    .blendMode(.plusLighter)
-                    .opacity(intensity * 0.8)
-            }
-            .allowsHitTesting(false)
-        }
-    }
-}
-
-private struct SpotlightCone: View {
-    let size: CGSize
-    let spread: CGFloat
-    let softness: CGFloat
-    var core: Bool = false
-    var openAngle: CGFloat = 0.30
-
-    var body: some View {
-        Canvas { context, canvas in
-            let apex = CGPoint(x: canvas.width * openAngle, y: -canvas.height * 0.16)
-            let floorY = canvas.height * 1.04
-            let targetX = canvas.width * 0.5
-            let targetY = canvas.height * 0.47
-            let slope = (floorY - apex.y) / max(1, targetY - apex.y)
-            let centerX = apex.x + (targetX - apex.x) * slope
-            var path = Path()
-            path.move(to: apex)
-            path.addQuadCurve(to: CGPoint(x: centerX - spread, y: floorY),
-                              control: CGPoint(x: centerX - spread * 0.55, y: canvas.height * 0.40))
-            path.addLine(to: CGPoint(x: centerX + spread, y: floorY))
-            path.addQuadCurve(to: apex,
-                              control: CGPoint(x: centerX + spread * 0.55, y: canvas.height * 0.40))
-            path.closeSubpath()
-            context.fill(path, with: .linearGradient(
-                Gradient(stops: [
-                    .init(color: .white.opacity(core ? 0.55 : 0.30), location: 0.00),
-                    .init(color: .white.opacity(core ? 0.26 : 0.13), location: 0.30),
-                    .init(color: .white.opacity(core ? 0.10 : 0.05), location: 0.66),
-                    .init(color: .clear, location: 1.00)
-                ]),
-                startPoint: apex,
-                endPoint: CGPoint(x: centerX, y: floorY)))
-        }
-        .blur(radius: softness)
-        .allowsHitTesting(false)
-    }
-}
-
-// MARK: - Crystal glyph
-
-struct MeltCrystalGlyph: View {
-    let text: String
-    let size: CGFloat
-    var light: Double
-    var sweep: Double
-    var tint: Color
-
-    private var font: Font { .system(size: size, weight: .heavy, design: .rounded) }
-
-    /// Optical build-up: bloom → chromatic fringe → polished rim → inset glass
-    /// body → directional specular → sweep. The body is deliberately darker
-    /// than the rim so the letterform reads as something lit, not as flat paint.
-    var body: some View {
-        let inset = size * 0.010
-        ZStack {
-            if light > 0.01 {
-                Text(text).font(font).foregroundStyle(.white)
-                    .blur(radius: size * 0.13)
-                    .opacity(0.13 * light)
-                    .blendMode(.plusLighter)
-            }
-
-            Text(text).font(font)
-                .foregroundStyle(Color(red: 0.56, green: 0.80, blue: 0.98))
-                .offset(x: inset * 0.9, y: -inset * 0.7)
-                .blur(radius: inset * 0.9)
-                .blendMode(.plusLighter)
-                .opacity(0.20 * light)
-
-            // Polished edge.
-            Text(text).font(font)
-                .foregroundStyle(LinearGradient(stops: [
-                    .init(color: Color(white: 1.00), location: 0.00),
-                    .init(color: Color(white: 0.88), location: 0.30),
-                    .init(color: Color(white: 0.96), location: 0.62),
-                    .init(color: Color(white: 1.00), location: 1.00)
-                ], startPoint: .top, endPoint: .bottom))
-                .opacity(0.42 + 0.58 * light)
-
-            // Glass body, inset so the rim stays visible.
-            Text(text).font(font)
-                .foregroundStyle(LinearGradient(stops: [
-                    .init(color: Color(white: 0.70), location: 0.00),
-                    .init(color: Color(white: 0.34), location: 0.22),
-                    .init(color: Color(white: 0.13), location: 0.54),
-                    .init(color: Color(white: 0.24), location: 0.80),
-                    .init(color: Color(white: 0.66), location: 1.00)
-                ], startPoint: .top, endPoint: .bottom))
-                .scaleEffect(1 - 0.0035 * 2)
-                .opacity(0.10 + 0.90 * light)
-
-            // Reflection of the lamp inside the glass.
-            Text(text).font(font)
-                .foregroundStyle(RadialGradient(colors: [.white.opacity(0.62), .white.opacity(0.10), .clear],
-                                                center: .topLeading, startRadius: 0, endRadius: size * 0.95))
-                .scaleEffect(1 - 0.0035 * 2)
-                .blendMode(.plusLighter)
-                .opacity(0.75 * light)
-
-            // Directional specular from the upper-left lamp.
-            Text(text).font(font)
-                .foregroundStyle(LinearGradient(stops: [
-                    .init(color: .white.opacity(0.34), location: 0.00),
-                    .init(color: .white.opacity(0.06), location: 0.28),
-                    .init(color: .white.opacity(0.02), location: 0.58),
-                    .init(color: .clear, location: 0.85)
-                ], startPoint: .topLeading, endPoint: .bottomTrailing))
-                .scaleEffect(1 - 0.0035 * 2)
-                .blendMode(.plusLighter)
-                .opacity(0.85 * light)
-
-            // Cool transmission band low in the glyph.
-            Text(text).font(font)
-                .foregroundStyle(LinearGradient(colors: [.clear, tint.opacity(0.26), .clear],
-                                                startPoint: .top, endPoint: .bottom))
-                .scaleEffect(1 - 0.0035 * 2)
-                .blendMode(.plusLighter)
-                .opacity(0.6 * light)
-
-            if sweep >= 0 {
-                Text(text).font(font)
-                    .foregroundStyle(LinearGradient(stops: sweepStops, startPoint: .leading, endPoint: .trailing))
-                    .blendMode(.plusLighter)
-            }
-        }
-        .shadow(color: .black.opacity(0.5), radius: size * 0.05, y: size * 0.03)
-    }
-
-    private var sweepStops: [Gradient.Stop] {
-        let s = MeltIgnitionEase.clamp(sweep)
-        let a = max(0, s - 0.22)
-        let b = max(a, s - 0.07)
-        let d = min(1, s + 0.05)
-        let e = min(1, max(d, s + 0.16))
-        return [
-            .init(color: .clear, location: a),
-            .init(color: .white.opacity(0.55), location: b),
-            .init(color: .white.opacity(0.95), location: min(1, s)),
-            .init(color: .white.opacity(0.35), location: d),
-            .init(color: .clear, location: e)
-        ]
-    }
-}
-
-// MARK: - Lockup metrics
-
-struct IgnitionLockupMetrics {
-    let fontSize: CGFloat
-    let gap: CGFloat
-    let widths: [CGFloat]
-    let totalWidth: CGFloat
-    let centerY: CGFloat
-    let heroFont: CGFloat
-    let heroScale: CGFloat
-
-    var baselineY: CGFloat { centerY }
-    var mCenter: CGFloat { -totalWidth / 2 + widths[0] / 2 }
-    var taglineY: CGFloat { centerY + fontSize * 0.98 }
-
-    init(size: CGSize) {
-        let unit = Self.measure(fontSize: 100)
-        let unitTotal = unit.reduce(0, +) + 3 * (100 * 0.105)
-        let byHeight = size.height * 0.205
-        let byWidth = size.width * 0.62 * 100 / max(1, unitTotal)
-        let fs = max(48, min(byHeight, byWidth, 210))
-        fontSize = fs
-        gap = fs * 0.105
-        widths = unit.map { $0 * fs / 100 }
-        totalWidth = widths.reduce(0, +) + gap * 3
-        centerY = size.height * 0.47
-        // The hero is the same type as the lockup, simply scaled up: one glyph,
-        // one typeface, so it can fly into its slot without a morph.
-        heroFont = fs
-        heroScale = (size.height * 0.46) / max(1, fs * 0.72)
-    }
-
-    func center(at index: Int) -> CGFloat {
-        let leading = -totalWidth / 2
-        var cursor = leading
-        for i in 0..<index { cursor += widths[i] + gap }
-        return cursor + widths[index] / 2
-    }
-
-    /// Real AppKit metrics so the flying M lands exactly on the typeset M.
-    static func measure(fontSize: CGFloat) -> [CGFloat] {
-        let base = NSFont.systemFont(ofSize: fontSize, weight: .heavy)
-        let descriptor = base.fontDescriptor.withDesign(.rounded) ?? base.fontDescriptor
-        let font = NSFont(descriptor: descriptor, size: fontSize) ?? base
-        return ["M", "E", "L", "T"].map {
-            ($0 as NSString).size(withAttributes: [.font: font]).width
-        }
-    }
-}
-
-private struct IgnitionLockup: View {
-    let metrics: IgnitionLockupMetrics
-    let state: IgnitionFilmState.Sculpture
-    let accent: Color
-    let size: CGSize
-
-    var body: some View {
-        ZStack {
-            ForEach(0..<4, id: \.self) { index in
-                let alpha = state.letterAlphas.indices.contains(index) ? state.letterAlphas[index] : 0
-                if alpha > 0.002 {
-                    let direction: CGFloat = metrics.center(at: index) < 0 ? -1 : 1
-                    MeltCrystalGlyph(text: ["M", "E", "L", "T"][index],
-                                     size: metrics.fontSize,
-                                     light: state.light,
-                                     sweep: state.sweep,
-                                     tint: accent)
-                        .position(x: size.width / 2 + metrics.center(at: index) + direction * state.spread,
-                                  y: metrics.baselineY)
-                        .opacity(alpha)
-                        .blur(radius: state.letterBlur * (1 - alpha * 0.4))
+                    Text("LIQUID AUDIO")
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .tracking(6.2)
+                        .foregroundStyle(.white.opacity(0.82))
+                        .opacity(state.subtitleAlpha)
                 }
             }
         }
     }
 }
 
-// MARK: - Dissolution particles
+// MARK: - Subtle Cinema Vignette
 
-private struct IgnitionEmission: View {
-    let time: Double
-    let start: Double
-    let amount: Double
-    let region: CGPoint
-    let size: CGSize
-    let color: Color
-
+private struct OrbitalVignette: View {
     var body: some View {
-        Canvas(opaque: false) { context, canvas in
-            guard amount > 0.001 else { return }
-            let count = Int(300 * amount) + 30
-            let age = max(0, time - start)
-            for index in 0..<count {
-                let a = ignitionSeed(index, 3.1)
-                let b = ignitionSeed(index, 7.7)
-                let c = ignitionSeed(index, 11.3)
-                let d = ignitionSeed(index, 19.9)
-                let delay = d * 0.42
-                let life = max(0, age - delay)
-                guard life > 0 else { continue }
-                let lifeSpan = 0.55 + 0.75 * c
-                let progress = min(1, life / lifeSpan)
-                guard progress < 1 else { continue }
-
-                let originX = canvas.width * (0.5 + (a - 0.5) * 0.44)
-                let originY = canvas.height * (region.y - 0.11 + b * 0.22)
-                let outward = (a - 0.5) * 2
-                let x = originX + outward * 170 * progress + 26 * sin(life * 3.1 + b * 6.28) * progress
-                let y = originY - (60 + 190 * c) * progress + 14 * cos(life * 2.4 + a * 6.28)
-                let fade = pow(1 - progress, 1.5)
-                let radius = 1.0 + 2.6 * d
-                let alpha = (0.30 + 0.65 * d) * fade * amount
-
-                context.fill(Path(ellipseIn: CGRect(x: x, y: y, width: radius, height: radius)),
-                             with: .color(.white.opacity(max(0, alpha))))
-                if d > 0.62 {
-                    context.fill(Path(ellipseIn: CGRect(x: x - 4, y: y - 4, width: radius + 8, height: radius + 8)),
-                                 with: .color(color.opacity(max(0, alpha * 0.34))))
-                }
-            }
-        }
-        .blendMode(.plusLighter)
-        .blur(radius: 0.5)
+        RadialGradient(
+            colors: [.clear, .clear, .black.opacity(0.42)],
+            center: .center,
+            startRadius: 220,
+            endRadius: 820
+        )
         .allowsHitTesting(false)
     }
-}
-
-// MARK: - Grain + vignette
-
-private struct IgnitionGrain: View {
-    let time: Double
-    @State private var tile = IgnitionNoiseTile.image
-
-    var body: some View {
-        GeometryReader { geo in
-            if let tile {
-                let step = Int(time * 12)
-                Rectangle()
-                    .fill(ImagePaint(image: Image(nsImage: tile), scale: 1))
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .opacity(0.05)
-                    .blendMode(.overlay)
-                    .offset(x: CGFloat((step * 37) % 128 - 64), y: CGFloat((step * 71) % 128 - 64))
-                    .allowsHitTesting(false)
-            }
-        }
-    }
-}
-
-private enum IgnitionNoiseTile {
-    static let image: NSImage? = make()
-
-    private static func make() -> NSImage? {
-        let dim = 128
-        var bytes = [UInt8](repeating: 0, count: dim * dim * 4)
-        var state: UInt64 = 0x2F6B_1D93
-        for index in 0..<(dim * dim) {
-            state = state &* 6364136223846793005 &+ 1442695040888963407
-            let value = UInt8((state >> 33) & 0xFF)
-            bytes[index * 4 + 0] = value
-            bytes[index * 4 + 1] = value
-            bytes[index * 4 + 2] = value
-            bytes[index * 4 + 3] = 255
-        }
-        guard let provider = CGDataProvider(data: Data(bytes) as CFData),
-              let cg = CGImage(width: dim, height: dim, bitsPerComponent: 8, bitsPerPixel: 32,
-                               bytesPerRow: dim * 4, space: CGColorSpaceCreateDeviceRGB(),
-                               bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                               provider: provider, decode: nil, shouldInterpolate: false,
-                               intent: .defaultIntent)
-        else { return nil }
-        return NSImage(cgImage: cg, size: NSSize(width: dim, height: dim))
-    }
-}
-
-private struct IgnitionVignette: View {
-    var body: some View {
-        GeometryReader { geo in
-            RadialGradient(colors: [.clear, .clear, Color.black.opacity(0.55)],
-                           center: .center,
-                           startRadius: min(geo.size.width, geo.size.height) * 0.30,
-                           endRadius: max(geo.size.width, geo.size.height) * 0.78)
-                .allowsHitTesting(false)
-        }
-    }
-}
-
-// MARK: - Deterministic noise helper
-
-func ignitionSeed(_ index: Int, _ salt: Double) -> Double {
-    let value = sin(Double(index) * 12.9898 + salt) * 43758.5453
-    return value - value.rounded(.down)
 }

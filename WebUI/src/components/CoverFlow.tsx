@@ -21,6 +21,7 @@ export function AlbumArtwork({
     return (
       <div className="relative h-full w-full overflow-hidden bg-[#121318]">
         <img
+          key={artworkUrl}
           src={artworkUrl}
           alt={title}
           onError={() => setImgFailed(true)}
@@ -68,7 +69,7 @@ export function AlbumArtwork({
         {/* Minimalist camera-style bottom plate */}
         <div className="flex flex-1 flex-col items-center justify-center bg-[#14151a] px-4 text-center">
           <span className="text-[10px] font-semibold tracking-[0.22em] text-white/85">
-            CRYSTAL <span className="font-normal text-white/55">STUDIO</span>
+            CLAibum <span className="font-normal text-white/55">STUDIO</span>
           </span>
           <span className="mt-0.5 text-[8px] tracking-[0.18em] text-white/35">LOSSLESS EDITION</span>
         </div>
@@ -262,7 +263,7 @@ export const CoverFlow = memo(function CoverFlow({
             }`}
           >
             <AlbumArtwork kind={item.artworkKind} title={item.title} artworkUrl={item.artworkUrl} />
-            {/* Crisp Liquid Glass top specular edge highlight matching CRYSTAL logo */}
+            {/* Crisp Liquid Glass top specular edge highlight matching CLAibum logo */}
             <div
               aria-hidden
               className="pointer-events-none absolute inset-0 rounded-[inherit]"

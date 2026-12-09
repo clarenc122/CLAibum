@@ -2,6 +2,11 @@
 .build/
 .swiftpm/
 MELT.app/
+CRYSTAL.app/
+CLAibum.app/
+dist-release/
+*.dmg
+*.sha256
 *.xcuserdatad/
 WebUI/node_modules/
 WebUI/dist/
@@ -19,5 +24,4 @@ VALIDATION.md
 Reference/
 Prototypes/
 Docs/TASTE-UPGRADE.md
-CRYSTAL.app/
-MELT.app/
+WebUI/DOUBAO-HANDOFF/
