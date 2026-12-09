@@ -1,0 +1,25 @@
+请你接手把我已经设计并实机验证好的 CRYSTAL 新版 Logo 与全套 Liquid Glass（液态玻璃）界面，一模一样地应用并构建安装到我真正的原生 macOS 软件 `/Applications/CRYSTAL.app` 中。
+
+请严格按以下步骤执行：
+1. 先完整阅读目标工程的引导与约束文件：
+   - `/Users/clarence.shi/Downloads/MELT-Antigravity/AGENTS.md`
+   - `/Users/clarence.shi/Downloads/MELT-Antigravity/START-HERE.md`
+   - `/Users/clarence.shi/Downloads/MELT-Antigravity/PROMPT-ANTIGRAVITY.md`
+
+2. 再完整阅读本次设计的交接文档，并查看全部 6 张实机参考截图与参考源码（必须做到视觉效果、配色、玻璃折射边缘、高光与布局比例一模一样）：
+   - 交接总说明：`/Users/clarence.shi/.gemini/antigravity/scratch/crystal-liquid-glass/DOUBAO-HANDOFF/README-FOR-DOUBAO.md`
+   - 6 张实机渲染截图：`/Users/clarence.shi/.gemini/antigravity/scratch/crystal-liquid-glass/DOUBAO-HANDOFF/screenshots/01-home.png` 到 `06-theater.png`
+   - 新图标成品：`DOUBAO-HANDOFF/assets/AppIcon.icns` 与 `DOUBAO-HANDOFF/assets/BrandIcon.png`
+   - React + WebGL2（`bilalgursen/liquid-glass`）光学参考工程：`/Users/clarence.shi/.gemini/antigravity/scratch/crystal-liquid-glass`
+
+3. 先用 `DOUBAO-HANDOFF/assets/AppIcon.icns` 和 `BrandIcon.png` 替换 `/Users/clarence.shi/Downloads/MELT-Antigravity/Resources/` 下对应文件；然后参照 `README-FOR-DOUBAO.md` 中的文件映射表，在 `/Users/clarence.shi/Downloads/MELT-Antigravity/Sources/MELT/` 中升级 `CrystalOptics.swift`、`DesignSystem.swift`、`Effects/LiquidDesign.swift`、`AuraField.swift`、`ListeningHome.swift`、`GlassNavigation.swift`、`VinylPage.swift`、`VinylScene.swift`、`Services.swift`、`IgnitionSettings.swift` 与 `ImmersiveSpace.swift` 的液态玻璃折射材质、紫晶靛蓝光场、微网格折射背景与同高胶囊控件。
+
+4. 务必严守 `AGENTS.md` 的全部工程约束：
+   - 保留 `com.melt.music`（`0.1.0`）、本地与 QQ 音乐播放、在线曲库、双语（中/英）切换、语音输入及所有真实功能；
+   - `ImmersiveSpace.swift` 不得伪造歌词源或频谱；
+   - `build.sh` 保留 `-DMELT_PORTABLE` 和 `MacOSX26.5` SDK。
+
+5. 修改完成后在 `/Users/clarence.shi/Downloads/MELT-Antigravity` 中执行：
+   - `./build.sh`
+   - `./verify.sh`（必须 24/24 全通过）
+   - 退出旧进程后 `ditto CRYSTAL.app /Applications/CRYSTAL.app` 并 `open -a CRYSTAL`，让我在 Spotlight 里直接打开就能看到和截图一模一样的新版 CRYSTAL。

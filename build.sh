@@ -1,6 +1,25 @@
 #!/bin/zsh
 set -euo pipefail
 cd "${0:A:h}"
+
+REBUILD_WEBUI=0
+for arg in "$@"; do
+  if [[ "$arg" == "--rebuild-webui" ]]; then
+    REBUILD_WEBUI=1
+  fi
+done
+
+if [[ "$REBUILD_WEBUI" -eq 1 || ! -f "Resources/WebUI/index.html" ]]; then
+  if [[ -d "WebUI" ]] && command -v npm >/dev/null 2>&1; then
+    print "Building WebUI..."
+    [[ -d "WebUI/node_modules" ]] || npm --prefix WebUI install
+    npm --prefix WebUI run build
+    rm -rf Resources/WebUI
+    mkdir -p Resources/WebUI
+    cp -R WebUI/dist/. Resources/WebUI/
+  fi
+fi
+
 MELT_BUILD_ROOT="${TMPDIR:-/tmp}/melt-native-build"
 MELT_SDK="${MELT_SDK:-/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk}"
 mkdir -p "$MELT_BUILD_ROOT/cache"

@@ -94,7 +94,7 @@ final class VoiceAudioEngine: @unchecked Sendable {
         Task {
             guard await AVCaptureDevice.requestAccess(for: .audio) else {
                 await MainActor.run {
-                    self.message = tr("麦克风权限未开启，请在系统设置中允许 MELT 使用麦克风。", "Microphone access is off. Allow MELT to use the microphone in System Settings.")
+                    self.message = tr("麦克风权限未开启，请在系统设置中允许 CRYSTAL 使用麦克风。", "Microphone access is off. Allow CRYSTAL to use the microphone in System Settings.")
                     self.phase = .idle
                 }
                 return
@@ -102,7 +102,7 @@ final class VoiceAudioEngine: @unchecked Sendable {
             let allowed = await Self.authorizeSpeech()
             guard allowed else {
                 await MainActor.run {
-                    self.message = tr("语音识别权限未开启，请在系统设置中允许 MELT 使用语音识别。", "Speech recognition access is off. Allow MELT to use speech recognition in System Settings.")
+                    self.message = tr("语音识别权限未开启，请在系统设置中允许 CRYSTAL 使用语音识别。", "Speech recognition access is off. Allow CRYSTAL to use speech recognition in System Settings.")
                     self.phase = .idle
                 }
                 return
@@ -117,7 +117,9 @@ final class VoiceAudioEngine: @unchecked Sendable {
         case .notDetermined:
             return await withCheckedContinuation { continuation in
                 SFSpeechRecognizer.requestAuthorization { status in
-                    continuation.resume(returning: status == .authorized)
+                    Task { @MainActor in
+                        continuation.resume(returning: status == .authorized)
+                    }
                 }
             }
         default: return false

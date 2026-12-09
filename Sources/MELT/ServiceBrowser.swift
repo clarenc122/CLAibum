@@ -11,9 +11,18 @@ import WebKit
     @Published var syncing = false
     @Published var message: String?
     @Published var address = ""
+    private var didAutoSyncNetease = false
+
     init(provider: MusicProvider, account: MusicAccount, startURL: URL? = nil) {
         self.provider = provider; self.account = account
-        home = provider.id == "qq" ? URL(string: "https://y.qq.com/n/ryqq_v2/profile")! : provider.website
+        switch provider.id {
+        case "qq":
+            home = URL(string: "https://y.qq.com/n/ryqq_v2/profile")!
+        case "netease":
+            home = URL(string: "https://music.163.com/#/my/")!
+        default:
+            home = provider.website
+        }
         let identifier = account.id
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = WKWebsiteDataStore(forIdentifier: identifier)
@@ -25,6 +34,7 @@ import WebKit
         webView.allowsBackForwardNavigationGestures = true
         webView.load(URLRequest(url: startURL ?? home))
     }
+
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { loading = true; message = nil }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loading = false; address = webView.url?.host ?? "" }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
@@ -45,6 +55,7 @@ import WebKit
         if navigationAction.targetFrame == nil, navigationAction.request.url?.scheme == "https" { webView.load(navigationAction.request) }
         return nil
     }
+
     func readProfile(silent: Bool = false) async {
         guard !loading else { return }
         guard MusicProviderRegistry.shared.canReadProfile(provider.id) else {
@@ -58,18 +69,53 @@ import WebKit
         do {
             guard let payload = try await webView.evaluateJavaScript(Self.profileScript) as? [String: Any],
                   let nickname = payload["nickname"] as? String, !nickname.isEmpty,
-                  let profile = payload["profile"] as? String else {
-                if !silent { message = tr("未读到个人资料。请先登录并打开自己的个人主页，等待页面加载后重试。") }; return
+                  let _ = payload["profile"] as? String else {
+                if !silent { message = tr("未读到个人资料。请先登录并打开自己的个人主页，等待页面加载后重试。") }
+                return
             }
             Self.apply(payload, to: account)
+            if provider.id == "netease" && !didAutoSyncNetease {
+                didAutoSyncNetease = true
+                await refreshNetease(silent: silent)
+                return
+            }
             PlaylistImportService.shared.importMissing(accountID: account.id)
             if !silent { message = tr("已更新 \(nickname) 的资料；可切换歌单标签或翻页继续读取。", "Updated \(nickname). Switch playlist tabs or pages to keep reading.") }
-        } catch { if !silent { message = tr("读取失败，请刷新页面后重试。") } }
+        } catch {
+            if !silent { message = tr("读取失败，请刷新页面后重试。") }
+        }
     }
+
     static let profileScript = #"""
     (() => {
       let doc = document, url = new URL(location.href), qq = url.hostname === 'y.qq.com';
       if (!qq && url.hostname === 'music.163.com') {
+        const gu = window.GUser;
+        if (gu && Number(gu.userId) > 0 && gu.nickname) {
+          const base = {
+            loggedIn: true,
+            uid: String(gu.userId),
+            nickname: String(gu.nickname),
+            profile: 'https://music.163.com/#/user/home?id=' + gu.userId,
+            avatar: gu.avatarUrl ? String(gu.avatarUrl).replace(/^http:\/\//, 'https://') : null,
+            counts: {},
+            playlists: [],
+            songs: []
+          };
+          try {
+            const frame = document.querySelector('iframe#g_iframe');
+            if (frame && frame.contentDocument) doc = frame.contentDocument;
+          } catch (_) {}
+          const safeURL = raw => { try { const u = new URL(raw, 'https://music.163.com'); return u.protocol === 'https:' ? u.href : null; } catch (_) { return null; } };
+          const seen = new Set();
+          for (const a of [...doc.querySelectorAll('a[href]')]) {
+            const href = safeURL(a.href), title = a.textContent.trim();
+            if (!href || !title || seen.has(href)) continue;
+            if (/\/playlist\?id=/.test(href)) { seen.add(href); base.playlists.push({ title, url: href }); }
+            if (/\/song\?id=/.test(href)) { seen.add(href); base.songs.push({ title, url: href, artist: '', album: '' }); }
+          }
+          return base;
+        }
         try { const frame = document.querySelector('iframe#g_iframe'); if (frame?.contentDocument) { doc = frame.contentDocument; url = new URL(frame.contentWindow.location.href); } } catch (_) { return null; }
       }
       if (qq ? !url.pathname.startsWith('/n/ryqq_v2/profile') : !(url.hostname === 'music.163.com' && url.pathname === '/user/home')) return null;
@@ -107,6 +153,7 @@ import WebKit
       return {nickname, profile:qq ? 'https://y.qq.com/n/ryqq_v2/profile' : url.href, avatar:avatar ? safeURL(avatar.currentSrc || avatar.src) : null, counts, playlists, songs};
     })()
     """#
+
     /// Shared writer so profile reading and cookie binding produce identical records.
     static func apply(_ payload: [String: Any], to account: MusicAccount) {
         guard let nickname = payload["nickname"] as? String, !nickname.isEmpty,
@@ -127,6 +174,7 @@ import WebKit
     func refreshQQ() async {
         guard !syncing else { return }; syncing = true
         defer { syncing = false }
+        let localOK = await QQMusicLocal.importIntoAsync(accountID: account.id)
         for path in ["like/song", "like/playlist", "create"] {
             if Task.isCancelled { return }
             let url = URL(string: "https://y.qq.com/n/ryqq_v2/profile/" + path)!
@@ -139,12 +187,48 @@ import WebKit
                 let ready = (try? await webView.evaluateJavaScript("document.querySelectorAll('h1').length > 1 && !document.body.innerText.includes('加载中')")) as? Bool ?? false
                 if ready { loaded = true; break }
             }
-            guard loaded else { message = tr("资料刷新未完成，请确认已登录并稍后重试；之前读取的资料已保留。"); return }
+            guard loaded else {
+                message = localOK
+                    ? tr("已同步本地 QQ 音乐歌单；网页账号未登录，如有云端歌单可登录后重试。")
+                    : tr("资料刷新未完成，请确认已登录并稍后重试；之前读取的资料已保留。")
+                return
+            }
             await readProfile(silent: true)
         }
         PlaylistImportService.shared.importMissing(accountID: account.id, force: true)
-        message = tr("已读取个人资料，正在把个人歌单导入资料库。")
+        message = tr("已读取个人资料，正在把个人歌单全部导入资料库。")
     }
+
+    func refreshNetease(silent: Bool = false) async {
+        guard !syncing else { return }; syncing = true
+        defer { syncing = false }
+        didAutoSyncNetease = true
+
+        guard let res = try? await webView.callAsyncJavaScript(
+            PlaylistImportService.neteaseAccountPlaylistsScript,
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        ) as? [String: Any] else {
+            if !silent { message = tr("未能读取网易云资料，请确认页面已加载并重试。") }
+            return
+        }
+
+        if (res["loggedIn"] as? Bool) == true {
+            Self.apply(res, to: account)
+            let count = (res["playlists"] as? [[String: String]])?.count ?? 0
+            PlaylistImportService.shared.importMissing(accountID: account.id, force: true)
+            if !silent {
+                message = tr("已读取 \(count) 个网易云歌单，正在后台导入全部曲目。", "Read \(count) NetEase playlists; importing tracks in background.")
+            }
+            return
+        }
+
+        if !silent {
+            message = tr("请先在下方登录网易云音乐账号，登录完成后点击「同步网易云歌单」。", "Sign in to NetEase Cloud Music below, then click Sync NetEase Playlists.")
+        }
+    }
+
     func clearSession() async {
         MusicAccounts.shared.clear(account.id)
         webView.stopLoading()
@@ -167,10 +251,17 @@ struct ServiceBrowser: View {
     @StateObject private var model: ServiceBrowserModel
     @Environment(\.dismiss) private var dismiss
     @State private var confirmClear = false
-    init(provider: MusicProvider, account: MusicAccount, startURL: URL? = nil) { self.provider = provider; _model = StateObject(wrappedValue: ServiceBrowserModel(provider: provider, account: account, startURL: startURL)) }
+    @State private var showPlaylistSheet = false
+    @State private var showCookieSheet = false
+
+    init(provider: MusicProvider, account: MusicAccount, startURL: URL? = nil) {
+        self.provider = provider
+        _model = StateObject(wrappedValue: ServiceBrowserModel(provider: provider, account: account, startURL: startURL))
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
+            HStack(spacing: 8) {
                 Text(LocalizedStringKey(provider.name)).font(.headline)
                 Text(model.address).font(.caption).foregroundStyle(.secondary)
                 Spacer()
@@ -185,6 +276,17 @@ struct ServiceBrowser: View {
                                          busy: model.syncing) {
                         Task { await model.refreshQQ() }
                     }
+                } else if provider.id == "netease" {
+                    MeltGlassMergeButton(title: tr("同步网易云歌单", "Sync NetEase Playlists"),
+                                         busyTitle: tr("正在同步…", "Syncing…"),
+                                         doneTitle: tr("已同步", "Synced"),
+                                         busy: model.syncing) {
+                        Task { await model.refreshNetease() }
+                    }
+                }
+                if provider.id == "qq" || provider.id == "netease" || provider.id == "kugou" || provider.id == "soda" {
+                    Button("导入歌单链接") { showPlaylistSheet = true }
+                    Button("粘贴 Cookie") { showCookieSheet = true }
                 }
                 Button("读取当前主页") { Task { await model.readProfile() } }
                     .disabled(!MusicProviderRegistry.shared.canReadProfile(provider.id))
@@ -192,12 +294,12 @@ struct ServiceBrowser: View {
                 Button("清除网页登录") { confirmClear = true }
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }.padding(14)
-            Text("在平台官方页面登录。进入自己的个人主页后自动读取昵称、头像与当前页面的歌曲和歌单；每个账号单独保存。")
+            Text("在平台官方页面登录。进入自己的个人主页或我的音乐后会自动读取昵称与全部歌单；也可直接点击上方同步或导入歌单链接。")
                 .font(.caption).foregroundStyle(.secondary).padding(.horizontal).padding(.bottom, 10)
             if let message = model.message { Text(message).font(.callout).foregroundStyle(.orange).padding(10) }
             Divider()
             ServiceWebSurface(model: model)
-        }.frame(minWidth: 920, minHeight: 650)
+        }.frame(minWidth: 960, minHeight: 660)
             .task {
                 if ProcessInfo.processInfo.environment["MELT_SERVICE_REFRESH"] == "1", provider.id == "qq" {
                     try? await Task.sleep(for: .seconds(1.5))
@@ -210,6 +312,12 @@ struct ServiceBrowser: View {
                     guard !Task.isCancelled else { break }
                     if !model.syncing { await model.readProfile(silent: true) }
                 }
+            }
+            .sheet(isPresented: $showPlaylistSheet) {
+                PlaylistLinkSheet(player: Player(), suggestedProvider: provider.id) { _ in }
+            }
+            .sheet(isPresented: $showCookieSheet) {
+                CookieBindSheet(provider: provider, account: model.account)
             }
             .alert("清除这个平台的网页登录？", isPresented: $confirmClear) {
                 Button("取消", role: .cancel) {}

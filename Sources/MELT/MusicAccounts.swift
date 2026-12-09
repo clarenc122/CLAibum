@@ -64,11 +64,31 @@ struct MusicAccount: Codable, Identifiable {
         let clean = String(label.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
         guard !clean.isEmpty else { return }; accounts[index].label = clean; save()
     }
+
+    private func normalizedIdentityURL(_ raw: String?) -> String {
+        guard let raw else { return "" }
+        return raw
+            .replacingOccurrences(of: "/#/", with: "/")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+            .lowercased()
+    }
+
     func update(_ id: UUID, nickname: String, profileURL: String, avatar: String?, playlists: [AccountPlaylist], songs: [AccountSong], counts: [String: String]) {
         guard let index = accounts.firstIndex(where: { $0.id == id }) else { return }
-        // If this session switches identities, never retain another account's cached library.
-        if accounts[index].profileURL != profileURL || accounts[index].nickname != nickname { accounts[index].playlists = []; accounts[index].songs = []; accounts[index].counts = [:]; accounts[index].playlistSongs = [:] }
-        accounts[index].nickname = String(nickname.prefix(100)); accounts[index].profileURL = profileURL
+        // Only clear cached library if switching from an already-bound distinct identity.
+        let prevNick = accounts[index].nickname
+        let prevURL = normalizedIdentityURL(accounts[index].profileURL)
+        let nextURL = normalizedIdentityURL(profileURL)
+        let differentNick = prevNick != nil && prevNick != nickname
+        let differentURL = !prevURL.isEmpty && !nextURL.isEmpty && prevURL != nextURL && differentNick
+        if differentNick || differentURL {
+            accounts[index].playlists = []
+            accounts[index].songs = []
+            accounts[index].counts = [:]
+            accounts[index].playlistSongs = [:]
+        }
+        accounts[index].nickname = String(nickname.prefix(100))
+        accounts[index].profileURL = profileURL
         if let avatar { accounts[index].avatarURL = avatar }
         for list in playlists where !accounts[index].playlists.contains(where: { $0.id == list.id }) { accounts[index].playlists.append(list) }
         for song in songs where !accounts[index].songs.contains(where: { $0.id == song.id }) { accounts[index].songs.append(song) }
@@ -90,6 +110,9 @@ struct MusicAccount: Codable, Identifiable {
         guard let index = accounts.firstIndex(where: { $0.id == accountID }) else { return }
         accounts[index].playlistSongs = accounts[index].playlistSongs ?? [:]
         accounts[index].playlistSongs?[playlist.id] = songs
+        if accounts[index].songs.isEmpty {
+            accounts[index].songs = songs
+        }
         if accounts[index].updated == nil { accounts[index].updated = Date() }
         save()
     }
@@ -109,6 +132,26 @@ struct MusicAccount: Codable, Identifiable {
         accounts[index].status = tr("已从 QQ 音乐读取 \(playlists.count) 个歌单 · \(allSongs.count) 首歌",
                                      "Read \(playlists.count) playlists · \(allSongs.count) songs from QQ Music")
         active["qq"] = accounts[index].id
+        save()
+    }
+    func applyAppleMusic(nickname: String, playlists: [AccountPlaylist], songsByPlaylist: [String: [AccountSong]], allSongs: [AccountSong], status: String) {
+        let index: Int
+        if let existing = accounts.firstIndex(where: { $0.providerID == "apple" }) {
+            index = existing
+        } else {
+            let created = add("apple")
+            guard let createdIdx = accounts.firstIndex(where: { $0.id == created.id }) else { return }
+            index = createdIdx
+        }
+        accounts[index].nickname = nickname
+        accounts[index].playlists = playlists
+        accounts[index].playlistSongs = songsByPlaylist
+        accounts[index].songs = allSongs
+        accounts[index].counts["歌曲"] = String(allSongs.count)
+        accounts[index].counts["歌单"] = String(playlists.count)
+        accounts[index].updated = Date()
+        accounts[index].status = status
+        active["apple"] = accounts[index].id
         save()
     }
     func note(_ text: String, accountID: UUID) {

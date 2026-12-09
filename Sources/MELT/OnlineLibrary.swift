@@ -9,26 +9,88 @@ import WebKit
     private var attempted: Set<UUID> = []
 
     func importMissing(accountID: UUID, force: Bool = false) {
+        if force {
+            attempted.remove(accountID)
+        }
         guard force || !attempted.contains(accountID) else { return }
         guard !running.contains(accountID),
               let account = MusicAccounts.shared.accounts.first(where: { $0.id == accountID }),
               account.providerID == "qq" || account.providerID == "netease" else { return }
-        let pending = account.playlists.filter { account.importedCount(for: $0) == 0 && $0.url.hasPrefix("https://") }
+        let pending = account.playlists.filter { pl in
+            guard pl.url.hasPrefix("https://") else { return false }
+            let existing = account.importedCount(for: pl)
+            return force ? (existing <= 10) : (existing == 0)
+        }
         guard !pending.isEmpty else { return }
         running.insert(accountID)
         attempted.insert(accountID)
         Task {
             var done = 0
+            var totalSongs = 0
             for playlist in pending {
                 if Task.isCancelled { break }
                 MusicAccounts.shared.note(tr("正在读取歌单 \(done + 1)/\(pending.count)…", "Reading playlist \(done + 1)/\(pending.count)…"), accountID: accountID)
                 let songs = await self.fetch(playlist, account: account)
-                if !songs.isEmpty { MusicAccounts.shared.storePlaylistSongs(songs, playlist: playlist, accountID: accountID) }
-                done += 1
+                if !songs.isEmpty {
+                    MusicAccounts.shared.storePlaylistSongs(songs, playlist: playlist, accountID: accountID)
+                    totalSongs += songs.count
+                    done += 1
+                }
             }
-            MusicAccounts.shared.note(done == pending.count ? tr("已同步 \(done) 个歌单", "Synced \(done) playlists") : tr("部分歌单未能读取，可稍后重试"), accountID: accountID)
+            if done > 0 {
+                MusicAccounts.shared.note(tr("已同步 \(done) 个歌单 · \(totalSongs) 首歌", "Synced \(done) playlists · \(totalSongs) songs"), accountID: accountID)
+            } else {
+                MusicAccounts.shared.note(tr("部分歌单未能读取，可打开账号页登录后重试"), accountID: accountID)
+            }
             self.running.remove(accountID)
         }
+    }
+
+    /// Syncs account profile + all user playlists from the platform's persistent WebKit session.
+    /// Returns false if the platform session is not signed in.
+    func syncAccountFromWeb(accountID: UUID) async -> Bool {
+        guard let account = MusicAccounts.shared.accounts.first(where: { $0.id == accountID }) else { return false }
+        if account.providerID == "qq" {
+            let localOK = await QQMusicLocal.importIntoAsync(accountID: accountID)
+            importMissing(accountID: accountID, force: true)
+            if account.nickname != nil || localOK {
+                return true
+            }
+            return false
+        }
+        guard account.providerID == "netease" else { return false }
+
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = WKWebsiteDataStore(forIdentifier: account.id)
+        configuration.mediaTypesRequiringUserActionForPlayback = .all
+        let browser = WKWebView(frame: CGRect(x: 0, y: 0, width: 1000, height: 760), configuration: configuration)
+        browser.load(URLRequest(url: URL(string: "https://music.163.com/")!))
+
+        var synced = false
+        for tick in 0..<18 {
+            try? await Task.sleep(for: .milliseconds(450))
+            if Task.isCancelled { break }
+            if tick < 2 { continue }
+            guard let res = try? await browser.callAsyncJavaScript(
+                Self.neteaseAccountPlaylistsScript,
+                arguments: [:],
+                in: nil,
+                contentWorld: .page
+            ) as? [String: Any] else { continue }
+            if (res["loggedIn"] as? Bool) == false {
+                // Keep polling briefly until top-level page scripts hydrate GUser
+                if tick > 7 { break }
+                continue
+            }
+            guard let nickname = res["nickname"] as? String, !nickname.isEmpty,
+                  let _ = res["profile"] as? String else { continue }
+            ServiceBrowserModel.apply(res, to: account)
+            importMissing(accountID: account.id, force: true)
+            synced = true
+            break
+        }
+        browser.stopLoading()
+        return synced
     }
 
     func fetch(_ playlist: AccountPlaylist, account: MusicAccount) async -> [AccountSong] {
@@ -40,12 +102,63 @@ import WebKit
     /// is loaded inside the account's own web session so a login still applies.
     func fetchPage(_ url: URL, account: MusicAccount) async -> (title: String, songs: [AccountSong]) {
         guard url.scheme == "https" else { return ("", []) }
+        let host = (url.host ?? "").lowercased()
+
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = WKWebsiteDataStore(forIdentifier: account.id)
         configuration.mediaTypesRequiringUserActionForPlayback = .all
         let browser = WKWebView(frame: CGRect(x: 0, y: 0, width: 1000, height: 760), configuration: configuration)
-        browser.load(URLRequest(url: url))
+
+        if host.contains("music.163.com"), let plID = Self.extractNeteasePlaylistID(url) {
+            let entryURL = URL(string: "https://music.163.com/playlist?id=\(plID)") ?? url
+            browser.load(URLRequest(url: entryURL))
+            // First try same-origin NetEase JSON API inside the authenticated WebKit origin
+            for tick in 0..<12 {
+                try? await Task.sleep(for: .milliseconds(420))
+                if Task.isCancelled { browser.stopLoading(); return ("", []) }
+                if tick < 2 { continue }
+                if let apiRes = try? await browser.callAsyncJavaScript(
+                    Self.neteasePlaylistAPIScript,
+                    arguments: ["playlistId": plID],
+                    in: nil,
+                    contentWorld: .page
+                ) as? [String: Any],
+                   let rows = apiRes["songs"] as? [[String: String]],
+                   !rows.isEmpty {
+                    let parsed = Self.parseExtractedRows(rows)
+                    let plTitle = (apiRes["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    browser.stopLoading()
+                    return (plTitle, parsed)
+                }
+            }
+        } else if host.contains("qq.com"), let disstid = Self.extractQQPlaylistID(url) {
+            browser.load(URLRequest(url: url))
+            for tick in 0..<14 {
+                try? await Task.sleep(for: .milliseconds(420))
+                if Task.isCancelled { browser.stopLoading(); return ("", []) }
+                if tick < 2 { continue }
+                if let apiRes = try? await browser.callAsyncJavaScript(
+                    Self.qqPlaylistAPIScript,
+                    arguments: ["disstid": disstid],
+                    in: nil,
+                    contentWorld: .page
+                ) as? [String: Any],
+                   let rows = apiRes["songs"] as? [[String: String]],
+                   !rows.isEmpty {
+                    let parsed = Self.parseExtractedRows(rows)
+                    let plTitle = (apiRes["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    browser.stopLoading()
+                    return (plTitle, parsed)
+                }
+            }
+        } else {
+            browser.load(URLRequest(url: url))
+        }
+
+        // DOM + scroll fallback (works for Kugou, Soda, and any page whose API wasn't accessible)
         var collected: [String: AccountSong] = [:]
+        var ordered: [AccountSong] = []
+        var artBatch: [String: URL] = [:]
         var title = ""
         for tick in 0..<24 {
             do { try await Task.sleep(for: .milliseconds(450)) } catch { break }
@@ -57,20 +170,223 @@ import WebKit
             for row in rows {
                 guard let name = row["title"], !name.isEmpty, let link = row["url"], URL(string: link) != nil else { continue }
                 if collected[link] == nil {
-                    collected[link] = AccountSong(title: name, url: link,
-                                                   artist: row["artist"] ?? "",
-                                                   album: row["album"] ?? "")
+                    let song = AccountSong(title: name, url: link,
+                                           artist: row["artist"] ?? "",
+                                           album: row["album"] ?? "")
+                    collected[link] = song
+                    ordered.append(song)
                 }
                 if let art = row["artwork"], let image = URL(string: art), image.scheme == "https" {
-                    OnlinePlayback.shared.cacheArtwork(image, for: link)
+                    artBatch[link] = image
                 }
             }
-            if collected.count >= 500 { break }
+            if ordered.count >= 500 { break }
         }
         browser.stopLoading()
+        if !artBatch.isEmpty {
+            OnlinePlayback.shared.cacheArtworkBatch(artBatch)
+        }
         if account.providerID == "kugou", let cut = title.firstIndex(of: "_") { title = String(title[..<cut]) }
-        return (title, Array(collected.values))
+        return (title, ordered)
     }
+
+    private static func parseExtractedRows(_ rows: [[String: String]]) -> [AccountSong] {
+        var seen = Set<String>()
+        var result: [AccountSong] = []
+        var artBatch: [String: URL] = [:]
+        for row in rows {
+            guard let name = row["title"], !name.isEmpty,
+                  let link = row["url"], URL(string: link) != nil,
+                  seen.insert(link).inserted else { continue }
+            result.append(AccountSong(
+                title: name,
+                url: link,
+                artist: row["artist"] ?? "",
+                album: row["album"] ?? ""
+            ))
+            if let art = row["artwork"],
+               let image = URL(string: art.replacingOccurrences(of: "http://", with: "https://")),
+               image.scheme == "https" {
+                artBatch[link] = image
+            }
+        }
+        if !artBatch.isEmpty {
+            OnlinePlayback.shared.cacheArtworkBatch(artBatch)
+        }
+        return result
+    }
+
+    private static func extractNeteasePlaylistID(_ url: URL) -> String? {
+        let str = url.absoluteString
+        guard let range = str.range(of: #"id=(\d+)"#, options: .regularExpression) else { return nil }
+        let matched = String(str[range])
+        return matched.replacingOccurrences(of: "id=", with: "")
+    }
+
+    private static func extractQQPlaylistID(_ url: URL) -> String? {
+        let str = url.absoluteString
+        if let range = str.range(of: #"/playlist/(\d+)"#, options: .regularExpression) {
+            return String(str[range]).replacingOccurrences(of: "/playlist/", with: "")
+        }
+        if let range = str.range(of: #"id=(\d+)"#, options: .regularExpression) {
+            return String(str[range]).replacingOccurrences(of: "id=", with: "")
+        }
+        return nil
+    }
+
+    static let neteaseAccountPlaylistsScript = #"""
+    return (async () => {
+      try {
+        let uid = (window.GUser && Number(window.GUser.userId)) || 0;
+        let nick = (window.GUser && window.GUser.nickname) || '';
+        let avatar = (window.GUser && window.GUser.avatarUrl) || '';
+        const collectDocs = [document];
+        try {
+          const f = document.querySelector('iframe#g_iframe');
+          if (f && f.contentDocument) collectDocs.push(f.contentDocument);
+        } catch (_) {}
+        if (!uid) {
+          for (const d of collectDocs) {
+            const link = d.querySelector('a[href*="/user/home?id="]');
+            if (link) {
+              const m = link.href.match(/id=(\d+)/);
+              if (m) { uid = Number(m[1]); break; }
+            }
+          }
+        }
+        if (!uid) return { loggedIn: false };
+        const resp = await fetch('/api/user/playlist?uid=' + uid + '&limit=100&offset=0', { credentials: 'include' });
+        const json = await resp.json();
+        const rawLists = Array.isArray(json.playlist) ? json.playlist : [];
+        const playlists = rawLists.map(p => ({
+          title: String(p.name || '歌单'),
+          url: 'https://music.163.com/#/playlist?id=' + p.id
+        }));
+        if (!nick && rawLists[0] && rawLists[0].creator) {
+          nick = rawLists[0].creator.nickname || '';
+          avatar = avatar || rawLists[0].creator.avatarUrl || '';
+        }
+        if (!nick) nick = '网易云用户 ' + uid;
+        return {
+          loggedIn: true,
+          nickname: String(nick),
+          profile: 'https://music.163.com/#/user/home?id=' + uid,
+          avatar: avatar ? String(avatar).replace(/^http:\/\//, 'https://') : null,
+          counts: { '歌单': String(playlists.length) },
+          playlists,
+          songs: []
+        };
+      } catch (e) {
+        return { loggedIn: false, error: String(e) };
+      }
+    })();
+    """#
+
+    private static let neteasePlaylistAPIScript = #"""
+    return (async () => {
+      try {
+        const id = playlistId;
+        let data = null;
+        for (const endpoint of [
+          '/api/v6/playlist/detail?id=' + id + '&n=1000',
+          '/api/playlist/detail?id=' + id
+        ]) {
+          try {
+            const r = await fetch(endpoint, { credentials: 'include' });
+            const j = await r.json();
+            if (j && j.playlist && Array.isArray(j.playlist.tracks) && j.playlist.tracks.length > 0) {
+              data = j.playlist;
+              break;
+            }
+            if (j && j.result && Array.isArray(j.result.tracks) && j.result.tracks.length > 0) {
+              data = j.result;
+              break;
+            }
+          } catch (_) {}
+        }
+        if (!data) return { songs: [] };
+        let tracks = Array.isArray(data.tracks) ? [...data.tracks] : [];
+        const trackIds = Array.isArray(data.trackIds) ? data.trackIds.map(x => Number(x.id)).filter(Boolean) : [];
+        const haveIds = new Set(tracks.map(t => Number(t.id)));
+        const missing = trackIds.filter(tid => !haveIds.has(tid)).slice(0, 300 - tracks.length);
+        for (let i = 0; i < missing.length; i += 100) {
+          const chunk = missing.slice(i, i + 100);
+          try {
+            const r2 = await fetch('/api/song/detail?ids=' + encodeURIComponent(JSON.stringify(chunk)), { credentials: 'include' });
+            const j2 = await r2.json();
+            if (Array.isArray(j2.songs)) tracks = tracks.concat(j2.songs);
+          } catch (_) {}
+        }
+        const songs = tracks.slice(0, 300).map(t => {
+          const artists = Array.isArray(t.ar) ? t.ar : (Array.isArray(t.artists) ? t.artists : []);
+          const album = t.al || t.album || {};
+          const pic = (album.picUrl || '').replace(/^http:\/\//, 'https://');
+          return {
+            title: String(t.name || ''),
+            url: 'https://music.163.com/#/song?id=' + t.id,
+            artist: artists.map(a => a.name).filter(Boolean).join(' / '),
+            album: String(album.name || ''),
+            artwork: pic
+          };
+        }).filter(s => s.title.length > 0);
+        return { title: String(data.name || ''), songs };
+      } catch (e) {
+        return { songs: [], error: String(e) };
+      }
+    })();
+    """#
+
+    private static let qqPlaylistAPIScript = #"""
+    return (async () => {
+      try {
+        const init = window.__INITIAL_DATA__;
+        const initList = init && init.detail && Array.isArray(init.songlist) ? init.songlist : null;
+        if (initList && initList.length > 10) {
+          return {
+            title: String((init.detail && (init.detail.title || init.detail.dissname)) || ''),
+            songs: initList.slice(0, 300).map(s => ({
+              title: String(s.name || s.title || ''),
+              url: 'https://y.qq.com/n/ryqq/songDetail/' + (s.mid || s.songmid),
+              artist: (s.singer || []).map(a => a.name).filter(Boolean).join(' / '),
+              album: String((s.album && s.album.name) || s.albumname || ''),
+              artwork: (s.album && s.album.mid) ? ('https://y.qq.com/music/photo_new/T002R500x500M000' + s.album.mid + '.jpg') : ''
+            })).filter(x => x.title && !x.url.endsWith('undefined'))
+          };
+        }
+        const payload = {
+          req_0: {
+            module: 'music.srfDissInfo.aiDissInfo',
+            method: 'uniform_get_Dissinfo',
+            param: { disstid: Number(disstid), enc_host_uin: '', tag: 1, userinfo: 1, song_begin: 0, song_num: 300 }
+          }
+        };
+        const resp = await fetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const json = await resp.json();
+        const data = json && json.req_0 && json.req_0.data;
+        const list = (data && Array.isArray(data.songlist)) ? data.songlist : [];
+        const dir = (data && data.dirinfo) || {};
+        const songs = list.slice(0, 300).map(s => {
+          const mid = s.mid || s.songmid || '';
+          const albMid = (s.album && s.album.mid) || s.albummid || '';
+          return {
+            title: String(s.name || s.title || s.songname || ''),
+            url: mid ? ('https://y.qq.com/n/ryqq/songDetail/' + mid) : '',
+            artist: Array.isArray(s.singer) ? s.singer.map(a => a.name).filter(Boolean).join(' / ') : '',
+            album: String((s.album && s.album.name) || s.albumname || ''),
+            artwork: albMid ? ('https://y.qq.com/music/photo_new/T002R500x500M000' + albMid + '.jpg') : ''
+          };
+        }).filter(x => x.title && x.url);
+        return { title: String(dir.title || ''), songs };
+      } catch (e) {
+        return { songs: [], error: String(e) };
+      }
+    })();
+    """#
 
     private static let scrollScript = #"""
     (() => {
@@ -128,7 +444,7 @@ import WebKit
           const dash = attr.indexOf(' - ');
           if (dash > 0) { artist = attr.slice(0, dash).trim(); title = attr.slice(dash + 3).trim(); }
         }
-        if (!title || title.length < 2) continue;
+        if (!title || title.length < 1) continue;
         let node = a.parentElement, depth = 0;
         while (node && depth < 6 && !artistPatterns.some(p => node.querySelector(`a[href*="${p}"]`))) { node = node.parentElement; depth++; }
         const row = node || a.parentElement;

@@ -11,14 +11,41 @@ import WebKit
     @Published var duration = 0.0
     @Published var message: String?
     @Published var artwork: [String: URL] = (UserDefaults.standard.dictionary(forKey: "albumArtwork.v3") as? [String: String] ?? [:]).compactMapValues(URL.init(string:))
+    private var artworkPersistTask: Task<Void, Never>?
+
     func cacheArtwork(_ url: URL, for id: String) {
-        guard artwork[id] != url else { return }; artwork[id] = url
-        UserDefaults.standard.set(artwork.mapValues(\.absoluteString), forKey: "albumArtwork.v3")
+        guard artwork[id] != url else { return }
+        artwork[id] = url
+        scheduleArtworkPersist()
     }
+
+    func cacheArtworkBatch(_ map: [String: URL]) {
+        guard !map.isEmpty else { return }
+        var changed = false
+        for (id, url) in map where artwork[id] != url {
+            artwork[id] = url
+            changed = true
+        }
+        if changed {
+            scheduleArtworkPersist()
+        }
+    }
+
+    private func scheduleArtworkPersist() {
+        artworkPersistTask?.cancel()
+        artworkPersistTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled, let self else { return }
+            UserDefaults.standard.set(self.artwork.mapValues(\.absoluteString), forKey: "albumArtwork.v3")
+        }
+    }
+
     @Published var webView: WKWebView?
     @Published var showSource = false
     @Published var loading = false
     @Published var volume = 0.8
+    var shuffle = false
+    var repeatAll = false
     @Published var domLyrics: [String] = []
     @Published var domLyricIndex: Int = -1
     private var accountID: UUID?
@@ -36,6 +63,7 @@ import WebKit
     private var seekLockUntil: Date = .distantPast
     private var seekTarget: Double = 0
     var index: Int { queue.firstIndex(where: { $0.id == current?.id }) ?? 0 }
+
     func play(_ song: AccountSong, account: MusicAccount, local: Player, queue requested: [AccountSong]? = nil) {
         let provider = account.providerID
         guard provider == "qq" || provider == "netease" else {
@@ -58,9 +86,10 @@ import WebKit
             url = direct
         }
         providerID = provider
-        Self.trace("play song=\(song.title) url=\(song.url) queue=\(requested?.count ?? account.songs.count) reusedWebView=\(webView != nil)")
+        Self.trace("play song=\(song.title) url=\(song.url) queue=\(requested?.count ?? account.importedSongs.count) reusedWebView=\(webView != nil)")
         local.pause(); localPlayer = local; active = true
-        queue = requested?.isEmpty == false ? requested! : account.songs
+        let fallbackQueue = account.importedSongs.isEmpty ? account.songs : account.importedSongs
+        queue = requested?.isEmpty == false ? requested! : fallbackQueue
         current = song
         progress = 0; duration = 0; playing = false; loading = true
         domLyrics = []; domLyricIndex = -1
@@ -81,21 +110,44 @@ import WebKit
         webView?.load(URLRequest(url: url))
         poll = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(700))
+                let interval: Duration = (self?.playing == true && self?.loading == false)
+                    ? .milliseconds(1000)
+                    : .milliseconds(600)
+                try? await Task.sleep(for: interval)
                 guard !Task.isCancelled, let self else { return }
                 await self.sample()
             }
         }
     }
-    func skip(_ delta: Int, local: Player) {
-        let next = index + delta
-        guard queue.indices.contains(next), let id = accountID, let account = MusicAccounts.shared.accounts.first(where: { $0.id == id }) else { return }
-        play(queue[next], account: account, local: local)
+
+    func skip(_ delta: Int, local: Player, automatic: Bool = false) {
+        guard !queue.isEmpty, let id = accountID,
+              let account = MusicAccounts.shared.accounts.first(where: { $0.id == id }) else { return }
+        let targetIndex: Int
+        if shuffle && delta > 0 && queue.count > 1 {
+            var randomIdx = Int.random(in: 0..<queue.count)
+            if randomIdx == index {
+                randomIdx = (index + 1) % queue.count
+            }
+            targetIndex = randomIdx
+        } else {
+            let rawNext = index + delta
+            if queue.indices.contains(rawNext) {
+                targetIndex = rawNext
+            } else if repeatAll || !automatic {
+                targetIndex = ((rawNext % queue.count) + queue.count) % queue.count
+            } else {
+                return
+            }
+        }
+        play(queue[targetIndex], account: account, local: local, queue: queue)
     }
+
     func select(_ index: Int, local: Player) {
         guard queue.indices.contains(index), let id = accountID, let account = MusicAccounts.shared.accounts.first(where: { $0.id == id }) else { return }
-        play(queue[index], account: account, local: local)
+        play(queue[index], account: account, local: local, queue: queue)
     }
+
     func pause() {
         if providerID == "netease" {
             webView?.evaluateJavaScript(Self.neteasePauseScript, completionHandler: nil)
@@ -103,6 +155,7 @@ import WebKit
         webView?.pauseAllMediaPlayback(completionHandler: nil)
         playing = false
     }
+
     func stopForLocal() {
         poll?.cancel()
         poll = nil
@@ -110,6 +163,11 @@ import WebKit
         loading = false
         active = false
     }
+
+    func stopForExternal() {
+        stopForLocal()
+    }
+
     func toggle() {
         guard let webView else { return }
         if playing {
@@ -121,10 +179,12 @@ import WebKit
         }
         Task { _ = try? await webView.evaluateJavaScript(activePlayScript) }
     }
+
     func setVolume(_ value: Double) {
         volume = min(1, max(0, value))
         webView?.evaluateJavaScript("document.querySelectorAll('audio,video').forEach(e => e.volume = \(volume))", completionHandler: nil)
     }
+
     func seek(_ value: Double) {
         guard value.isFinite else { return }
         let target = duration > 0 ? min(duration, max(0, value)) : max(0, value)
@@ -149,6 +209,7 @@ import WebKit
         """
         webView?.evaluateJavaScript(script, completionHandler: nil)
     }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { /* Wait for actual media progress before clearing loading. */ }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { if (error as NSError).code != NSURLErrorCancelled { loading = false; message = tr("连接失败，请打开平台播放页重试。") } }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { playing = false; message = tr("平台播放进程已停止，请重新选择歌曲。") }
@@ -161,6 +222,7 @@ import WebKit
         guard let url = action.request.url, ["https", "about", "blob"].contains(url.scheme ?? "") else { decisionHandler(.cancel); return }
         decisionHandler(.allow)
     }
+
     private var snapshotSongID: String?
     private var snapshotBody: String?
     /// The title is baked into the page probe; build it once per song instead of
@@ -174,6 +236,7 @@ import WebKit
         snapshotSongID = key; snapshotBody = body
         return body
     }
+
     static var traceEnabled = ProcessInfo.processInfo.environment["MELT_TRACE_PLAY"] != nil
     static func trace(_ message: String) {
         guard traceEnabled else { return }
@@ -259,8 +322,7 @@ import WebKit
                 endHandledFor = song.id
                 playing = false
                 if let localPlayer, !queue.isEmpty {
-                    if index + 1 < queue.count { skip(1, local: localPlayer) }
-                    else { select(0, local: localPlayer) }
+                    skip(1, local: localPlayer, automatic: true)
                 }
             }
         } catch {
@@ -268,6 +330,7 @@ import WebKit
             if !loading { message = tr("正在等待平台播放器响应…") }
         }
     }
+
     /// Pulls the numeric song id out of any NetEase link shape.
     static func neteaseSongID(_ raw: String) -> String? {
         guard let range = raw.range(of: "id=") else { return nil }
@@ -310,7 +373,7 @@ import WebKit
                 if finished, endHandledFor != song.id {
                     endHandledFor = song.id
                     playing = false
-                    if let localPlayer, index + 1 < queue.count { skip(1, local: localPlayer) }
+                    if let localPlayer, !queue.isEmpty { skip(1, local: localPlayer, automatic: true) }
                 }
                 return
             }

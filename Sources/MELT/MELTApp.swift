@@ -46,21 +46,11 @@ final class MELTSingleInstanceDelegate: NSObject, NSApplicationDelegate {
                         .keyboardShortcut("f", modifiers: [.command, .shift])
                 }
                 CommandMenu("播放") {
-                    Button("播放 / 暂停") { player.toggle() }.keyboardShortcut(.space, modifiers: .command)
-                    Button("下一首") { player.next() }.keyboardShortcut(.rightArrow, modifiers: .command)
-                    Button("上一首") { player.previous() }.keyboardShortcut(.leftArrow, modifiers: .command)
+                    Button("播放 / 暂停") { CrystalDesktopCenter.shared.playPause() }.keyboardShortcut(.space, modifiers: .command)
+                    Button("下一首") { CrystalDesktopCenter.shared.next() }.keyboardShortcut(.rightArrow, modifiers: .command)
+                    Button("上一首") { CrystalDesktopCenter.shared.previous() }.keyboardShortcut(.leftArrow, modifiers: .command)
                 }
             }
-        MenuBarExtra {
-            Text(player.current?.title ?? localized("尚未播放"))
-            Text(player.current?.artist ?? "CRYSTAL")
-            Button(LocalizedStringKey(player.playing ? "暂停" : "播放")) { player.toggle() }.disabled(player.current == nil && player.queue.isEmpty)
-            Button("下一首") { player.next() }.disabled(player.queue.isEmpty)
-            Divider()
-            Button("退出 MELT") { NSApplication.shared.terminate(nil) }
-        } label: {
-            Image(nsImage: MeltBrandMark.menuBarIcon())
-        }
         Settings { SettingsView(player: player, importMusic: { player.importFiles(context: container.mainContext) }).environment(\.locale, Locale(identifier: language)).preferredColorScheme(appearance == "dark" ? .dark : appearance == "light" ? .light : nil).frame(width: 840, height: 640) }.modelContainer(container)
     }
 }
@@ -135,178 +125,22 @@ struct RootView: View {
     private var stageScheme: ColorScheme { section == "黑胶" ? .dark : colorScheme }
 
     var body: some View {
-        ZStack {
-            // Layer 00–03: one spatial canvas under all content. The vinyl
-            // space keeps its pure black base; the optical field dissolves the
-            // sidebar into it. Content is never composited through the field.
-            Group {
-                if section == "黑胶" {
-                    Color.black
-                } else {
-                    MeltEnvironment(colors: activeAmbientColors, scheme: stageScheme,
-                                    playing: player.playing || online.playing)
-                }
-                OpticalFade(boundaryX: 218, colors: activeAmbientColors, scheme: stageScheme,
-                            playing: player.playing || online.playing)
+        CrystalWebHostRoot(
+            player: player,
+            online: online,
+            accounts: MusicAccounts.shared,
+            voice: voice,
+            tracks: available,
+            onImportMusic: { player.importFiles(context: context) },
+            onLoadDemo: { loadDemo() },
+            onSetAppearance: { dark in
+                UserDefaults.standard.set(dark ? "dark" : "light", forKey: "appearance")
             }
-            .ignoresSafeArea()
-            HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 10) {
-                GlassNavigation(selection: Binding(get: { section }, set: { go(to: $0) }))
-                Spacer(minLength: 8)
-                Divider().opacity(0.5).padding(.horizontal, 10)
-                Button {
-                    immersive = true
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 12, weight: .medium))
-                            .frame(width: 18)
-                        Text(tr("沉浸展厅", "Immersive"))
-                            .font(MeltFont.body)
-                        Spacer(minLength: 0)
-                        Text("⌘⇧F")
-                            .font(MeltFont.micro)
-                            .foregroundStyle(meltColors(stageScheme).textTertiary)
-                    }
-                    .foregroundStyle(meltColors(stageScheme).textSecondary)
-                    .padding(.horizontal, 12)
-                    .frame(height: 36)
-                    .contentShape(RoundedRectangle(cornerRadius: MeltRadius.row, style: .continuous))
-                }
-                .buttonStyle(.plain)
-
-                SettingsLink {
-                    HStack(spacing: 10) {
-                        Image(systemName: "gearshape")
-                            .font(.system(size: 13, weight: .medium))
-                            .frame(width: 18)
-                        Text(LocalizedStringKey("设置"))
-                            .font(MeltFont.body)
-                        Spacer(minLength: 0)
-                        Text("⌘,")
-                            .font(MeltFont.micro)
-                            .foregroundStyle(meltColors(stageScheme).textTertiary)
-                    }
-                    .foregroundStyle(meltColors(stageScheme).textSecondary)
-                    .padding(.horizontal, 12)
-                    .frame(height: 36)
-                    .contentShape(RoundedRectangle(cornerRadius: MeltRadius.row, style: .continuous))
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 10)
-            .frame(width: 218)
-            .frame(maxHeight: .infinity)
-            // Crystal sidebar: no card, no slab, no veil. The column is the
-            // environment; AuraBridge is the only thing that lights the seam.
-            .padding(.top, 38)
-            .padding(.bottom, 16)
-
-            VStack(spacing: 0) {
-                if section != "黑胶" {
-                    HStack(spacing: 12) {
-                        Text(LocalizedStringKey(section))
-                            .font(MeltFont.pageTitle)
-                            .tracking(-0.5)
-                            .foregroundStyle(meltColors(stageScheme).textPrimary)
-                            .lineLimit(1)
-                        Spacer(minLength: 12)
-                        VoiceSearchBar(text: $search, onSubmit: { _ in go(to: "资料库") }, voice: voice)
-                        Button {
-                            showQuickSwitch = true
-                        } label: {
-                            // TSA-082 — a shortcut hint, not a third capsule.
-                            // It is typography with a hit area, nothing else.
-                            HStack(spacing: 3) {
-                                Image(systemName: "command").font(.system(size: 9.5, weight: .semibold))
-                                Text("K").font(MeltFont.micro)
-                            }
-                            .foregroundStyle(meltColors(stageScheme).textTertiary)
-                            .frame(width: 30, height: 28)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help(tr("快速搜索 (⌘K)", "Quick Switch (⌘K)"))
-                        GlassAppearanceSwitch(beforeChange: { sweep.capture(enabled: sweepEnabled && !reduceMotion) })
-                            .fixedSize()
-                    }
-                    .padding(.horizontal, 24)
-                    .padding(.top, 34)
-                    .padding(.bottom, 14)
-                }
-                ZStack(alignment: .bottom) {
-                    Group {
-                        if section == "黑胶" { VinylPage(player: player, tracks: available, onExit: { go(to: "主页") }) }
-                        else if section == "音乐服务" { ServicesView(player: player).padding(.bottom, 76) }
-                        else if section == "主页" { ListeningHome(player: player, albums: albums, tracks: available).padding(.bottom, 56) }
-                        else if available.isEmpty && !tracks.isEmpty { ContentUnavailableView("音乐来源已隐藏", systemImage: "eye.slash", description: Text("请在音乐服务中开启来源展示。")) }
-                        else {
-                            LibraryPage(player: player, tracks: available, search: $search,
-                                        importMusic: { player.importFiles(context: context) },
-                                        loadDemo: loadDemo)
-                                .padding(.bottom, 68)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    if section != "黑胶" {
-                        Transport(
-                            player: player,
-                            onImmersive: { immersive = true },
-                            onLyrics: {
-                                UserDefaults.standard.set(MeltImmersiveLayout.particleLyrics.rawValue, forKey: "immersiveLayout")
-                                immersive = true
-                            }
-                        )
-                        .padding(.horizontal, 22)
-                        .padding(.bottom, 16)
-                    }
-                }
-                if let webView = online.webView {
-                    OnlineSurface(webView: webView).frame(height: online.showSource ? 280 : 1).opacity(online.showSource ? 1 : 0.001).accessibilityHidden(!online.showSource).allowsHitTesting(online.showSource)
-                }
-            }
-            }
-        }
-        .simultaneousGesture(TapGesture().onEnded { NotificationCenter.default.post(name: .meltPointerClick, object: nil) })
-        .overlay(alignment: .bottom) {
-            if voice.listening {
-                VoiceDock(level: voice.level, transcript: voice.transcript, palette: .siri) { voice.stop() }
-                    .padding(.bottom, 148)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-        }
-        .animation(.spring(response: 0.46, dampingFraction: 0.86), value: voice.listening)
-        .overlay {
-            if ProcessInfo.processInfo.environment["MELT_FADE_DEBUG"] == "1" {
-                GeometryReader { geo in
-                    ZStack(alignment: .topLeading) {
-                        Rectangle().strokeBorder(Color.red, lineWidth: 1)
-                            .frame(width: 218, height: geo.size.height)
-                        Rectangle().fill(Color.green.opacity(0.25))
-                            .frame(width: 2, height: geo.size.height)
-                            .offset(x: 218)
-                        Rectangle().fill(Color.yellow.opacity(0.35))
-                            .frame(width: 2, height: geo.size.height)
-                            .offset(x: 218 + 180)
-                    }
-                }
-                .allowsHitTesting(false)
-            }
-        }
+        )
         .environment(\.colorScheme, stageScheme)
         .preferredColorScheme(stageScheme)
         .modifier(GlassSweep(controller: sweep)).frame(minWidth: 1050, minHeight: 680)
-            .overlay {
-                if immersive {
-                    ImmersiveSpace(player: player, onExit: { immersive = false })
-                        .transition(.opacity)
-                        .zIndex(10)
-                }
-            }
-            .animation(.easeInOut(duration: 0.42), value: immersive)
+
             .onReceive(NotificationCenter.default.publisher(for: .meltToggleImmersive)) { _ in
                 immersive.toggle()
             }
@@ -319,20 +153,7 @@ struct RootView: View {
             .onReceive(NotificationCenter.default.publisher(for: .meltImportMusic)) { _ in
                 player.importFiles(context: context)
             }
-            .overlay {
-                if showQuickSwitch {
-                    MeltQuickSwitchOverlay(
-                        isPresented: $showQuickSwitch,
-                        tracks: available,
-                        player: player,
-                        onNavigate: { go(to: $0) },
-                        onImmersive: { immersive = true },
-                        onToggleMiniPlayer: { MeltMiniPlayerController.shared.toggle(player: player) },
-                        onDiscoverRandom: { NotificationCenter.default.post(name: .meltDiscoverRandomAlbum, object: nil) }
-                    )
-                    .zIndex(60)
-                }
-            }
+
             // MELT IGNITION sits on top of everything, including the immersive
             // stage: the library is already built and playing underneath, so the
             // film never gates startup and the handoff is a real dissolve, not a
@@ -363,7 +184,10 @@ struct RootView: View {
                 customAccentB: customAccentB,
                 syncAura: syncAura
             ))
-            .onAppear { handleLaunchHooks() }
+            .onAppear {
+                CrystalDesktopCenter.shared.attach(player: player)
+                handleLaunchHooks()
+            }
             #if MELT_PORTABLE
             .onAppear { tracks = context.tracks; if let message = context.recoveryMessage { player.error = message; context.recoveryMessage = nil } }
             .onChange(of: player.importing) { _, _ in tracks = context.tracks }

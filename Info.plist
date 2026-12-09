@@ -27,13 +27,15 @@
 	<string>2</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>CRYSTAL 需要访问“音乐”应用以同步你的 Apple Music 歌单并控制播放。</string>
 	<key>NSAppleMusicUsageDescription</key>
-	<string>MELT 使用你的授权来读取音乐资料库并播放音乐。</string>
+	<string>CRYSTAL 使用你的授权来读取音乐资料库并播放音乐。</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>MELT 使用麦克风来接受语音搜索，音频只在本机处理。</string>
+	<string>CRYSTAL 使用麦克风来接受语音搜索，音频只在本机处理。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>MELT 使用语音识别把你说的话填入搜索框，识别结果只保存在本机。</string>
+	<string>CRYSTAL 使用语音识别把你说的话填入搜索框，识别结果只保存在本机。</string>
 </dict>
 </plist>

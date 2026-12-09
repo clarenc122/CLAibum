@@ -3,6 +3,8 @@
 .swiftpm/
 MELT.app/
 *.xcuserdatad/
+WebUI/node_modules/
+WebUI/dist/
 
 # Local machine
 .DS_Store

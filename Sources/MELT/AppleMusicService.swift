@@ -1,93 +1,650 @@
 import SwiftUI
 import MusicKit
+import iTunesLibrary
+import AVFoundation
 
-@MainActor final class AppleMusicService: ObservableObject {
-    @Published var songs: [Song] = []
-    @Published var playlists: [Playlist] = []
-    @Published var status = tr("尚未授权")
+private struct ITLibrarySnapshot: Sendable {
+    struct TrackDTO: Sendable {
+        let id: String
+        let title: String
+        let artist: String
+        let album: String
+        let location: URL?
+        let artworkData: Data?
+    }
+    struct PlaylistDTO: Sendable {
+        let title: String
+        let url: String
+        let tracks: [TrackDTO]
+    }
+    let playlists: [PlaylistDTO]
+    let allTracks: [TrackDTO]
+}
+
+@MainActor final class AppleMusicSyncManager: ObservableObject {
+    static let shared = AppleMusicSyncManager()
+
+    @Published var songs: [MusicKit.Song] = []
+    @Published var playlists: [MusicKit.Playlist] = []
+    @Published var status = tr("尚未同步")
     @Published var busy = false
     @Published var error: String?
     @Published var hasMore = false
+
+    @Published var active = false
+    @Published var playing = false
+    @Published var currentSong: AccountSong?
+    @Published var queue: [AccountSong] = []
+    @Published var progress: Double = 0
+    @Published var duration: Double = 0
+    @Published var volume: Double = 0.8
+    var shuffle = false
+    var repeatAll = false
+    @Published var revision: Int = 0
+
+    private var mkSongs: [String: MusicKit.Song] = [:]
+    private var itLocalURLs: [String: URL] = [:]
+    private var localArtworkData: [String: Data] = [:]
+    private var avPlayer: AVPlayer?
+    private var pollTask: Task<Void, Never>?
+
+    var index: Int {
+        guard let currentSong else { return 0 }
+        return queue.firstIndex(where: { $0.id == currentSong.id }) ?? 0
+    }
+
+    func artworkData(for id: String) -> Data? {
+        localArtworkData[id]
+    }
+
     func connect(more: Bool = false) async {
+        await syncAll(more: more, allowMusicAppPrompt: true)
+    }
+
+    func syncAll(more: Bool = false, allowMusicAppPrompt: Bool = true) async {
         guard !busy else { return }
-        busy = true; error = nil; status = tr("等待系统音乐授权，请完成系统提示")
-        defer { busy = false }
-        let authorization = await MusicAuthorization.request()
-        guard authorization == .authorized else {
-            status = tr("未获得音乐资料库授权")
-            songs = []; playlists = []; hasMore = false
-            return
+        busy = true
+        error = nil
+        status = tr("正在同步 Apple Music 资料库…", "Syncing Apple Music library…")
+        defer {
+            busy = false
+            revision += 1
         }
-        status = tr("已获系统授权，正在读取")
-        do {
-            var request = MusicLibraryRequest<Song>()
-            request.limit = 100; request.offset = more ? songs.count : 0
-            let response = try await request.response()
-            if more { songs.append(contentsOf: response.items) } else { songs = Array(response.items) }
-            hasMore = response.items.count == 100
-            if !more {
-                var listRequest = MusicLibraryRequest<Playlist>(); listRequest.limit = 100
-                playlists = Array(try await listRequest.response().items)
+
+        var mergedPlaylists: [AccountPlaylist] = []
+        var mergedSongsByPlaylist: [String: [AccountSong]] = [:]
+        var mergedAllSongs: [AccountSong] = []
+        var seenSongIDs = Set<String>()
+        var artBatch: [String: URL] = [:]
+        var nickname = "Apple Music"
+
+        // Tier 1: MusicKit system authorization
+        let authorization = await MusicAuthorization.request()
+        if authorization == .authorized {
+            status = tr("已获系统授权，正在读取 MusicKit…")
+            do {
+                var request = MusicLibraryRequest<MusicKit.Song>()
+                request.limit = 100
+                request.offset = more ? songs.count : 0
+                let response = try await request.response()
+                if more {
+                    songs.append(contentsOf: response.items)
+                } else {
+                    songs = Array(response.items)
+                }
+                hasMore = response.items.count == 100
+
+                if !more {
+                    var listRequest = MusicLibraryRequest<MusicKit.Playlist>()
+                    listRequest.limit = 100
+                    playlists = Array(try await listRequest.response().items)
+                }
+
+                for pl in playlists {
+                    let plURL = "melt://apple/mkplaylist/\(pl.id.rawValue)"
+                    let accountPL = AccountPlaylist(title: pl.name, url: plURL)
+                    mergedPlaylists.append(accountPL)
+                    var plSongs: [AccountSong] = []
+                    if let detailed = try? await pl.with([.tracks]),
+                       let tracks = detailed.tracks {
+                        for track in tracks {
+                            if case let .song(song) = track {
+                                let songURL = "melt://apple/mk/\(song.id.rawValue)"
+                                mkSongs[songURL] = song
+                                let item = AccountSong(
+                                    title: song.title,
+                                    url: songURL,
+                                    artist: song.artistName,
+                                    album: song.albumTitle ?? ""
+                                )
+                                plSongs.append(item)
+                                if seenSongIDs.insert(item.id).inserted {
+                                    mergedAllSongs.append(item)
+                                }
+                                if let artURL = song.artwork?.url(width: 500, height: 500) {
+                                    artBatch[songURL] = artURL
+                                }
+                            }
+                        }
+                    }
+                    if !plSongs.isEmpty {
+                        mergedSongsByPlaylist[plURL] = plSongs
+                    }
+                }
+
+                for song in songs {
+                    let songURL = "melt://apple/mk/\(song.id.rawValue)"
+                    mkSongs[songURL] = song
+                    let item = AccountSong(
+                        title: song.title,
+                        url: songURL,
+                        artist: song.artistName,
+                        album: song.albumTitle ?? ""
+                    )
+                    if seenSongIDs.insert(item.id).inserted {
+                        mergedAllSongs.append(item)
+                    }
+                    if let artURL = song.artwork?.url(width: 500, height: 500) {
+                        artBatch[songURL] = artURL
+                    }
+                }
+            } catch {
+                self.error = error.localizedDescription
             }
-            status = tr("已读取 \(songs.count) 首歌曲 · \(playlists.count) 个歌单",
-                          "Read \(songs.count) songs · \(playlists.count) playlists")
-        } catch {
-            status = tr("系统已授权，资料库读取失败")
-            self.error = error.localizedDescription
+        }
+
+        // Tier 2: iTunesLibrary framework (works without MusicKit entitlement for downloaded/local library)
+        let itSnap = await Task.detached(priority: .userInitiated) { () -> ITLibrarySnapshot? in
+            guard let lib = try? ITLibrary(apiVersion: "1.1") else { return nil }
+            var pls: [ITLibrarySnapshot.PlaylistDTO] = []
+            var all: [ITLibrarySnapshot.TrackDTO] = []
+            var seenIT = Set<String>()
+
+            for pl in lib.allPlaylists {
+                guard !pl.isMaster else { continue }
+                let kind = pl.distinguishedKind
+                guard kind.rawValue == 0 || kind == .kindMusic else { continue }
+                let songItems = pl.items.filter { $0.mediaKind == .kindSong }
+                guard !songItems.isEmpty else { continue }
+                let dtos: [ITLibrarySnapshot.TrackDTO] = songItems.prefix(300).map { item in
+                    let id = "melt://apple/it/\(item.persistentID.stringValue)"
+                    let dto = ITLibrarySnapshot.TrackDTO(
+                        id: id,
+                        title: item.title,
+                        artist: item.artist?.name ?? "",
+                        album: item.album.title ?? "",
+                        location: item.location,
+                        artworkData: item.artwork?.imageData
+                    )
+                    if seenIT.insert(id).inserted {
+                        all.append(dto)
+                    }
+                    return dto
+                }
+                pls.append(ITLibrarySnapshot.PlaylistDTO(
+                    title: pl.name,
+                    url: "melt://apple/itpl/\(pl.persistentID.stringValue)",
+                    tracks: dtos
+                ))
+            }
+
+            if all.isEmpty {
+                for item in lib.allMediaItems.prefix(300) where item.mediaKind == .kindSong {
+                    let id = "melt://apple/it/\(item.persistentID.stringValue)"
+                    if seenIT.insert(id).inserted {
+                        all.append(ITLibrarySnapshot.TrackDTO(
+                            id: id,
+                            title: item.title,
+                            artist: item.artist?.name ?? "",
+                            album: item.album.title ?? "",
+                            location: item.location,
+                            artworkData: item.artwork?.imageData
+                        ))
+                    }
+                }
+            }
+            return ITLibrarySnapshot(playlists: pls, allTracks: all)
+        }.value
+
+        if let itSnap {
+            for dto in itSnap.allTracks {
+                if let loc = dto.location { itLocalURLs[dto.id] = loc }
+                if let art = dto.artworkData { localArtworkData[dto.id] = art }
+                let item = AccountSong(title: dto.title, url: dto.id, artist: dto.artist, album: dto.album)
+                if seenSongIDs.insert(item.id).inserted {
+                    mergedAllSongs.append(item)
+                }
+            }
+            for pl in itSnap.playlists {
+                let items = pl.tracks.map { dto -> AccountSong in
+                    if let loc = dto.location { itLocalURLs[dto.id] = loc }
+                    if let art = dto.artworkData { localArtworkData[dto.id] = art }
+                    return AccountSong(title: dto.title, url: dto.id, artist: dto.artist, album: dto.album)
+                }
+                guard !items.isEmpty else { continue }
+                if !mergedPlaylists.contains(where: { $0.title == pl.title }) {
+                    let apl = AccountPlaylist(title: pl.title, url: pl.url)
+                    mergedPlaylists.append(apl)
+                    mergedSongsByPlaylist[pl.url] = items
+                }
+            }
+        }
+
+        // Tier 3: Music.app JXA bridge (handles iCloud Music Library playlists like 《牛来》 when MusicKit entitlement is absent)
+        if mergedAllSongs.isEmpty && allowMusicAppPrompt {
+            status = tr("正在从「音乐」App 读取云端歌单…", "Reading playlists from Music.app…")
+            let jxaResult = await Task.detached(priority: .userInitiated) { () -> [(title: String, id: String, songs: [AccountSong])]? in
+                let script = #"""
+                const m = Application("Music");
+                const out = [];
+                let total = 0;
+                const pls = m.userPlaylists();
+                for (let i = 0; i < pls.length && total < 500; i++) {
+                  const pl = pls[i];
+                  let name = '';
+                  try { name = pl.name(); } catch (_) { continue; }
+                  let pid = '';
+                  try { pid = String(pl.id()); } catch (_) { pid = String(i); }
+                  let tracks = [];
+                  try { tracks = pl.tracks(); } catch (_) { tracks = []; }
+                  const rows = [];
+                  const cap = Math.min(tracks.length, 250);
+                  for (let j = 0; j < cap && total < 500; j++) {
+                    const t = tracks[j];
+                    try {
+                      const title = t.name() || '';
+                      if (!title) continue;
+                      const dbid = t.databaseID();
+                      rows.push({
+                        title: String(title),
+                        url: 'melt://apple/musicapp/' + dbid,
+                        artist: String(t.artist() || ''),
+                        album: String(t.album() || '')
+                      });
+                      total++;
+                    } catch (_) {}
+                  }
+                  if (rows.length > 0) {
+                    out.push({ title: String(name), id: pid, songs: rows });
+                  }
+                }
+                JSON.stringify(out);
+                """#
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+                process.arguments = ["-l", "JavaScript", "-e", script]
+                let pipe = Pipe()
+                process.standardOutput = pipe
+                process.standardError = Pipe()
+                do { try process.run() } catch { return nil }
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                guard process.terminationStatus == 0,
+                      let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+                    return nil
+                }
+                return arr.compactMap { item in
+                    guard let title = item["title"] as? String,
+                          let pid = item["id"] as? String,
+                          let rawSongs = item["songs"] as? [[String: String]] else { return nil }
+                    let parsed = rawSongs.compactMap { r -> AccountSong? in
+                        guard let t = r["title"], let u = r["url"], !t.isEmpty else { return nil }
+                        return AccountSong(title: t, url: u, artist: r["artist"] ?? "", album: r["album"] ?? "")
+                    }
+                    return parsed.isEmpty ? nil : (title, pid, parsed)
+                }
+            }.value
+
+            if let jxaResult, !jxaResult.isEmpty {
+                nickname = "Apple Music · 本机"
+                for pl in jxaResult {
+                    let plURL = "melt://apple/apppl/\(pl.id)"
+                    mergedPlaylists.append(AccountPlaylist(title: pl.title, url: plURL))
+                    mergedSongsByPlaylist[plURL] = pl.songs
+                    for s in pl.songs where seenSongIDs.insert(s.id).inserted {
+                        mergedAllSongs.append(s)
+                    }
+                }
+            }
+        }
+
+        if !artBatch.isEmpty {
+            OnlinePlayback.shared.cacheArtworkBatch(artBatch)
+        }
+
+        if !mergedAllSongs.isEmpty || !mergedPlaylists.isEmpty {
+            let msg = tr("已读取 \(mergedAllSongs.count) 首歌曲 · \(mergedPlaylists.count) 个歌单",
+                         "Read \(mergedAllSongs.count) songs · \(mergedPlaylists.count) playlists")
+            status = msg
+            MusicAccounts.shared.applyAppleMusic(
+                nickname: nickname,
+                playlists: mergedPlaylists,
+                songsByPlaylist: mergedSongsByPlaylist,
+                allSongs: mergedAllSongs,
+                status: msg
+            )
+        } else if authorization != .authorized {
+            status = tr("未获 MusicKit 授权且本机「音乐」资料库为空；请允许 CRYSTAL 访问「音乐」或打开 Apple Music 添加曲目。",
+                        "Not authorized for MusicKit and local Music library is empty.")
+        } else {
+            status = tr("已授权但资料库暂无曲目（可确认「音乐」App 中已有歌单）。",
+                        "Authorized, but no tracks found in Music library.")
         }
     }
-    func play(_ song: Song) async {
+
+    // MARK: - Playback Control
+
+    func play(_ song: AccountSong, queue requested: [AccountSong], localPlayer: Player) {
+        localPlayer.pause()
+        OnlinePlayback.shared.stopForLocal()
+        pollTask?.cancel()
+        avPlayer?.pause()
+
+        active = true
+        currentSong = song
+        queue = requested.isEmpty ? [song] : requested
+        progress = 0
+        playing = false
+
+        if let localURL = itLocalURLs[song.id] {
+            let item = AVPlayerItem(url: localURL)
+            if avPlayer == nil { avPlayer = AVPlayer() }
+            avPlayer?.volume = Float(volume)
+            avPlayer?.replaceCurrentItem(with: item)
+            avPlayer?.play()
+            playing = true
+            startPoller(mode: .avPlayer)
+            return
+        }
+
+        if let mkSong = mkSongs[song.id] {
+            let mkQueueList = queue.compactMap { mkSongs[$0.id] }
+            Task {
+                do {
+                    ApplicationMusicPlayer.shared.queue = .init(for: mkQueueList.isEmpty ? [mkSong] : mkQueueList, startingAt: mkSong)
+                    try await ApplicationMusicPlayer.shared.play()
+                    self.playing = true
+                } catch {
+                    self.error = error.localizedDescription
+                }
+            }
+            startPoller(mode: .musicKit)
+            return
+        }
+
+        if song.id.hasPrefix("melt://apple/musicapp/"),
+           let dbID = Int(song.id.replacingOccurrences(of: "melt://apple/musicapp/", with: "")) {
+            playing = true
+            Task.detached {
+                let script = "const m = Application('Music'); const ts = m.tracks.whose({databaseID: \(dbID)})(); if (ts.length) m.play(ts[0]);"
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+                p.arguments = ["-l", "JavaScript", "-e", script]
+                try? p.run()
+                p.waitUntilExit()
+            }
+            startPoller(mode: .musicApp)
+            return
+        }
+
+        error = tr("未找到此 Apple Music 曲目资源，请先点击同步资料库。")
+    }
+
+    func play(_ song: MusicKit.Song) async {
+        let songURL = "melt://apple/mk/\(song.id.rawValue)"
+        mkSongs[songURL] = song
+        let item = AccountSong(title: song.title, url: songURL, artist: song.artistName, album: song.albumTitle ?? "")
+        let items = songs.map { s -> AccountSong in
+            let u = "melt://apple/mk/\(s.id.rawValue)"
+            mkSongs[u] = s
+            return AccountSong(title: s.title, url: u, artist: s.artistName, album: s.albumTitle ?? "")
+        }
+        active = true
+        currentSong = item
+        queue = items.isEmpty ? [item] : items
         do {
             ApplicationMusicPlayer.shared.queue = .init(for: songs, startingAt: song)
             try await ApplicationMusicPlayer.shared.play()
-        } catch { self.error = error.localizedDescription }
+            playing = true
+            startPoller(mode: .musicKit)
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
-    func play(_ playlist: Playlist) async {
+
+    func play(_ playlist: MusicKit.Playlist) async {
         do {
             ApplicationMusicPlayer.shared.queue = .init(for: [playlist])
             try await ApplicationMusicPlayer.shared.play()
-        } catch { self.error = error.localizedDescription }
+            active = true
+            playing = true
+            startPoller(mode: .musicKit)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func toggle() {
+        if let song = currentSong, itLocalURLs[song.id] != nil, let avPlayer {
+            if playing { avPlayer.pause(); playing = false }
+            else { avPlayer.play(); playing = true }
+            return
+        }
+        if let song = currentSong, song.id.hasPrefix("melt://apple/musicapp/") {
+            playing.toggle()
+            Task.detached {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+                p.arguments = ["-l", "JavaScript", "-e", "Application('Music').playpause();"]
+                try? p.run()
+                p.waitUntilExit()
+            }
+            return
+        }
+        if playing {
+            ApplicationMusicPlayer.shared.pause()
+            playing = false
+        } else {
+            Task {
+                try? await ApplicationMusicPlayer.shared.play()
+                self.playing = true
+            }
+        }
+    }
+
+    func pause() {
+        avPlayer?.pause()
+        ApplicationMusicPlayer.shared.pause()
+        if let song = currentSong, song.id.hasPrefix("melt://apple/musicapp/") {
+            Task.detached {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+                p.arguments = ["-l", "JavaScript", "-e", "Application('Music').pause();"]
+                try? p.run()
+                p.waitUntilExit()
+            }
+        }
+        playing = false
+    }
+
+    func stopPlayback() {
+        pollTask?.cancel()
+        pollTask = nil
+        pause()
+        active = false
+    }
+
+    func skip(_ delta: Int, localPlayer: Player) {
+        guard !queue.isEmpty else { return }
+        let next: Int
+        if shuffle && delta > 0 && queue.count > 1 {
+            var randomIdx = Int.random(in: 0..<queue.count)
+            if randomIdx == index {
+                randomIdx = (index + 1) % queue.count
+            }
+            next = randomIdx
+        } else {
+            let candidate = index + delta
+            if queue.indices.contains(candidate) {
+                next = candidate
+            } else if repeatAll {
+                next = ((candidate % queue.count) + queue.count) % queue.count
+            } else {
+                next = ((candidate % queue.count) + queue.count) % queue.count
+            }
+        }
+        play(queue[next], queue: queue, localPlayer: localPlayer)
+    }
+
+    func seek(_ value: Double) {
+        guard value.isFinite else { return }
+        progress = max(0, value)
+        if let song = currentSong, itLocalURLs[song.id] != nil {
+            avPlayer?.seek(to: CMTime(seconds: progress, preferredTimescale: 600))
+            return
+        }
+        if let song = currentSong, song.id.hasPrefix("melt://apple/musicapp/") {
+            let pos = progress
+            Task.detached {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+                p.arguments = ["-l", "JavaScript", "-e", "Application('Music').playerPosition = \(pos);"]
+                try? p.run()
+                p.waitUntilExit()
+            }
+            return
+        }
+        ApplicationMusicPlayer.shared.playbackTime = progress
+    }
+
+    func setVolume(_ value: Double) {
+        volume = min(1, max(0, value))
+        avPlayer?.volume = Float(volume)
+    }
+
+    private enum PollMode { case avPlayer, musicKit, musicApp }
+
+    private func startPoller(mode: PollMode) {
+        pollTask?.cancel()
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(900))
+                guard !Task.isCancelled, let self, self.active else { return }
+                switch mode {
+                case .avPlayer:
+                    if let av = self.avPlayer {
+                        let t = av.currentTime().seconds
+                        if t.isFinite { self.progress = t }
+                        if let d = av.currentItem?.duration.seconds, d.isFinite { self.duration = d }
+                        self.playing = av.timeControlStatus == .playing
+                    }
+                case .musicKit:
+                    let t = ApplicationMusicPlayer.shared.playbackTime
+                    if t.isFinite { self.progress = t }
+                    self.playing = ApplicationMusicPlayer.shared.state.playbackStatus == .playing
+                case .musicApp:
+                    let res = await Task.detached { () -> (Double, Double, Bool)? in
+                        let script = """
+                        const m = Application('Music');
+                        const st = String(m.playerState());
+                        const pos = Number(m.playerPosition() || 0);
+                        let dur = 0;
+                        try { dur = Number(m.currentTrack().duration() || 0); } catch (_) {}
+                        JSON.stringify({ pos, dur, playing: st === 'playing' });
+                        """
+                        let p = Process()
+                        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+                        p.arguments = ["-l", "JavaScript", "-e", script]
+                        let pipe = Pipe()
+                        p.standardOutput = pipe
+                        p.standardError = Pipe()
+                        do { try p.run() } catch { return nil }
+                        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                        p.waitUntilExit()
+                        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+                        return (obj["pos"] as? Double ?? 0, obj["dur"] as? Double ?? 0, obj["playing"] as? Bool ?? false)
+                    }.value
+                    if let res {
+                        self.progress = res.0
+                        if res.1 > 0 { self.duration = res.1 }
+                        self.playing = res.2
+                    }
+                }
+            }
+        }
     }
 }
 
+/// Legacy compatibility alias
+typealias AppleMusicService = AppleMusicSyncManager
+
 struct AppleMusicLibraryView: View {
     let localPlayer: Player
-    @StateObject private var service = AppleMusicService()
+    @ObservedObject private var service = AppleMusicSyncManager.shared
+    @ObservedObject private var accounts = MusicAccounts.shared
     @Environment(\.dismiss) private var dismiss
+
+    private var appleAccount: MusicAccount? {
+        accounts.accounts.first(where: { $0.providerID == "apple" })
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 Text("Apple Music").font(.title.bold())
                 Spacer()
-                Button("暂停") { ApplicationMusicPlayer.shared.pause() }
-                Button("完成") { ApplicationMusicPlayer.shared.pause(); dismiss() }
+                Button("暂停") { service.pause() }
+                Button("完成") { dismiss() }
             }
             Text(service.status).foregroundStyle(.secondary)
-            Text("使用系统音乐授权读取资料库。在线内容取决于账号权益；当前开发构建可能需要配置 MusicKit App ID 与签名。播放控制在此窗口内。")
+            Text("自动尝试 MusicKit 系统授权、本地 Apple Music 资料库及「音乐」App 歌单同步。同步后的歌单会直接进入顶部音源下拉列表与资料库。")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
-                Button("授权并刷新资料库") { Task { await service.connect() } }.disabled(service.busy)
+                Button("授权并同步资料库") { Task { await service.syncAll() } }
+                    .buttonStyle(ServicePillStyle())
+                    .disabled(service.busy)
                 if service.busy { ProgressView().controlSize(.small) }
             }
-            if let error = service.error { Text(error).font(.caption).foregroundStyle(.orange).textSelection(.enabled) }
-            List {
-                Section("歌单（最多显示 100 个）") {
-                    ForEach(service.playlists) { playlist in
-                        Button { localPlayer.pause(); Task { await service.play(playlist) } } label: {
-                            Label(playlist.name, systemImage: "music.note.list")
-                        }.buttonStyle(.plain)
-                    }
-                }
-                Section("歌曲") {
-                    ForEach(service.songs) { song in
-                        Button { localPlayer.pause(); Task { await service.play(song) } } label: {
-                            HStack { Image(systemName: "play.circle"); Text(song.title); Spacer(); Text(song.artistName).foregroundStyle(.secondary) }
-                        }.buttonStyle(.plain)
-                    }
-                }
-                if service.hasMore { Button("加载更多歌曲") { Task { await service.connect(more: true) } }.disabled(service.busy) }
+            if let error = service.error {
+                Text(error).font(.caption).foregroundStyle(.orange).textSelection(.enabled)
             }
-        }.padding(24).frame(width: 780, height: 620)
-            .onDisappear { ApplicationMusicPlayer.shared.pause() }
+            List {
+                if let playlists = appleAccount?.playlists, !playlists.isEmpty {
+                    Section("已同步歌单（\(playlists.count)）") {
+                        ForEach(playlists) { pl in
+                            let plSongs = appleAccount?.playlistSongs?[pl.id] ?? []
+                            HStack {
+                                Label(pl.title, systemImage: "music.note.list")
+                                Spacer()
+                                Text("\(plSongs.count) 首").foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                if let songs = appleAccount?.importedSongs, !songs.isEmpty {
+                    Section("歌曲（\(songs.count)）") {
+                        ForEach(songs.prefix(120)) { song in
+                            Button {
+                                service.play(song, queue: songs, localPlayer: localPlayer)
+                            } label: {
+                                HStack {
+                                    Image(systemName: "play.circle")
+                                    Text(song.title)
+                                    Spacer()
+                                    Text(song.artist).foregroundStyle(.secondary)
+                                }
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(24)
+        .frame(width: 780, height: 620)
+        .task {
+            if (appleAccount?.importedSongs.isEmpty ?? true) && !service.busy {
+                await service.syncAll(allowMusicAppPrompt: true)
+            }
+        }
     }
 }

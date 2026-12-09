@@ -11,8 +11,11 @@ import UniformTypeIdentifiers
     var playing = false
     var progress = 0.0
     var duration = 0.0
-    var volume: Double = 0.8 { didSet { audio.volume = Float(volume) } }
+    var volume: Double = 0.8 { didSet { fadeTask?.cancel(); audio.volume = Float(volume) } }
+    var outputDeviceUID: String? { didSet { audio.audioOutputDeviceUniqueID = outputDeviceUID } }
+    var crossfadeSeconds: Double = UserDefaults.standard.double(forKey: "crossfadeSeconds")
     var shuffle = false { didSet { if shuffle != oldValue { reorderRemaining() } } }
+    private var fadeTask: Task<Void, Never>?
     private var orderedQueue: [Track] = []
     private var wantsPlayback = false
     private var reportedError: String?
@@ -27,6 +30,10 @@ import UniformTypeIdentifiers
     private var ending: NSObjectProtocol?
     init() {
         audio.volume = 0.8
+        if let savedDevice = UserDefaults.standard.string(forKey: "audioOutputDeviceUID"), !savedDevice.isEmpty {
+            outputDeviceUID = savedDevice
+            audio.audioOutputDeviceUniqueID = savedDevice
+        }
         observer = audio.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] time in
             Task { @MainActor in
                 guard let self else { return }
@@ -46,10 +53,6 @@ import UniformTypeIdentifiers
                 self.next(automatic: true)
             }
         }
-        MPRemoteCommandCenter.shared().playCommand.addTarget { [weak self] _ in Task { @MainActor in self?.resume() }; return .success }
-        MPRemoteCommandCenter.shared().pauseCommand.addTarget { [weak self] _ in Task { @MainActor in self?.pause() }; return .success }
-        MPRemoteCommandCenter.shared().nextTrackCommand.addTarget { [weak self] _ in Task { @MainActor in self?.next() }; return .success }
-        MPRemoteCommandCenter.shared().previousTrackCommand.addTarget { [weak self] _ in Task { @MainActor in self?.previous() }; return .success }
     }
     func play(_ track: Track, in tracks: [Track]? = nil) {
         guard FileManager.default.fileExists(atPath: track.path) else { error = localized("文件已移动或删除，请重新导入。"); return }
@@ -70,6 +73,23 @@ import UniformTypeIdentifiers
         reportedError = nil
         do { try saveLibrary?() } catch { self.error = error.localizedDescription }
         audio.replaceCurrentItem(with: AVPlayerItem(url: URL(fileURLWithPath: track.path)))
+        fadeTask?.cancel()
+        if crossfadeSeconds > 0 {
+            let steps = 15
+            let totalNs = UInt64(min(crossfadeSeconds, 6.0) * 1_000_000_000)
+            let stepNs = max(20_000_000, totalNs / UInt64(steps))
+            audio.volume = Float(volume) * 0.05
+            fadeTask = Task { @MainActor [weak self] in
+                for step in 1...steps {
+                    try? await Task.sleep(nanoseconds: stepNs)
+                    guard !Task.isCancelled, let self else { return }
+                    let frac = Float(step) / Float(steps)
+                    self.audio.volume = Float(self.volume) * (0.05 + 0.95 * frac)
+                }
+            }
+        } else {
+            audio.volume = Float(volume)
+        }
         wantsPlayback = true; audio.play()
     }
     func resume() {
