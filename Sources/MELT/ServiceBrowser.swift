@@ -12,6 +12,12 @@ import WebKit
     @Published var message: String?
     @Published var address = ""
     private var didAutoSyncNetease = false
+    /// One-shot automatic binding after the platform's own sign-in completes.
+    /// The user scans the QR once; MELT notices the session and finishes the
+    /// profile/playlist import without asking for a second click.
+    private var autoBindTask: Task<Void, Never>?
+    private var autoBindDone = false
+    private var autoGuidanceAt = Date.distantPast
 
     init(provider: MusicProvider, account: MusicAccount, startURL: URL? = nil) {
         self.provider = provider; self.account = account
@@ -54,6 +60,72 @@ import WebKit
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if navigationAction.targetFrame == nil, navigationAction.request.url?.scheme == "https" { webView.load(navigationAction.request) }
         return nil
+    }
+
+    private var boundNickname: String? {
+        MusicAccounts.shared.accounts.first(where: { $0.id == account.id })?.nickname
+    }
+
+    /// Starts a lightweight watcher for the sheet's lifetime. It never invents
+    /// a login: it waits for the real platform session cookie, then reads the
+    /// profile that is already behind that session.
+    func startAutoBindIfNeeded() {
+        guard provider.id == "qq" || provider.id == "netease",
+              autoBindTask == nil, !autoBindDone else { return }
+        autoBindTask = Task { [weak self] in
+            for _ in 0..<90 {
+                try? await Task.sleep(for: .milliseconds(1000))
+                guard !Task.isCancelled, let self else { return }
+                if self.autoBindDone || self.boundNickname != nil {
+                    self.autoBindDone = true
+                    return
+                }
+                guard await self.hasProviderSessionCookie() else { continue }
+
+                if self.provider.id == "qq" {
+                    let profile = URL(string: "https://y.qq.com/n/ryqq_v2/profile")!
+                    let onProfile = (self.webView.url?.path ?? "").contains("/n/ryqq_v2/profile")
+                    if !onProfile {
+                        if Date().timeIntervalSince(self.autoGuidanceAt) > 2.0 {
+                            self.autoGuidanceAt = Date()
+                            self.webView.load(URLRequest(url: profile))
+                        }
+                        continue
+                    }
+                    await self.readProfile(silent: true)
+                    if self.boundNickname != nil {
+                        self.autoBindDone = true
+                        self.message = tr("已自动绑定 \(self.boundNickname ?? "")，无需再点刷新。",
+                                          "Bound \(self.boundNickname ?? "") automatically — no extra click needed.")
+                        return
+                    }
+                } else {
+                    await self.refreshNetease(silent: true)
+                    if self.boundNickname != nil {
+                        self.autoBindDone = true
+                        self.message = tr("已自动绑定 \(self.boundNickname ?? "")，歌单会在后台导入。",
+                                          "Bound \(self.boundNickname ?? "") automatically — playlists keep importing.")
+                        return
+                    }
+                }
+            }
+        }
+    }
+
+    private func hasProviderSessionCookie() async -> Bool {
+        let store = webView.configuration.websiteDataStore.httpCookieStore
+        let names: Set<String> = provider.id == "qq"
+            ? ["qqmusic_key", "qm_keyst", "skey", "uin", "p_uin"]
+            : ["MUSIC_U", "__csrf", "NMTID"]
+        let host = provider.id == "qq" ? "qq.com" : "163.com"
+        return await withCheckedContinuation { continuation in
+            store.getAllCookies { cookies in
+                let found = cookies.contains { cookie in
+                    cookie.domain.contains(host) && names.contains(cookie.name)
+                }
+                continuation.resume(returning: found)
+            }
+        }
     }
 
     func readProfile(silent: Bool = false) async {
@@ -323,5 +395,6 @@ struct ServiceBrowser: View {
                 Button("取消", role: .cancel) {}
                 Button("清除", role: .destructive) { Task { await model.clearSession() } }
             } message: { Text("仅清除 MELT 内此平台的网页缓存和登录信息，不会注销平台账号。") }
+            .onAppear { model.startAutoBindIfNeeded() }
     }
 }

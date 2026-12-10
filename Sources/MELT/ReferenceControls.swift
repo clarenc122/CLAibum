@@ -3,7 +3,7 @@ import SwiftUI
 /// Reference 1: a sliding glass lens, a warm/cool rim and dissipating particles.
 struct GlassAppearanceSwitch: View {
     var beforeChange: () -> Void = {}
-    @AppStorage("appearance") private var appearance = "dark"
+    @AppStorage("appearance") private var appearance = "system"
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduce
     @State private var burst: Date?

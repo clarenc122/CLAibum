@@ -495,7 +495,31 @@ private struct ITLibrarySnapshot: Sendable {
                 next = ((candidate % queue.count) + queue.count) % queue.count
             }
         }
-        play(queue[next], queue: queue, localPlayer: localPlayer)
+        let targetSong = queue[next]
+        // When the whole queue already lives in ApplicationMusicPlayer, ask it
+        // to move one entry instead of rebuilding the queue (which stopped the
+        // deck and caused the multi-second blackout).
+        let literalNext = delta == 1 && next == index + 1
+        let usesSystemQueue = active && !shuffle && literalNext
+            && !itLocalURLs.keys.contains(targetSong.id)
+            && ApplicationMusicPlayer.shared.queue.currentEntry != nil
+        if usesSystemQueue {
+            currentSong = targetSong
+            progress = 0
+            duration = 0
+            playing = true
+            Task {
+                do {
+                    try await ApplicationMusicPlayer.shared.skipToNextEntry()
+                    self.playing = ApplicationMusicPlayer.shared.state.playbackStatus == .playing
+                } catch {
+                    self.error = error.localizedDescription
+                }
+            }
+            startPoller(mode: .musicKit)
+            return
+        }
+        play(targetSong, queue: queue, localPlayer: localPlayer)
     }
 
     func seek(_ value: Double) {

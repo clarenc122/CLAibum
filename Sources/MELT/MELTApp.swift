@@ -16,10 +16,41 @@ final class MELTSingleInstanceDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+/// A single source of truth for the macOS content-area geometry. The WebUI
+/// receives this same content box through its viewport, so AppKit constraints
+/// and the responsive layout engine can never disagree about the minimum.
+enum WindowSizePolicy {
+    static let minimumContentSize = NSSize(width: 960, height: 700)
+    static let preferredContentSize = NSSize(width: 1440, height: 900)
+}
+
+/// SwiftUI does not expose the hosting NSWindow synchronously. Attaching this
+/// zero-cost probe lets us set the real contentMinSize once the scene exists,
+/// without replacing the system title bar, full-screen or tiling behaviour.
+private struct MainWindowSizeProbe: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        DispatchQueue.main.async { configure(view.window) }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async { configure(nsView.window) }
+    }
+
+    private func configure(_ window: NSWindow?) {
+        guard let window, window.styleMask.contains(.resizable) else { return }
+        let minimum = WindowSizePolicy.minimumContentSize
+        if window.contentMinSize != minimum {
+            window.contentMinSize = minimum
+        }
+    }
+}
+
 @main struct MELTApp: App {
     @NSApplicationDelegateAdaptor(MELTSingleInstanceDelegate.self) private var singleInstance
     @State private var player = Player()
-    @AppStorage("appearance") private var appearance = "dark"
+    @AppStorage("appearance") private var appearance = "system"
     @AppStorage("language") private var language = "zh-Hans"
     let container: ModelContainer
     init() {
@@ -28,12 +59,18 @@ final class MELTSingleInstanceDelegate: NSObject, NSApplicationDelegate {
             let ok = MainActor.assumeIsolated { EffectsPreview.run(path: path) }
             exit(ok ? 0 : 1)
         }
+        if UserDefaults.standard.string(forKey: "appearanceSystemMigratedV2") != "1" {
+            UserDefaults.standard.set("system", forKey: "appearance")
+            UserDefaults.standard.set("1", forKey: "appearanceSystemMigratedV2")
+        }
         do { container = try ModelContainer(for: Track.self) }
         catch { fatalError(tr("MELT 无法打开资料库：\(error.localizedDescription)", "MELT couldn't open the library: \(error.localizedDescription)")) }
     }
     var body: some Scene {
-        WindowGroup("CRYSTAL") { RootView(player: player).environment(\.locale, Locale(identifier: language)).preferredColorScheme(appearance == "dark" ? .dark : appearance == "light" ? .light : nil) }.modelContainer(container)
-            .defaultSize(width: 1280, height: 820)
+        WindowGroup("CLAibum") { RootView(player: player).environment(\.locale, Locale(identifier: language)).preferredColorScheme(appearance == "dark" ? .dark : appearance == "light" ? .light : nil) }.modelContainer(container)
+            .defaultSize(width: WindowSizePolicy.preferredContentSize.width,
+                         height: WindowSizePolicy.preferredContentSize.height)
+            .windowResizability(.contentMinSize)
             .windowStyle(.hiddenTitleBar)
             .commands {
                 CommandGroup(after: .newItem) { Button("导入音乐…") { player.importFiles(context: container.mainContext) }.keyboardShortcut("o") }
@@ -75,6 +112,7 @@ struct RootView: View {
     @AppStorage("customAccentB") private var customAccentB = 0.98
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage("appearance") private var appearance = "system"
     @ObservedObject private var online = OnlinePlayback.shared
     @ObservedObject private var aura = MeltAuraCoordinator.shared
     @State private var search = ""
@@ -123,6 +161,10 @@ struct RootView: View {
     }
 
     private var stageScheme: ColorScheme { section == "黑胶" ? .dark : colorScheme }
+    private var preferredStageScheme: ColorScheme? {
+        if section == "黑胶" { return .dark }
+        return appearance == "system" ? nil : colorScheme
+    }
 
     var body: some View {
         CrystalWebHostRoot(
@@ -138,8 +180,11 @@ struct RootView: View {
             }
         )
         .environment(\.colorScheme, stageScheme)
-        .preferredColorScheme(stageScheme)
-        .modifier(GlassSweep(controller: sweep)).frame(minWidth: 1050, minHeight: 680)
+        .preferredColorScheme(preferredStageScheme)
+        .modifier(GlassSweep(controller: sweep))
+        .frame(minWidth: WindowSizePolicy.minimumContentSize.width,
+               minHeight: WindowSizePolicy.minimumContentSize.height)
+        .background(MainWindowSizeProbe())
 
             .onReceive(NotificationCenter.default.publisher(for: .meltToggleImmersive)) { _ in
                 immersive.toggle()

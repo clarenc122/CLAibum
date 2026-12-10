@@ -55,6 +55,7 @@ export type NativeSyncPayload = {
   repeat?: boolean
   services?: NativeServicePayload[]
   darkMode?: boolean
+  appearanceMode?: 'system' | 'light' | 'dark'
   statusMessage?: string | null
   lyrics?: string[]
   lyricIndex?: number
@@ -85,6 +86,11 @@ export type NativeTickPayload = {
   statusMessage?: string | null
   lyrics?: string[]
   lyricIndex?: number
+}
+
+export type NativeAlbumScroll = {
+  delta: number
+  ended: boolean
 }
 
 export type NativeVoiceState = {
@@ -127,6 +133,7 @@ declare global {
     __crystalSync?: (payload: NativeSyncPayload) => void
     __crystalTick?: (payload: NativeTickPayload) => void
     __crystalCommand?: (cmd: NativeCommand) => void
+    __crystalAlbumScroll?: (payload: NativeAlbumScroll) => void
     __crystalVoiceResult?: (query: string) => void
     __crystalVoiceState?: (state: NativeVoiceState) => void
     __crystalNotice?: (message: string) => void

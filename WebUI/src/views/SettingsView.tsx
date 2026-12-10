@@ -26,6 +26,7 @@ import { GlassSelect } from '@/components/liquid-glass/glass-select'
 import { toast } from '@/components/liquid-glass/glass-toast'
 import { THEME_ACCENTS, type ThemeAccent, type ThemeAccentKey } from '@/data/albums'
 import { t, type AppLanguage } from '@/lib/i18n'
+import { updateAdaptivePreferences, useAdaptiveLayout, type SidebarPreference } from '@/lib/adaptive-layout'
 import type { NativeAudioDevice, NativeUpdateState } from '@/lib/nativeBridge'
 
 type SettingsSectionTab = 'appearance' | 'audio' | 'updates' | 'legal'
@@ -180,6 +181,8 @@ type SettingsViewProps = {
   onLanguageChange: (lang: AppLanguage) => void
   darkMode: boolean
   onDarkModeChange: (v: boolean) => void
+  appearanceMode: 'system' | 'light' | 'dark'
+  onAppearanceModeChange: (mode: 'system' | 'light' | 'dark') => void
   showGrid: boolean
   onShowGridChange: (v: boolean) => void
   themeAccentKey: ThemeAccentKey
@@ -224,6 +227,8 @@ export const SettingsView = memo(function SettingsView({
   onLanguageChange,
   darkMode,
   onDarkModeChange,
+  appearanceMode,
+  onAppearanceModeChange,
   showGrid,
   onShowGridChange,
   themeAccentKey,
@@ -263,6 +268,7 @@ export const SettingsView = memo(function SettingsView({
   accent,
 }: SettingsViewProps) {
   const [section, setSection] = useState<SettingsSectionTab>('appearance')
+  const adaptive = useAdaptiveLayout()
 
   const sectionTabs = useMemo(
     () =>
@@ -375,6 +381,18 @@ export const SettingsView = memo(function SettingsView({
                 />
               </SettingsRow>
               <SettingsRow
+                title={t(lang, '跟随 Mac 外观', 'Follow Mac Appearance')}
+                description={t(lang, '随系统深色/浅色模式实时自动切换', 'Switch automatically with macOS light and dark mode')}
+              >
+                <Switch
+                  label=""
+                  size="sm"
+                  checked={appearanceMode === 'system'}
+                  onChange={(v) => onAppearanceModeChange(v ? 'system' : darkMode ? 'dark' : 'light')}
+                  color={accent.hex}
+                />
+              </SettingsRow>
+              <SettingsRow
                 title={t(lang, '光学折射微网格', 'Refraction Grid')}
                 description={t(lang, '增强玻璃边缘弯曲与空间纵深参考', 'Subtle hairline coordinates behind glass controls')}
               >
@@ -417,6 +435,77 @@ export const SettingsView = memo(function SettingsView({
                   options={accentOptions}
                 />
               </SettingsRow>
+            </SettingsGroup>
+
+            <SettingsGroup
+              title={t(lang, '界面布局', 'Layout')}
+              action={
+                <span className="rounded-full border border-white/12 bg-current/6 px-2.5 py-1 text-[10px] font-semibold tracking-wider uppercase opacity-65">
+                  {adaptive.mode === 'expanded'
+                    ? t(lang, '完整', 'Expanded')
+                    : adaptive.mode === 'compact'
+                      ? t(lang, '紧凑', 'Compact')
+                      : t(lang, '最小', 'Minimum')}
+                </span>
+              }
+            >
+              <SettingsRow
+                title={t(lang, '侧边栏显示方式', 'Sidebar')}
+                description={t(lang, '自动适配会随窗口宽度折叠为精密图标导航', 'Automatic folds the rail into an icon dock as the window narrows')}
+              >
+                <GlassTabs<SidebarPreference>
+                  aria-label={t(lang, '侧边栏显示方式', 'Sidebar mode')}
+                  size="sm"
+                  value={adaptive.sidebarPreference}
+                  onValueChange={(next) => updateAdaptivePreferences({ sidebar: next })}
+                  options={[
+                    { value: 'automatic', label: t(lang, '自动', 'Auto') },
+                    { value: 'expanded', label: t(lang, '完整', 'Full') },
+                    { value: 'icons', label: t(lang, '仅图标', 'Icons') },
+                  ]}
+                />
+              </SettingsRow>
+              <SettingsRow
+                title={t(lang, '紧凑控件密度', 'Compact Controls')}
+                description={t(lang, '减少工具栏、侧栏与播放栏的内部留白', 'Tighter insets across toolbar, rail and transport')}
+              >
+                <Switch
+                  label=""
+                  size="sm"
+                  checked={adaptive.compactControls}
+                  onChange={(v) => updateAdaptivePreferences({ compactControls: v })}
+                  color={accent.hex}
+                />
+              </SettingsRow>
+              <SettingsRow
+                title={t(lang, '自动简化工具栏', 'Auto-Simplify Toolbar')}
+                description={t(lang, '窗口变窄时把次要按钮收进 More 菜单', 'Move secondary actions into More as the window narrows')}
+              >
+                <Switch
+                  label=""
+                  size="sm"
+                  checked={adaptive.autoSimplifyToolbar}
+                  onChange={(v) => updateAdaptivePreferences({ autoSimplifyToolbar: v })}
+                  color={accent.hex}
+                />
+              </SettingsRow>
+              <SettingsRow
+                title={t(lang, '布局过渡动画', 'Layout Transitions')}
+                description={t(lang, '折叠与重新居中时使用连续弹簧过渡；遵循减少动态效果', 'Spring rail resizing & recentering; respects Reduce Motion')}
+              >
+                <Switch
+                  label=""
+                  size="sm"
+                  checked={adaptive.animateLayout}
+                  onChange={(v) => updateAdaptivePreferences({ animateLayout: v })}
+                  color={accent.hex}
+                />
+              </SettingsRow>
+              {adaptive.preferenceCapped && (
+                <p className="pb-2 text-[11px] leading-relaxed text-amber-300/80">
+                  {t(lang, '当前窗口宽度不足，已临时使用紧凑布局以保证所有控件可用。', 'This window is too narrow for the full rail, so compact layout is applied temporarily.')}
+                </p>
+              )}
             </SettingsGroup>
 
             <SettingsGroup

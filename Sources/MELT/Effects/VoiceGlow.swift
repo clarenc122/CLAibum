@@ -117,9 +117,9 @@ final class VoiceAudioEngine: @unchecked Sendable {
         case .notDetermined:
             return await withCheckedContinuation { continuation in
                 SFSpeechRecognizer.requestAuthorization { status in
-                    Task { @MainActor in
-                        continuation.resume(returning: status == .authorized)
-                    }
+                    // The callback arrives on an arbitrary queue; resuming a checked
+                    // continuation from there is safe and avoids an executor assertion.
+                    continuation.resume(returning: status == .authorized)
                 }
             }
         default: return false

@@ -29,6 +29,9 @@ final class CrystalDesktopCenter: NSObject {
     var navigate: ((Int) -> Void)?
     /// Set by the WebUI host: steps the Cover Flow album by ±1 (home only).
     var stepAlbum: ((Int) -> Void)?
+    /// Set by the WebUI host: streams a horizontal trackpad delta to the home
+    /// Cover Flow so it follows the fingers, then settles once the gesture ends.
+    var albumScroll: ((CGFloat, Bool) -> Void)?
     /// Set by the app shell.
     var toggleImmersive: (() -> Void)?
 
@@ -47,7 +50,9 @@ final class CrystalDesktopCenter: NSObject {
 
     private var scrollMonitor: Any?
     private var keyMonitor: Any?
-    private var trackpadX: CGFloat = 0
+    private var scrollEndWork: DispatchWorkItem?
+    private var scrollGestureActive = false
+    private var scrollGestureCommitted = false
     private var lastPageFlip = Date.distantPast
 
     func attach(player: Player) {
@@ -396,28 +401,64 @@ final class CrystalDesktopCenter: NSObject {
         guard scrollMonitor == nil else { return }
 
         scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            if ProcessInfo.processInfo.environment["MELT_TRACE_SCROLL"] != nil {
+                let line = "dx=\(event.scrollingDeltaX) dy=\(event.scrollingDeltaY) precise=\(event.hasPreciseScrollingDeltas) phase=\(event.phase.rawValue) momentum=\(event.momentumPhase.rawValue)\n"
+                if let data = line.data(using: .utf8) {
+                    let url = URL(fileURLWithPath: "/tmp/claibum_scroll.log")
+                    if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(data); try? h.close() }
+                    else { try? data.write(to: url) }
+                }
+            }
             guard let self, event.hasPreciseScrollingDeltas else { return event }
             let blocked = !event.modifierFlags.intersection([.command, .option, .control]).isEmpty
+            if blocked { return event }
+
+            // Trackpad gestures arrive in phases. Commit on finger-up instead of
+            // waiting out the momentum tail, otherwise the switch feels delayed
+            // by most of a second after the hand has already left the trackpad.
+            let isEnd = event.phase == .ended || event.phase == .cancelled
+            if isEnd, self.scrollGestureActive {
+                if !self.scrollGestureCommitted {
+                    self.albumScroll?(0, true)
+                    self.scrollGestureCommitted = true
+                }
+                self.scrollGestureActive = false
+                self.scrollEndWork?.cancel()
+                self.scrollEndWork = nil
+                return nil
+            }
+
+            // Inertia is consumed but never stepped: it would otherwise queue
+            // extra albums after the release that was already committed.
+            if !event.momentumPhase.isEmpty { return nil }
+
             let horizontal = abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY)
             // Consume horizontal trackpad motion so the web view never rubber-bands sideways
             // (that sideways bounce is what produced the grey horizontal scrollbar and the
             // strip of clipped UI at the edge of the window).
             if horizontal {
-                if !blocked, event.momentumPhase.isEmpty, event.phase != .ended {
-                    self.trackpadX += event.scrollingDeltaX
+                if event.phase == .began || event.phase == .mayBegin ||
+                    (event.phase == .changed && !self.scrollGestureActive) {
+                    self.scrollGestureActive = true
+                    self.scrollGestureCommitted = false
                 }
-                if event.phase == .ended {
-                    let travel = self.trackpadX
-                    self.trackpadX = 0
-                    if !blocked, abs(travel) > 52 {
-                        let step = travel < 0 ? 1 : -1
-                        Task { @MainActor in self.stepAlbum?(step) }
-                    }
+                guard self.scrollGestureActive, !self.scrollGestureCommitted else { return nil }
+
+                let delta = event.scrollingDeltaX
+                if delta != 0 { self.albumScroll?(delta, false) }
+
+                // Devices (or synthetic events) that never deliver `.ended` still
+                // settle quickly: 90ms after the last horizontal delta.
+                self.scrollEndWork?.cancel()
+                let end = DispatchWorkItem { [weak self] in
+                    guard let self, self.scrollGestureActive, !self.scrollGestureCommitted else { return }
+                    self.albumScroll?(0, true)
+                    self.scrollGestureCommitted = true
+                    self.scrollGestureActive = false
                 }
+                self.scrollEndWork = end
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.09, execute: end)
                 return nil
-            }
-            if event.phase == .ended || event.momentumPhase == .ended {
-                self.trackpadX = 0
             }
             return event
         }

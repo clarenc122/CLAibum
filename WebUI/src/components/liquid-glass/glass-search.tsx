@@ -535,7 +535,7 @@ export function GlassSearch({
       onPointerLeave={() => setHovered(false)}
       data-glass-arrive={arrive ? '' : undefined}
       style={arrive ? ({ '--glass-search-from': SEARCH.arriveScale, '--glass-search-ms': `${SEARCH.arriveMs}ms` } as CSSProperties) : undefined}
-      className={`relative h-12 w-80 max-w-full ${open || leaving ? 'z-20' : ''} ${className}`}
+      className={`relative h-12 w-full max-w-full ${open || leaving ? 'z-20' : ''} ${className}`}
     >
       {arrive && (
         <style href="liquid-glass-search" precedence="default">

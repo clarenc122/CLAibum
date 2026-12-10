@@ -100,9 +100,9 @@ final class OnlineWebView: WKWebView {
             url = direct
         }
         providerID = provider
+        let fallbackQueue = account.importedSongs.isEmpty ? account.songs : account.importedSongs
         Self.trace("play song=\(song.title) url=\(song.url) queue=\(requested?.count ?? account.importedSongs.count) reusedWebView=\(webView != nil)")
         local.pause(); localPlayer = local; active = true
-        let fallbackQueue = account.importedSongs.isEmpty ? account.songs : account.importedSongs
         queue = requested?.isEmpty == false ? requested! : fallbackQueue
         current = song
         progress = 0; duration = 0; playing = false; loading = true
@@ -200,6 +200,31 @@ final class OnlineWebView: WKWebView {
         }
     }
 
+    private func playbackURL(for song: AccountSong, provider: String) -> URL? {
+        if provider == "netease" {
+            guard let songID = Self.neteaseSongID(song.url) else { return nil }
+            return URL(string: "https://music.163.com/outchain/player?type=2&id=\(songID)&auto=1&height=66")
+        }
+        guard let direct = URL(string: song.url), direct.host == "y.qq.com" else { return nil }
+        return direct
+    }
+
+    private func startPolling() {
+        poll?.cancel()
+        poll = Task { [weak self] in
+            while !Task.isCancelled {
+                let nearEnd = (self?.duration ?? 0) > 1
+                    && (self?.progress ?? 0) >= (self?.duration ?? 0) - 2
+                let interval: Duration = (self?.playing == true && self?.loading == false)
+                    ? (nearEnd ? .milliseconds(200) : .milliseconds(800))
+                    : .milliseconds(500)
+                try? await Task.sleep(for: interval)
+                guard !Task.isCancelled, let self else { return }
+                await self.sample()
+            }
+        }
+    }
+
     func skip(_ delta: Int, local: Player, automatic: Bool = false) {
         guard !queue.isEmpty, let id = accountID,
               let account = MusicAccounts.shared.accounts.first(where: { $0.id == id }) else { return }
@@ -225,11 +250,17 @@ final class OnlineWebView: WKWebView {
 
     func pause() {
         pausedByUser = true
-        if providerID == "netease" {
-            webView?.evaluateJavaScript(Self.neteasePauseScript, completionHandler: nil)
+        // Freeze every deck, not just the visible one. A leftover hidden
+        // web view would otherwise keep its own audio stream running after
+        // the user pressed pause.
+        let freeze = "window.__meltAllowPlay = false; (window.__meltMedia || []).forEach(e => { try { e.pause(); } catch (_) {} })"
+        if let view = webView {
+            view.pauseAllMediaPlayback(completionHandler: nil)
+            view.evaluateJavaScript(freeze, completionHandler: nil)
+            if providerID == "netease" {
+                view.evaluateJavaScript(Self.neteasePauseScript, completionHandler: nil)
+            }
         }
-        webView?.evaluateJavaScript("(window.__meltMedia || []).forEach(e => { try { e.pause(); } catch (_) {} })", completionHandler: nil)
-        webView?.pauseAllMediaPlayback(completionHandler: nil)
         playing = false
     }
 
@@ -367,7 +398,8 @@ final class OnlineWebView: WKWebView {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        let token = mediaToken
+        let activeView = webView === self.webView
+        let token = activeView ? mediaToken : "preload"
         webView.evaluateJavaScript("window.__meltToken = '\(token)'") { _, _ in }
         // Wait for actual media progress before clearing loading.
     }
@@ -389,7 +421,10 @@ final class OnlineWebView: WKWebView {
         autoAdvance(local: localPlayer)
     }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { if (error as NSError).code != NSURLErrorCancelled { loading = false; message = tr("连接失败，请打开平台播放页重试。") } }
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { playing = false; message = tr("平台播放进程已停止，请重新选择歌曲。") }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard webView === self.webView else { return }
+        playing = false; message = tr("平台播放进程已停止，请重新选择歌曲。")
+    }
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if let url = navigationAction.request.url, url.scheme == "https",
            ["y.qq.com", "music.163.com"].contains(url.host ?? "") { webView.load(navigationAction.request) }

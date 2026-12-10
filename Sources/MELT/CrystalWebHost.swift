@@ -396,6 +396,7 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
     private var pendingAutoPlayDemo = false
     private var cancellables = Set<AnyCancellable>()
     private var tickTask: Task<Void, Never>?
+    private var appearanceTask: Task<Void, Never>?
     private var voicePollTask: Task<Void, Never>?
     private var lastVoiceSignature: String = ""
     private var observersStarted = false
@@ -473,6 +474,23 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
         NotificationCenter.default.publisher(for: .meltOpenQuickSwitch)
             .sink { [weak self] _ in self?.sendCommand("search") }
             .store(in: &cancellables)
+
+        appearanceTask?.cancel()
+        appearanceTask = Task { @MainActor [weak self] in
+            var lastMode = self?.appearanceModeValue()
+            var lastDark = self?.currentAppearanceIsDark()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(700))
+                guard !Task.isCancelled, let self else { return }
+                let mode = self.appearanceModeValue()
+                let dark = self.currentAppearanceIsDark()
+                if mode != lastMode || dark != lastDark {
+                    lastMode = mode
+                    lastDark = dark
+                    self.pushAppearance()
+                }
+            }
+        }
 
         tickTask?.cancel()
         tickTask = Task { @MainActor [weak self] in
@@ -738,6 +756,13 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
         case "setAppearance":
             if let dark = body["darkMode"] as? Bool {
                 onSetAppearance(dark)
+                pushAppearance()
+            }
+
+        case "setAppearanceMode":
+            if let mode = body["mode"] as? String, ["system", "light", "dark"].contains(mode) {
+                UserDefaults.standard.set(mode, forKey: "appearance")
+                pushAppearance()
             }
 
         case "setVinylProfile":
@@ -858,6 +883,24 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
               let arr = String(data: data, encoding: .utf8) else { return }
         let arg = String(arr.dropFirst().dropLast())
         webView.evaluateJavaScript("window.__crystalNotice && window.__crystalNotice(\(arg))", completionHandler: nil)
+    }
+
+    private func appearanceModeValue() -> String {
+        let raw = UserDefaults.standard.string(forKey: "appearance") ?? "system"
+        return raw == "light" || raw == "dark" ? raw : "system"
+    }
+
+    private func currentAppearanceIsDark() -> Bool {
+        switch appearanceModeValue() {
+        case "light": return false
+        case "dark": return true
+        default:
+            return NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        }
+    }
+
+    func pushAppearance() {
+        pushUpdateState(["darkMode": currentAppearanceIsDark(), "appearanceMode": appearanceModeValue()])
     }
 
     private func pushUpdateState(_ payload: [String: Any]) {
@@ -1188,6 +1231,18 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
         sendCommand(delta > 0 ? "albumNext" : "albumPrev")
     }
 
+    /// Streams one trackpad delta to the WebUI Cover Flow. The covers stay pinned
+    /// during the gesture; the accumulated distance only decides the single step
+    /// taken when the gesture ends.
+    func albumScroll(_ delta: CGFloat, ended: Bool) {
+        guard jsReady, let webView else { return }
+        let payload: [String: Any] = ["delta": Double(delta), "ended": ended]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        webView.evaluateJavaScript("window.__crystalAlbumScroll && window.__crystalAlbumScroll(\(json))",
+                                   completionHandler: nil)
+    }
+
     /// Moves the WebUI one page left/right. Used by two-finger trackpad swipes and ⌘[ / ⌘].
     func navigateSection(step: Int) {
         let cmd = step > 0 ? "navNext" : "navPrev"
@@ -1403,7 +1458,7 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
             vol = player.volume
         }
 
-        let dark = (UserDefaults.standard.string(forKey: "appearance") ?? "dark") != "light"
+        let dark = currentAppearanceIsDark()
         let audioInfo = CrystalAudioDevices.listOutputDevices()
         let selectedAudio = UserDefaults.standard.string(forKey: "audioOutputDeviceUID") ?? ""
         let disk = schemeHandler.diskStats()
@@ -1425,6 +1480,7 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
             "repeat": player.state.repeatMode != .off,
             "services": servicePayloads,
             "darkMode": dark,
+            "appearanceMode": appearanceModeValue(),
             "cacheCount": disk.files,
             "cacheLabel": cacheLabel,
             "audioDevices": audioInfo.devices,
@@ -1468,6 +1524,39 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
 
 // MARK: - NSViewRepresentable WKWebView
 
+/// WKWebView otherwise advertises its current page as an intrinsic size, which
+/// makes SwiftUI keep the whole window at the previous larger width after a
+/// resize. Reporting no intrinsic size keeps the stage tied to the real window.
+final class FlexibleWebView: WKWebView {
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+    }
+
+    /// The page itself is always exactly the window size; any vertical bounce
+    /// only exposes a grey strip above/below the artwork. Kill elasticity on
+    /// the internal scroll view instead of letting the whole UI look unstuck.
+    func pinViewport() {
+        pinScrollViews(in: self)
+    }
+
+    private func pinScrollViews(in view: NSView) {
+        if let scroll = view as? NSScrollView {
+            scroll.verticalScrollElasticity = .none
+            scroll.horizontalScrollElasticity = .none
+            scroll.hasVerticalScroller = false
+            scroll.hasHorizontalScroller = false
+            scroll.drawsBackground = false
+            scroll.backgroundColor = .clear
+        }
+        for subview in view.subviews { pinScrollViews(in: subview) }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        pinViewport()
+    }
+}
+
 struct CrystalWebView: NSViewRepresentable {
     @ObservedObject var bridge: CrystalWebBridge
     var isHidden: Bool
@@ -1478,7 +1567,7 @@ struct CrystalWebView: NSViewRepresentable {
         config.userContentController.add(bridge, name: "crystal")
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
 
-        let webView = WKWebView(frame: .zero, configuration: config)
+        let webView = FlexibleWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = bridge
         webView.setValue(false, forKey: "drawsBackground")
         webView.wantsLayer = true
@@ -1489,6 +1578,7 @@ struct CrystalWebView: NSViewRepresentable {
         if let url = URL(string: "crystal-ui://app/index.html") {
             webView.load(URLRequest(url: url))
         }
+        DispatchQueue.main.async { (webView as? FlexibleWebView)?.pinViewport() }
         return webView
     }
 
@@ -1496,6 +1586,7 @@ struct CrystalWebView: NSViewRepresentable {
         if nsView.isHidden != isHidden {
             nsView.isHidden = isHidden
         }
+        (nsView as? FlexibleWebView)?.pinViewport()
     }
 }
 
@@ -1560,7 +1651,10 @@ struct CrystalWebHostRoot: View {
 
     var body: some View {
         mainStage
-            .frame(minWidth: 1050, minHeight: 680)
+            .frame(
+                minWidth: WindowSizePolicy.minimumContentSize.width,
+                minHeight: WindowSizePolicy.minimumContentSize.height
+            )
             .modifier(CrystalHostSyncModifier(
                 bridge: bridge,
                 player: player,
@@ -1616,13 +1710,22 @@ struct CrystalWebHostRoot: View {
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .padding(showOnlineSource ? 18 : 0)
+                .frame(
+                    width: showOnlineSource ? nil : 0,
+                    height: showOnlineSource ? nil : 0,
+                    alignment: .topLeading
+                )
+                .clipped()
                 .zIndex(showOnlineSource ? 12 : -1)
             }
 
-            CrystalWebView(bridge: bridge, isHidden: bridge.showVinyl3D)
-                .ignoresSafeArea()
-                .allowsHitTesting(!bridge.showVinyl3D)
-                .zIndex(1)
+            GeometryReader { proxy in
+                CrystalWebView(bridge: bridge, isHidden: bridge.showVinyl3D)
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .allowsHitTesting(!bridge.showVinyl3D)
+            }
+            .ignoresSafeArea()
+            .zIndex(1)
 
             if bridge.showVinyl3D {
                 ZStack {
@@ -1675,6 +1778,9 @@ private struct CrystalHostSyncModifier: ViewModifier {
                 }
                 CrystalDesktopCenter.shared.stepAlbum = { [weak weakBridge] step in
                     weakBridge?.stepAlbum(step)
+                }
+                CrystalDesktopCenter.shared.albumScroll = { [weak weakBridge] delta, ended in
+                    weakBridge?.albumScroll(delta, ended: ended)
                 }
                 CrystalDesktopCenter.shared.toggleImmersive = { [weak weakBridge] in
                     weakBridge?.sendCommand("immersive")

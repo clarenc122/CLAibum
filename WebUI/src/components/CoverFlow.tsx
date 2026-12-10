@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 
 import type { AlbumTrack } from '@/data/albums'
 
@@ -191,7 +191,10 @@ type CoverFlowProps = {
   gridAlbums?: AlbumTrack[]
   activeAlbumId?: string
   onSelectGrid?: (album: AlbumTrack) => void
+  layoutMode?: 'expanded' | 'compact' | 'minimum'
 }
+
+type FlowGeometry = { width: number; height: number }
 
 export const CoverFlow = memo(function CoverFlow({
   albums,
@@ -201,41 +204,101 @@ export const CoverFlow = memo(function CoverFlow({
   gridAlbums,
   activeAlbumId,
   onSelectGrid,
+  layoutMode = 'expanded',
 }: CoverFlowProps) {
+  const stageRef = useRef<HTMLDivElement | null>(null)
+  const [geometry, setGeometry] = useState<FlowGeometry>({ width: 0, height: 0 })
+
+  useEffect(() => {
+    const node = stageRef.current
+    if (!node) return
+    let frame = 0
+    const measure = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        const rect = node.getBoundingClientRect()
+        setGeometry((prev) =>
+          Math.abs(prev.width - rect.width) < 1 && Math.abs(prev.height - rect.height) < 1
+            ? prev
+            : { width: rect.width, height: rect.height },
+        )
+      })
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(node)
+    measure()
+    return () => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+    }
+  }, [viewMode])
+
+  const stageWidth = geometry.width || (layoutMode === 'minimum' ? 720 : layoutMode === 'compact' ? 900 : 1120)
+  const stageHeight = geometry.height || (layoutMode === 'minimum' ? 280 : 480)
+
   if (viewMode === 'grid') {
     const display = gridAlbums ?? albums.slice(0, 15)
+    const columns = stageWidth >= 1040 ? 5 : stageWidth >= 860 ? 4 : 3
     return (
-      <div className="mx-auto grid w-full max-w-[780px] grid-cols-5 gap-3 px-4 py-2">
-        {display.map((item, idx) => {
-          const isActive = activeAlbumId ? item.id === activeAlbumId : idx === activeIndex
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => (onSelectGrid ? onSelectGrid(item) : onSelect(idx))}
-              className={`group relative aspect-square cursor-pointer overflow-hidden rounded-[18px] border text-left transition-[transform,box-shadow,border-color] duration-500 [transition-timing-function:cubic-bezier(.34,1.56,.64,1)] outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
-                isActive
-                  ? 'scale-[1.04] border-violet-300/70 shadow-[0_14px_34px_rgba(139,92,246,0.42)]'
-                  : 'border-white/15 opacity-80 hover:scale-[1.03] hover:opacity-100'
-              }`}
-            >
-              <AlbumArtwork kind={item.artworkKind} title={item.title} artworkUrl={item.artworkUrl} />
-              <div className="pointer-events-none absolute inset-0 rounded-[inherit] border border-white/25" />
-            </button>
-          )
-        })}
+      <div ref={stageRef} data-coverflow-stage className="min-h-0 w-full flex-1 overflow-y-auto overflow-x-hidden py-2">
+        <div
+          className="mx-auto grid w-full max-w-[860px] gap-3 px-3"
+          style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
+        >
+          {display.map((item, idx) => {
+            const isActive = activeAlbumId ? item.id === activeAlbumId : idx === activeIndex
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => (onSelectGrid ? onSelectGrid(item) : onSelect(idx))}
+                className={`group relative aspect-square cursor-pointer overflow-hidden rounded-[18px] border text-left transition-[transform,box-shadow,border-color] duration-500 [transition-timing-function:cubic-bezier(.34,1.56,.64,1)] outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
+                  isActive
+                    ? 'scale-[1.04] border-violet-300/70 shadow-[0_14px_34px_rgba(139,92,246,0.42)]'
+                    : 'border-white/15 opacity-80 hover:scale-[1.03] hover:opacity-100'
+                }`}
+              >
+                <AlbumArtwork kind={item.artworkKind} title={item.title} artworkUrl={item.artworkUrl} />
+                <div className="pointer-events-none absolute inset-0 rounded-[inherit] border border-white/25" />
+              </button>
+            )
+          })}
+        </div>
       </div>
     )
   }
 
-  // Sliding window keeps at most 7 cards mounted so 240+ tracks render smoothly with zero lag
+  // Artwork follows BOTH axes: the cover shrinks when the window gets shorter,
+  // not merely narrower. Never let it eclipse the info / transport areas.
+  const artworkSize = Math.floor(
+    Math.max(
+      148,
+      Math.min(
+        stageWidth * 0.43,
+        stageHeight * 0.62,
+        layoutMode === 'minimum' ? 244 : 334,
+      ),
+    ),
+  )
+
+  const radius =
+    layoutMode === 'minimum'
+      ? 1
+      : stageWidth >= artworkSize * 5.1
+        ? 3
+        : stageWidth >= artworkSize * 3.16
+          ? 2
+          : 1
+
   const visibleItems = albums
     .map((item, idx) => ({ item, idx }))
-    .filter(({ idx }) => Math.abs(idx - activeIndex) <= 3)
+    .filter(({ idx }) => Math.abs(idx - activeIndex) <= radius)
 
   return (
     <div
-      className="relative flex h-[340px] w-full max-w-[980px] items-center justify-center select-none"
+      ref={stageRef}
+      data-coverflow-stage
+      className="relative flex min-h-0 w-full flex-1 items-center justify-center select-none"
       style={{ perspective: '1350px' }}
     >
       {visibleItems.map(({ item, idx }) => {
@@ -246,11 +309,13 @@ export const CoverFlow = memo(function CoverFlow({
         const translateX =
           offset === 0
             ? 0
-            : Math.sign(offset) * (abs === 1 ? 218 : abs === 2 ? 368 : 480)
-        const translateZ = isActive ? 75 : -abs * 110
+            : Math.sign(offset) *
+              artworkSize *
+              (abs === 1 ? 0.78 : abs === 2 ? 1.16 : 1.46)
+        const translateZ = isActive ? artworkSize * 0.25 : -abs * artworkSize * 0.38
         const rotateY = offset === 0 ? 0 : offset < 0 ? 34 : -34
-        const scale = isActive ? 1 : Math.max(0.72, 0.88 - (abs - 1) * 0.11)
-        const opacity = abs > 2 ? 0 : isActive ? 1 : abs === 1 ? 0.92 : 0.68
+        const scale = isActive ? 1 : Math.max(0.68, 0.88 - (abs - 1) * 0.1)
+        const opacity = isActive ? 1 : abs === 1 ? 0.92 : abs === 2 ? 0.66 : 0.38
 
         return (
           <button
@@ -259,11 +324,17 @@ export const CoverFlow = memo(function CoverFlow({
             aria-label={`选择专辑 ${item.title}`}
             onClick={() => onSelect(idx)}
             style={{
+              width: artworkSize,
+              height: artworkSize,
+              borderRadius: Math.max(16, Math.round(artworkSize * 0.09)),
               transform: `translate3d(${translateX}px, 0px, ${translateZ}px) rotateY(${rotateY}deg) scale(${scale})`,
               zIndex: 20 - abs,
               opacity,
+              willChange: 'transform, opacity',
+              backfaceVisibility: 'hidden',
+              WebkitBackfaceVisibility: 'hidden',
             }}
-            className={`absolute aspect-square w-[280px] cursor-pointer overflow-hidden rounded-[26px] transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
+            className={`absolute aspect-square cursor-pointer overflow-hidden transition-[transform,opacity] duration-[460ms] ease-[cubic-bezier(0.16,1,0.3,1)] outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
               isActive
                 ? 'border border-white/35 shadow-[0_28px_72px_rgba(0,0,0,0.75),0_0_46px_rgba(139,92,246,0.28)]'
                 : 'border border-white/15 shadow-[0_20px_50px_rgba(0,0,0,0.65)] hover:border-white/30'
@@ -273,8 +344,9 @@ export const CoverFlow = memo(function CoverFlow({
             {/* Crisp Liquid Glass top specular edge highlight matching CLAibum logo */}
             <div
               aria-hidden
-              className="pointer-events-none absolute inset-0 rounded-[inherit]"
+              className="pointer-events-none absolute inset-0"
               style={{
+                borderRadius: 'inherit',
                 background:
                   'linear-gradient(155deg, rgba(255,255,255,0.24) 0%, rgba(255,255,255,0.04) 26%, transparent 55%)',
                 boxShadow: 'inset 0 1px 1.5px rgba(255,255,255,0.42)',

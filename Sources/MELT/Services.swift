@@ -288,7 +288,7 @@ struct SettingsView: View {
     @State private var selectedTab: MeltSettingsTab =
         MeltSettingsTab.resolve(ProcessInfo.processInfo.environment["MELT_SETTINGS_TAB"] ?? "crystal")
     @State private var searchQuery = ""
-    @AppStorage("appearance") private var appearance = "dark"
+    @AppStorage("appearance") private var appearance = "system"
     @AppStorage("homeMusicSource") private var source = ""
     @AppStorage("restoreLastSection") private var restoreLastSection = false
     @AppStorage("materialMode") private var materialRaw = MeltMaterial.liquid.rawValue
