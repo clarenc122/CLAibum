@@ -2,6 +2,18 @@ import AppKit
 import MediaPlayer
 import SwiftUI
 
+/// MediaPlayer asks for cover JPEGs on its own access queue, outside the main
+/// actor. Hand it immutable bytes and a fresh NSImage instead of a MainActor-
+/// isolated closure, otherwise Swift 6 traps on the executor assertion.
+private func nowPlayingArtwork(_ image: NSImage) -> MPMediaItemArtwork {
+    let data = image.tiffRepresentation
+    let size = image.size
+    return MPMediaItemArtwork(boundsSize: size) { @Sendable _ in
+        if let data, let image = NSImage(data: data) { return image }
+        return NSImage(size: size)
+    }
+}
+
 /// One place where the native desktop shell — menu bar live activity, media
 /// keys and trackpad paging — talks to whichever playback engine owns the
 /// sound right now. The WebUI remains the face; this is the Mac body around it.
@@ -247,6 +259,11 @@ final class CrystalDesktopCenter: NSObject {
     }
     private var clock: Timer?
 
+    // Remote cover handoff for the system Now Playing module. The module shows a
+    // generic speaker unless MPNowPlayingInfoCenter receives real artwork.
+    private var nowPlayingArtworkURL: URL?
+    private var nowPlayingArtworkTask: Task<Void, Never>?
+
     private func clockText(_ seconds: Double) -> String {
         guard seconds.isFinite, seconds > 0 else { return "0:00" }
         let value = Int(seconds.rounded())
@@ -281,16 +298,40 @@ final class CrystalDesktopCenter: NSObject {
         var payload: [String: Any] = [
             MPMediaItemPropertyTitle: info.title,
             MPMediaItemPropertyArtist: info.artist,
-            MPMediaItemPropertyAlbumTitle: "CRYSTAL",
+            MPMediaItemPropertyAlbumTitle: "CLAibum",
             MPNowPlayingInfoPropertyElapsedPlaybackTime: info.progress,
             MPNowPlayingInfoPropertyPlaybackRate: info.playing ? 1.0 : 0.0,
         ]
         if info.duration > 0 { payload[MPMediaItemPropertyPlaybackDuration] = info.duration }
-        if let data = info.artworkData, let image = NSImage(data: data) {
-            payload[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+
+        // The system module needs an image, not a URL. Local tracks already carry
+        // embedded data; streaming covers are downloaded through the shared cache.
+        if info.artworkURL != nowPlayingArtworkURL {
+            nowPlayingArtworkURL = info.artworkURL
+            nowPlayingArtworkTask?.cancel()
+            nowPlayingArtworkTask = nil
         }
+        var pendingArtworkURL: URL?
+        if let data = info.artworkData, let image = NSImage(data: data) {
+            payload[MPMediaItemPropertyArtwork] = nowPlayingArtwork(image)
+        } else if let url = info.artworkURL, let image = ArtworkStore.shared.cached(url) {
+            payload[MPMediaItemPropertyArtwork] = nowPlayingArtwork(image)
+        } else if let url = info.artworkURL {
+            pendingArtworkURL = url
+        }
+
         MPNowPlayingInfoCenter.default().nowPlayingInfo = payload
         MPNowPlayingInfoCenter.default().playbackState = info.playing ? .playing : .paused
+
+        if let url = pendingArtworkURL, nowPlayingArtworkTask == nil {
+            nowPlayingArtworkTask = Task { [weak self] in
+                guard let image = await ArtworkStore.shared.image(for: url, maxPixel: 720) else { return }
+                guard !Task.isCancelled, let self, self.nowPlayingArtworkURL == url else { return }
+                var current = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+                current[MPMediaItemPropertyArtwork] = nowPlayingArtwork(image)
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = current
+            }
+        }
     }
 
     private func menuTitle(_ text: String, bold: Bool = false, enabled: Bool = false) -> NSMenuItem {
