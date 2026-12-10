@@ -45,6 +45,13 @@ export const VinylView = memo(function VinylView({
   accent,
   showGrid,
 }: VinylViewProps) {
+  const [narrow, setNarrow] = useState(() => (typeof window === 'undefined' ? false : window.innerWidth < 1180))
+  useEffect(() => {
+    const onResize = () => setNarrow(window.innerWidth < 1180)
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
   const rpmOptions = [
     { value: '33', label: t(lang, '33 RPM 暖声', '33 RPM Warm') },
     { value: '45', label: t(lang, '45 RPM 母带', '45 RPM Master') },
@@ -107,20 +114,22 @@ export const VinylView = memo(function VinylView({
   const rimAlpha = (0.28 + (stageWidth / 100) * 0.50).toFixed(2)
 
   return (
-    <section className="relative flex min-h-0 flex-col gap-4 overflow-auto px-8 pt-2 pb-6">
+    <section className="relative flex min-h-0 flex-col gap-4 overflow-y-auto overflow-x-hidden px-6 pt-2 pb-6 min-[1180px]:px-8">
       {showGrid && <RefractionGrid className="absolute top-6 left-1/2 -z-10 -translate-x-1/2" />}
 
       {/* Top Row: Speed Mode Tabs + 3D Space & Disc Play Toggle */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3">
-        <GlassTabs<RpmMode>
-          aria-label={t(lang, '晶盘转速模式', 'Turntable RPM')}
-          size="md"
-          value={rpm}
-          onValueChange={handleRpmChange}
-          options={rpmOptions}
-        />
+      <div className="relative z-20 flex shrink-0 flex-wrap items-center justify-between gap-x-5 gap-y-2.5">
+        <div className="min-w-0 shrink overflow-hidden">
+          <GlassTabs<RpmMode>
+            aria-label={t(lang, '晶盘转速模式', 'Turntable RPM')}
+            size={narrow ? 'sm' : 'md'}
+            value={rpm}
+            onValueChange={handleRpmChange}
+            options={rpmOptions}
+          />
+        </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="relative z-20 flex shrink-0 items-center gap-2.5">
           {onOpen3D && (
             <GlassButton
               size="md"
@@ -133,7 +142,7 @@ export const VinylView = memo(function VinylView({
             </GlassButton>
           )}
           <GlassButton
-            size="md"
+            size={narrow ? 'sm' : 'md'}
             material="tinted"
             className={accent.buttonBgClass}
             icon={<HugeiconsIcon icon={playing ? PauseIcon : PlayIcon} />}
@@ -149,12 +158,12 @@ export const VinylView = memo(function VinylView({
       <div className="flex flex-1 items-center justify-center py-2">
         <div className="grid w-full max-w-[1040px] grid-cols-1 items-center gap-10 lg:grid-cols-[minmax(0,1.08fr)_minmax(0,0.92fr)]">
           {/* Left: Sleeve on left + translucent crystal disc emerging cleanly on the right (clickable to toggle play) */}
-          <div className="relative isolate flex h-[340px] items-center justify-center">
+          <div className="relative isolate flex h-[292px] items-center justify-center min-[1180px]:h-[340px]">
             <div
               aria-hidden
-              className="pointer-events-none absolute -inset-12 -z-10 rounded-full transition-all duration-300"
+              className="pointer-events-none absolute -inset-2 -z-10 rounded-[42px] opacity-60 transition-all duration-300 min-[1180px]:-inset-4 min-[1180px]:opacity-70"
               style={{
-                background: `radial-gradient(circle at 50% 50%, ${accent.primaryAura} 0%, ${accent.secondaryAura} ${Math.round(22 + (stageWidth / 100) * 18)}%, transparent 58%)`,
+                background: `radial-gradient(circle at 50% 50%, ${accent.primaryAura} 0%, ${accent.secondaryAura} ${Math.round(18 + (stageWidth / 100) * 14)}%, transparent 42%)`,
               }}
             />
 
@@ -163,11 +172,11 @@ export const VinylView = memo(function VinylView({
               onClick={onTogglePlay}
               aria-label={playing ? '暂停晶盘播放' : '启动晶盘播放'}
               title={playing ? '点击暂停播放' : '点击启动晶盘播放'}
-              className="group relative flex cursor-pointer items-center rounded-[36px] text-left transition-transform duration-300 hover:scale-[1.015] active:scale-[0.99] outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+              className="group relative flex cursor-pointer items-center rounded-[30px] text-left transition-transform duration-300 hover:scale-[1.015] active:scale-[0.99] outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
             >
               {/* Front Frosted Translucent Sleeve */}
-              <div className="relative z-10 size-[256px] overflow-hidden rounded-[32px] border border-white/25 bg-white/[0.06] p-1.5 shadow-[0_28px_64px_rgba(0,0,0,0.58)] backdrop-blur-xl">
-                <div className="size-full overflow-hidden rounded-[26px]">
+              <div className="relative z-10 size-[210px] overflow-hidden rounded-[30px] border border-white/[0.10] bg-white/[0.03] p-1 shadow-[0_16px_36px_rgba(0,0,0,0.30),inset_0_1px_0_rgba(255,255,255,0.20)] backdrop-blur-xl min-[1180px]:size-[256px] min-[1180px]:rounded-[32px] min-[1180px]:p-1.5 min-[1180px]:border-white/[0.14] min-[1180px]:shadow-[0_28px_64px_rgba(0,0,0,0.46),inset_0_1px_0_rgba(255,255,255,0.24)]">
+                <div className="size-full overflow-hidden rounded-[26px] min-[1180px]:rounded-[26px]">
                   <AlbumArtwork kind={album.artworkKind} title={album.title} artworkUrl={album.artworkUrl} />
                 </div>
                 <div
@@ -182,7 +191,7 @@ export const VinylView = memo(function VinylView({
 
               {/* Optical Crystal Disc emerging from the right side of the sleeve */}
               <div
-                className="relative -ml-28 flex size-[246px] items-center justify-center rounded-full border border-white/50 transition-shadow duration-300"
+                className="relative -ml-[86px] flex size-[202px] items-center justify-center rounded-full border border-white/35 transition-shadow duration-300 min-[1180px]:-ml-28 min-[1180px]:size-[246px] min-[1180px]:border-white/50"
                 style={{
                   background:
                     'radial-gradient(circle at 38% 34%, rgba(255,255,255,0.68) 0%, rgba(196,181,253,0.30) 46%, rgba(56,189,248,0.24) 100%)',
