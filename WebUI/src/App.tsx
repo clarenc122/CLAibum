@@ -1391,7 +1391,7 @@ export function App() {
       }
     >
       {/* Real DOM multi-layer lighting backdrop matching CRYSTAL's violet-indigo logo & active album */}
-      <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
+      <div aria-hidden className={`pointer-events-none absolute inset-0 overflow-hidden ${darkMode ? '' : 'opacity-60'}`}>
         <div
           className="absolute -top-44 right-12 h-[540px] w-[760px] rounded-full transition-all duration-700"
           style={{
@@ -1399,7 +1399,7 @@ export function App() {
               ? `radial-gradient(ellipse at center, ${
                   dynamicAura && themeAccentKey === 'violet' ? currentAlbum.glowRgba : accent.primaryAura
                 } 0%, rgba(93, 69, 219, 0.22) 44%, transparent 72%)`
-              : `radial-gradient(ellipse at center, rgba(139, 92, 246, 0.34) 0%, rgba(56, 189, 248, 0.16) 46%, transparent 74%)`,
+              : `radial-gradient(ellipse at center, rgba(139, 92, 246, 0.17) 0%, rgba(56, 189, 248, 0.09) 46%, transparent 78%)`,
           }}
         />
         <div
@@ -1407,7 +1407,7 @@ export function App() {
           style={{
             background: darkMode
               ? `radial-gradient(ellipse at center, ${accent.secondaryAura} 0%, rgba(52, 29, 132, 0.18) 46%, transparent 72%)`
-              : `radial-gradient(ellipse at center, rgba(99, 102, 241, 0.24) 0%, transparent 70%)`,
+              : `radial-gradient(ellipse at center, rgba(99, 102, 241, 0.10) 0%, transparent 74%)`,
           }}
         />
         <div
@@ -1416,7 +1416,7 @@ export function App() {
             width: 'min(960px, calc(100vw - 24px))',
             background: darkMode
               ? `radial-gradient(ellipse at center, ${accent.horizonAura} 0%, rgba(56, 189, 248, 0.16) 48%, transparent 74%)`
-              : `radial-gradient(ellipse at center, rgba(124, 58, 237, 0.24) 0%, rgba(56, 189, 248, 0.14) 50%, transparent 74%)`,
+              : `radial-gradient(ellipse at center, rgba(124, 58, 237, 0.11) 0%, rgba(56, 189, 248, 0.07) 52%, transparent 78%)`,
           }}
         />
       </div>
