@@ -186,6 +186,8 @@ export function AlbumArtwork({
 type CoverFlowProps = {
   albums: AlbumTrack[]
   activeIndex: number
+  flowDragX?: number
+  flowActive?: boolean
   onSelect: (index: number) => void
   viewMode: 'coverflow' | 'grid'
   gridAlbums?: AlbumTrack[]
@@ -199,6 +201,8 @@ type FlowGeometry = { width: number; height: number }
 export const CoverFlow = memo(function CoverFlow({
   albums,
   activeIndex,
+  flowDragX = 0,
+  flowActive = false,
   onSelect,
   viewMode,
   gridAlbums,
@@ -327,14 +331,18 @@ export const CoverFlow = memo(function CoverFlow({
               width: artworkSize,
               height: artworkSize,
               borderRadius: Math.max(16, Math.round(artworkSize * 0.09)),
-              transform: `translate3d(${translateX}px, 0px, ${translateZ}px) rotateY(${rotateY}deg) scale(${scale})`,
+              transform: `translate3d(${translateX + flowDragX}px, 0px, ${translateZ}px) rotateY(${rotateY}deg) scale(${scale})`,
               zIndex: 20 - abs,
               opacity,
               willChange: 'transform, opacity',
               backfaceVisibility: 'hidden',
               WebkitBackfaceVisibility: 'hidden',
             }}
-            className={`absolute aspect-square cursor-pointer overflow-hidden transition-[transform,opacity] duration-[460ms] ease-[cubic-bezier(0.16,1,0.3,1)] outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
+            className={`absolute aspect-square cursor-pointer overflow-hidden ${
+              flowActive
+                ? 'transition-none'
+                : 'transition-[transform,opacity] duration-[240ms] ease-[cubic-bezier(0.16,1,0.3,1)]'
+            } outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
               isActive
                 ? 'border border-white/35 shadow-[0_28px_72px_rgba(0,0,0,0.75),0_0_46px_rgba(139,92,246,0.28)]'
                 : 'border border-white/15 shadow-[0_20px_50px_rgba(0,0,0,0.65)] hover:border-white/30'

@@ -752,6 +752,10 @@ export function App() {
   const lastStatusToastRef = useRef<string | null>(null)
   const searchContainerRef = useRef<HTMLDivElement | null>(null)
   const albumScrollRef = useRef({ total: 0, lastAt: 0 })
+  const flowDragRef = useRef(0)
+  const lastFlowCommitRef = useRef(0)
+  const [flowDragX, setFlowDragX] = useState(0)
+  const [flowActive, setFlowActive] = useState(false)
   const albumsRef = useRef<AlbumTrack[]>(albums)
   albumsRef.current = albums
   const navRef = useRef(nav)
@@ -794,22 +798,43 @@ export function App() {
       const gesture = albumScrollRef.current
       const now = performance.now()
 
+      const MAX_DRAG = 150
+
       if (!payload.ended) {
         const delta = Number(payload.delta) || 0
         if (!delta) return
         if (now - gesture.lastAt > 220) gesture.total = 0
         gesture.lastAt = now
         gesture.total += delta
+
+        if (viewModeRef.current === 'grid') return
+
+        // Mid-gesture nothing is switched: the whole row is pinned and only
+        // translates with the hand, so it can never twitch between albums.
+        setFlowActive(true)
+        flowDragRef.current = Math.max(-MAX_DRAG, Math.min(MAX_DRAG, gesture.total))
+        setFlowDragX(flowDragRef.current)
         return
       }
 
-      const total = gesture.total
+      let total = gesture.total
       gesture.total = 0
       gesture.lastAt = now
+      setFlowActive(false)
+      setFlowDragX(0)
+      flowDragRef.current = 0
 
-      // The covers are pinned: collect the gesture, then switch exactly one
-      // album on release. Nothing is translated while the fingers move, so the
-      // row can never run out of the window mid-swipe.
+      if (viewModeRef.current !== 'grid' && Math.abs(total) >= 24) {
+        // Never more than one slot per gesture, and never twice inside a
+        // duplicated end event.
+        if (now - lastFlowCommitRef.current > 90) {
+          lastFlowCommitRef.current = now
+          const dir = total > 0 ? -1 : 1
+          const totalAlbums = albumsRef.current.length
+          setActiveIndex((idx) => Math.min(Math.max(0, idx + dir), Math.max(0, totalAlbums - 1)))
+          setProgressSnapshot({ progressSec: 0 })
+        }
+      }
       if (Math.abs(total) < 20) return
       const dir = total > 0 ? -1 : 1
 
@@ -835,6 +860,9 @@ export function App() {
     const resetAlbumGesture = () => {
       albumScrollRef.current.total = 0
       albumScrollRef.current.lastAt = 0
+      flowDragRef.current = 0
+      setFlowDragX(0)
+      setFlowActive(false)
     }
     // If focus leaves the app mid-gesture, the native end event never arrives.
     window.addEventListener('blur', resetAlbumGesture)
@@ -1728,6 +1756,8 @@ export function App() {
             <CoverFlow
               albums={albums.length > 0 ? albums : [currentAlbum]}
               activeIndex={albums.length > 0 ? safeIndex : 0}
+              flowDragX={flowDragX}
+              flowActive={flowActive}
               onSelect={handleCoverFlowSelect}
               viewMode={viewMode}
               layoutMode={layoutMode}
