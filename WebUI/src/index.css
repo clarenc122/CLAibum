@@ -55,3 +55,9 @@ body {
 .lyrics-scroll.is-user-scrolling::-webkit-scrollbar-thumb {
   background: rgba(110, 110, 125, 0.45);
 }
+
+
+@keyframes vinyl-ambient-in {
+  from { opacity: 0; }
+  to { opacity: 0.30; }
+}

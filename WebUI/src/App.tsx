@@ -1377,7 +1377,7 @@ export function App() {
     <div
       className={`relative grid h-dvh w-screen overflow-hidden transition-colors duration-500 ${
         immersive ? 'grid-cols-[minmax(0,1fr)]' : isCompact ? 'grid-cols-[var(--claibum-sidebar)_minmax(0,1fr)]' : 'grid-cols-[224px_minmax(0,1fr)]'
-      } ${darkMode ? 'bg-[#080912] text-white' : 'bg-[#eef0f8] text-neutral-900'}`}
+      } ${darkMode ? 'bg-[#080912] text-white' : 'bg-[#f7f8fb] text-neutral-900'}`}
       style={
         immersive
           ? undefined
@@ -1391,7 +1391,7 @@ export function App() {
       }
     >
       {/* Real DOM multi-layer lighting backdrop matching CRYSTAL's violet-indigo logo & active album */}
-      <div aria-hidden className={`pointer-events-none absolute inset-0 overflow-hidden ${darkMode ? '' : 'opacity-60'}`}>
+      <div aria-hidden className={`pointer-events-none absolute inset-0 overflow-hidden ${darkMode ? '' : 'hidden'}`}>
         <div
           className="absolute -top-44 right-12 h-[540px] w-[760px] rounded-full transition-all duration-700"
           style={{
@@ -1863,6 +1863,7 @@ export function App() {
             onOpenGuide={() => setNav('guide')}
             accent={accent}
             showGrid={showGrid}
+            darkMode={darkMode}
           />
         ) : nav === 'services' ? (
           <ServicesView
