@@ -22,7 +22,6 @@ type VinylViewProps = {
   onOpenGuide?: () => void
   accent: ThemeAccent
   showGrid: boolean
-  darkMode?: boolean
 }
 
 function readStoredNumber(key: string, fallback: number): number {
@@ -45,7 +44,6 @@ export const VinylView = memo(function VinylView({
   onOpenGuide,
   accent,
   showGrid,
-  darkMode = false,
 }: VinylViewProps) {
   const [narrow, setNarrow] = useState(() => (typeof window === 'undefined' ? false : window.innerWidth < 1180))
   useEffect(() => {
@@ -117,14 +115,6 @@ export const VinylView = memo(function VinylView({
 
   return (
     <section className="relative flex min-h-0 flex-col gap-4 overflow-y-auto overflow-x-hidden px-6 pt-2 pb-6 min-[1180px]:px-8">
-      {/* Rounded ambient wash: fades to the page white on every edge, no flat bands. */}
-      {!darkMode && <div
-        aria-hidden
-        className="pointer-events-none absolute top-1/2 left-1/2 -z-10 h-[620px] w-[760px] -translate-x-1/2 -translate-y-1/2 rounded-full opacity-0 [animation:vinyl-ambient-in_900ms_ease-out_forwards]"
-        style={{
-          background: `radial-gradient(ellipse at center, ${accent.primaryAura} 0%, ${accent.secondaryAura} 34%, transparent 70%)`,
-        }}
-      />}
       {showGrid && <RefractionGrid className="absolute top-6 left-1/2 -z-10 -translate-x-1/2" />}
 
       {/* Top Row: Speed Mode Tabs + 3D Space & Disc Play Toggle */}
@@ -171,7 +161,7 @@ export const VinylView = memo(function VinylView({
           <div className="relative isolate flex h-[292px] items-center justify-center min-[1180px]:h-[340px]">
             <div
               aria-hidden
-              className="pointer-events-none absolute -inset-2 -z-10 rounded-[42px] opacity-60 transition-all duration-300 min-[1180px]:-inset-4 min-[1180px]:opacity-70"
+              className="pointer-events-none absolute left-1/2 top-1/2 -z-10 h-[360px] w-[360px] -translate-x-1/2 -translate-y-1/2 rounded-full opacity-0 [animation:vinyl-aura-in_800ms_ease-out_forwards] min-[1180px]:h-[460px] min-[1180px]:w-[460px]"
               style={{
                 background: `radial-gradient(circle at 50% 50%, ${accent.primaryAura} 0%, ${accent.secondaryAura} ${Math.round(18 + (stageWidth / 100) * 14)}%, transparent 42%)`,
               }}

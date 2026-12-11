@@ -1598,7 +1598,7 @@ export function App() {
       )}
 
       {/* Main Content Area */}
-      <main className="relative z-10 grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)_auto]">
+      <main className={`relative z-10 grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] ${darkMode ? '' : 'bg-[#f7f8fb]'}`}>
         {!immersive && showGrid && (
           <RefractionGrid className="absolute top-2 left-1/2 -z-10 -translate-x-1/2" />
         )}
@@ -1863,7 +1863,6 @@ export function App() {
             onOpenGuide={() => setNav('guide')}
             accent={accent}
             showGrid={showGrid}
-            darkMode={darkMode}
           />
         ) : nav === 'services' ? (
           <ServicesView
