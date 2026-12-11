@@ -824,16 +824,17 @@ export function App() {
       setFlowDragX(0)
       flowDragRef.current = 0
 
-      if (viewModeRef.current !== 'grid' && Math.abs(total) >= 24) {
-        // Never more than one slot per gesture, and never twice inside a
-        // duplicated end event.
-        if (now - lastFlowCommitRef.current > 90) {
+      if (viewModeRef.current !== 'grid') {
+        // Exactly one slot per gesture. Keep the old fall-through path from
+        // committing a second step: this return is the ceiling.
+        if (Math.abs(total) >= 24 && now - lastFlowCommitRef.current > 90) {
           lastFlowCommitRef.current = now
           const dir = total > 0 ? -1 : 1
           const totalAlbums = albumsRef.current.length
           setActiveIndex((idx) => Math.min(Math.max(0, idx + dir), Math.max(0, totalAlbums - 1)))
           setProgressSnapshot({ progressSec: 0 })
         }
+        return
       }
       if (Math.abs(total) < 20) return
       const dir = total > 0 ? -1 : 1
