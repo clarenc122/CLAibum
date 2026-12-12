@@ -278,9 +278,9 @@ export const CoverFlow = memo(function CoverFlow({
     Math.max(
       156,
       Math.min(
-        stageWidth * 0.48,
-        stageHeight * 0.74,
-        layoutMode === 'minimum' ? 244 : 380,
+        stageWidth * 0.52,
+        stageHeight * 0.8,
+        layoutMode === 'minimum' ? 244 : 420,
       ),
     ),
   )
@@ -310,11 +310,11 @@ export const CoverFlow = memo(function CoverFlow({
         const slideDir = offset === 0 ? 1 : Math.sign(offset)
         const isActive = abs < 0.001
 
-        const translateX = slideDir * artworkSize * 0.72 * abs
-        const translateZ = -abs * artworkSize * 0.26
-        const rotateY = offset === 0 ? 0 : slideDir * 20
-        const scale = Math.max(0.72, 1 - 0.09 * abs)
-        const opacity = Math.max(0.62, 1 - 0.14 * abs)
+        const translateX = slideDir * artworkSize * 0.68 * abs
+        const translateZ = -abs * artworkSize * 0.12
+        const rotateY = offset === 0 ? 0 : slideDir * 12
+        const scale = Math.max(0.76, 1 - 0.08 * abs)
+        const opacity = Math.max(0.72, 1 - 0.1 * abs)
 
         return (
           <button
