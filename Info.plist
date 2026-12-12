@@ -24,7 +24,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>0.1.15</string>
 	<key>CFBundleVersion</key>
-	<string>17</string>
+	<string>18</string>
 	<key>CrystalUpdateFeedURL</key>
 	<string>https://api.github.com/repos/clarenc122/CLAibum/releases/latest</string>
 	<key>LSApplicationCategoryType</key>
