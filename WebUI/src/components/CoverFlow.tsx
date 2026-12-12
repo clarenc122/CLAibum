@@ -276,11 +276,11 @@ export const CoverFlow = memo(function CoverFlow({
   // not merely narrower. Never let it eclipse the info / transport areas.
   const artworkSize = Math.floor(
     Math.max(
-      156,
+      148,
       Math.min(
-        stageWidth * 0.52,
-        stageHeight * 0.8,
-        layoutMode === 'minimum' ? 244 : 420,
+        stageWidth * 0.42,
+        stageHeight * 0.62,
+        layoutMode === 'minimum' ? 224 : 330,
       ),
     ),
   )
@@ -288,7 +288,7 @@ export const CoverFlow = memo(function CoverFlow({
   const radius =
     layoutMode === 'minimum'
       ? 1
-      : stageWidth >= artworkSize * 3.0
+      : stageWidth >= artworkSize * 2.6
         ? 2
         : 1
 
@@ -301,8 +301,11 @@ export const CoverFlow = memo(function CoverFlow({
     <div
       ref={stageRef}
       data-coverflow-stage
-      className="relative flex min-h-0 w-full flex-1 items-center justify-center select-none"
-      style={{ perspective: '1350px' }}
+      className="relative flex min-h-0 w-full flex-1 items-center justify-center select-none rounded-[30px] border border-white/60 bg-white/70 shadow-[0_24px_60px_rgba(15,23,42,0.10)] backdrop-blur-xl dark:border-white/12 dark:bg-white/[0.06]"
+      style={{
+        perspective: '1350px',
+        padding: `${Math.round(artworkSize * 0.14)}px ${Math.round(artworkSize * 0.3)}px`,
+      }}
     >
       {visibleItems.map(({ item, idx }) => {
         const offset = idx - center
@@ -310,11 +313,14 @@ export const CoverFlow = memo(function CoverFlow({
         const slideDir = offset === 0 ? 1 : Math.sign(offset)
         const isActive = abs < 0.001
 
-        const translateX = slideDir * artworkSize * 0.68 * abs
-        const translateZ = -abs * artworkSize * 0.12
-        const rotateY = offset === 0 ? 0 : slideDir * 12
-        const scale = Math.max(0.76, 1 - 0.08 * abs)
-        const opacity = Math.max(0.72, 1 - 0.1 * abs)
+        // Reference spacing: first neighbour steps 0.6 widths, the outer one
+        // tucks tighter behind it (0.32) so only a sliver peeks out.
+        const step = abs <= 1 ? 0.6 * abs : 0.6 + 0.32 * (abs - 1)
+        const translateX = slideDir * artworkSize * step
+        const translateZ = -abs * artworkSize * 0.2
+        const rotateY = offset === 0 ? 0 : slideDir * 14
+        const scale = Math.max(0.64, 1 - 0.16 * abs)
+        const opacity = Math.max(0.82, 1 - 0.06 * abs)
 
         return (
           <button

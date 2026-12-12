@@ -22,9 +22,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.10</string>
+	<string>0.1.12</string>
 	<key>CFBundleVersion</key>
-	<string>12</string>
+	<string>14</string>
 	<key>CrystalUpdateFeedURL</key>
 	<string>https://api.github.com/repos/clarenc122/CLAibum/releases/latest</string>
 	<key>LSApplicationCategoryType</key>
