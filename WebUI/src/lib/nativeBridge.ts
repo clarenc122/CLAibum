@@ -74,6 +74,38 @@ export type NativeSyncPayload = {
   lastUpdateCheck?: string
   ignitionEnabled?: boolean
   ignitionSound?: boolean
+  ignitionMode?: 'full' | 'lite' | 'logoOnly' | 'direct'
+  ignitionSpeed?: 'fast' | 'standard' | 'cinematic'
+  ignitionTheme?: 'orbital' | 'amethyst' | 'sakura' | 'solar' | 'emerald'
+  ignitionSpotlight?: number
+  ignitionParticles?: number
+  ignitionVolume?: number
+  vinyl3DStyle?: 'arcane' | 'cyber' | 'sakura' | 'solar' | 'classic'
+  vinyl3DScale?: number
+  vinyl3DSpinSpeed?: number
+  vinyl3DParticles?: boolean
+  vinyl3DShowRings?: boolean
+  vinyl3DGlow?: number
+  hasCustomBg?: boolean
+  customBgVersion?: number
+  bgPreset?: 'none' | 'custom' | 'nebula' | 'aurora' | 'sakura' | 'obsidian' | 'sunset'
+  bgBlur?: number
+  bgDim?: number
+  particleStyle?: 'off' | 'starlight' | 'sakura' | 'prism' | 'aurora' | 'sparks'
+  particleDensity?: number
+  particleSpeed?: number
+  particleAudioReactive?: boolean
+  autoPauseOnDisconnect?: boolean
+  autoPauseOnSleep?: boolean
+  showMenuBarStatus?: boolean
+  trackpadSwipeEnabled?: boolean
+  pinchToTheater?: boolean
+  skipInterval?: number
+  legacyPerfMode?: 'auto' | 'simplified' | 'full'
+  legacyPerfActive?: boolean
+  macOSMajorVersion?: number
+  macOSVersionLabel?: string
+  isLegacyMacOS?: boolean
 }
 
 export type NativeTickPayload = {
@@ -100,17 +132,22 @@ export type NativeVoiceState = {
 }
 
 export type NativeUpdateState = {
-  status: 'idle' | 'checking' | 'upToDate' | 'available' | 'error'
+  status: 'idle' | 'checking' | 'upToDate' | 'available' | 'downloading' | 'installing' | 'error'
   currentVersion?: string
   latestVersion?: string
   build?: string
   releaseUrl?: string
+  downloadUrl?: string
+  releaseNotes?: string
+  progress?: number
   lastChecked?: string
   message?: string
 }
 
 export type NativeCommand =
   | 'immersive'
+  | 'enterImmersive'
+  | 'exitImmersive'
   | 'search'
   | 'next'
   | 'prev'

@@ -6,9 +6,9 @@ import {
   PlayIcon,
   SparklesIcon,
 } from '@hugeicons/core-free-icons'
-import { memo, useMemo, useState, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
 
-import { FeatureGuide } from '@/components/FeatureGuide'
+import type { ParticleStyle } from '@/components/AmbientParticles'
 import { RefractionGrid } from '@/components/RefractionGrid'
 import { GlassButton, GlassTabs } from '@/components/liquid-glass'
 import { RangeSlider } from '@/components/liquid-glass/controls/RangeSlider'
@@ -29,13 +29,36 @@ import { t, type AppLanguage } from '@/lib/i18n'
 import { updateAdaptivePreferences, useAdaptiveLayout, type SidebarPreference } from '@/lib/adaptive-layout'
 import type { NativeAudioDevice, NativeUpdateState } from '@/lib/nativeBridge'
 
-type SettingsSectionTab = 'appearance' | 'audio' | 'updates' | 'legal'
-type UpdateChannel = 'stable' | 'beta'
+export type CoverSpacingMode = 'compact' | 'medium' | 'wide'
+export type CoverTiltMode = 'subtle' | 'classic' | 'dramatic'
+export type UiScaleMode = 'compact' | 'standard' | 'large'
+export type StartupPageKey = 'home' | 'library' | 'vinyl' | 'services'
+export type DefaultHomeViewMode = 'coverflow' | 'grid'
+export type UpdateChannel = 'stable' | 'beta'
+export type BgPresetId = 'none' | 'custom' | 'nebula' | 'aurora' | 'sakura' | 'obsidian' | 'sunset'
+export type Vinyl3DStyleId = 'arcane' | 'cyber' | 'sakura' | 'solar' | 'classic'
+export type IgnitionModeId = 'full' | 'lite' | 'logoOnly' | 'direct'
+export type IgnitionSpeedId = 'fast' | 'standard' | 'cinematic'
+export type IgnitionThemeId = 'orbital' | 'amethyst' | 'sakura' | 'solar' | 'emerald'
+export type LegacyPerfMode = 'auto' | 'simplified' | 'full'
+
+export type SettingsCategoryId =
+  | 'studio'
+  | 'appearance'
+  | 'layout'
+  | 'audio'
+  | 'trackpad'
+  | 'general'
+  | 'storage'
+  | 'updates'
+  | 'legal'
 
 const LANGUAGE_OPTIONS = [
   { value: 'zh', label: '中文' },
   { value: 'en', label: 'English' },
 ] as const
+
+const ACCENT_ORDER: ThemeAccentKey[] = ['violet', 'sapphire', 'aurora', 'rose', 'amber', 'emerald']
 
 type LegalDocument = {
   id: string
@@ -56,19 +79,20 @@ function buildLegalDocuments(lang: AppLanguage, appVersion: string): LegalDocume
         'Third-party playback, open-source warranty & copyright ownership',
       ),
       updatedAt: '2026-12-09',
-      paragraphs: lang === 'en'
-        ? [
-            '1. CLAibum is an open-source desktop audio player and spatial visualization app (MIT License). It does not bundle, host, or distribute any copyrighted third-party music or artwork.',
-            '2. When connecting third-party music platforms (such as QQ Music, NetEase Cloud Music, or Apple Music), all streams, playlists, lyrics, and artwork are retrieved directly under your own signed-in session; copyrights remain with their respective rights holders.',
-            '3. Do not use CLAibum to bypass regional restrictions, membership gates, DRM protections, or perform bulk scraping/redistribution. Users bear sole responsibility for complying with each platform’s Terms of Service.',
-            '4. Provided "AS-IS" without warranty of any kind, express or implied, including merchantability or fitness for a particular purpose.',
-          ]
-        : [
-            '1. CLAibum 为开源桌面音频播放与视觉体验工具（遵循 MIT 开源协议），不内置、不托管、亦不分发任何受版权保护的第三方商业音频或专辑封面资源。',
-            '2. 当你连接或登录第三方音乐平台（如 QQ 音乐、网易云音乐、Apple Music）时，所有音频流、歌单数据、歌词及封面图像均由你本人授权并直接从对应官方平台读取，相关版权与使用条款归原平台及权利人所有。',
-            '3. 请勿使用本软件突破第三方平台的地域限制、会员鉴权、数字版权保护（DRM）或从事批量抓取与商业再分发行为；因违反第三方平台服务条款导致的账号限制或法律风险由使用者自行承担。',
-            '4. 本软件按“现状”（AS-IS）提供，不作任何明示或默示的适销性、特定用途适用性担保；在任何情况下，开发者不对因使用或无法使用本软件而导致的直接或间接损失承担责任。',
-          ],
+      paragraphs:
+        lang === 'en'
+          ? [
+              '1. CLAibum is an open-source desktop audio player and spatial visualization app (MIT License). It does not bundle, host, or distribute any copyrighted third-party music or artwork.',
+              '2. When connecting third-party music platforms (such as QQ Music, NetEase Cloud Music, or Apple Music), all streams, playlists, lyrics, and artwork are retrieved directly under your own signed-in session; copyrights remain with their respective rights holders.',
+              '3. Do not use CLAibum to bypass regional restrictions, membership gates, DRM protections, or perform bulk scraping/redistribution. Users bear sole responsibility for complying with each platform’s Terms of Service.',
+              '4. Provided "AS-IS" without warranty of any kind, express or implied, including merchantability or fitness for a particular purpose.',
+            ]
+          : [
+              '1. CLAibum 为开源桌面音频播放与视觉体验工具（遵循 MIT 开源协议），不内置、不托管、亦不分发任何受版权保护的第三方商业音频或专辑封面资源。',
+              '2. 当你连接或登录第三方音乐平台（如 QQ 音乐、网易云音乐、Apple Music）时，所有音频流、歌单数据、歌词及封面图像均由你本人授权并直接从对应官方平台读取，相关版权与使用条款归原平台及权利人所有。',
+              '3. 请勿使用本软件突破第三方平台的地域限制、会员鉴权、数字版权保护（DRM）或从事批量抓取与商业再分发行为；因违反第三方平台服务条款导致的账号限制或法律风险由使用者自行承担。',
+              '4. 本软件按“现状”（AS-IS）提供，不作任何明示或默示的适销性、特定用途适用性担保；在任何情况下，开发者不对因使用或无法使用本软件而导致的直接或间接损失承担责任。',
+            ],
     },
     {
       id: 'terms',
@@ -79,19 +103,20 @@ function buildLegalDocuments(lang: AppLanguage, appVersion: string): LegalDocume
         'Permitted use, session safety & local library governance',
       ),
       updatedAt: '2026-12-09',
-      paragraphs: lang === 'en'
-        ? [
-            '1. Scope of Use: By using CLAibum, you agree to comply with applicable local laws and use the application solely for personal study, research, and lawful music listening.',
-            '2. Account & Media Responsibility: You are responsible for safeguarding your platform credentials and verifying lawful ownership/access to any imported local audio files.',
-            '3. Open-Source Rights: You may inspect, modify, and redistribute the source code under the MIT License and NOTICE file, provided copyright notices and disclaimers remain intact.',
-            '4. Updates & Changes: Maintainers may update playback integrations and release channels as platform specifications evolve.',
-          ]
-        : [
-            '1. 适用范围：使用 CLAibum 即表示你同意遵守本协议及所在国家/地区适用的法律法规，仅将本软件用于个人学习、研究与合法的日常音乐欣赏。',
-            '2. 账号与内容规范：你应妥善保管个人平台登录凭证与本地音频文件；对于通过本地导入或外部网页登录获取的内容，你保证自己拥有合法的访问与播放权限。',
-            '3. 开源许可权利：你可以在遵守 MIT 开源协议及 NOTICE 声明的前提下自由查看、修改和分发源代码，但须保留原作者版权声明与免责条款。',
-            '4. 功能变更与终止：开源维护者有权根据技术演进或平台兼容性调整功能实现与更新通道，并在新版发布说明中予以标注。',
-          ],
+      paragraphs:
+        lang === 'en'
+          ? [
+              '1. Scope of Use: By using CLAibum, you agree to comply with applicable local laws and use the application solely for personal study, research, and lawful music listening.',
+              '2. Account & Media Responsibility: You are responsible for safeguarding your platform credentials and verifying lawful ownership/access to any imported local audio files.',
+              '3. Open-Source Rights: You may inspect, modify, and redistribute the source code under the MIT License and NOTICE file, provided copyright notices and disclaimers remain intact.',
+              '4. Updates & Changes: Maintainers may update playback integrations and release channels as platform specifications evolve.',
+            ]
+          : [
+              '1. 适用范围：使用 CLAibum 即表示你同意遵守本协议及所在国家/地区适用的法律法规，仅将本软件用于个人学习、研究与合法的日常音乐欣赏。',
+              '2. 账号与内容规范：你应妥善保管个人平台登录凭证与本地音频文件；对于通过本地导入或外部网页登录获取的内容，你保证自己拥有合法的访问与播放权限。',
+              '3. 开源许可权利：你可以在遵守 MIT 开源协议及 NOTICE 声明的前提下自由查看、修改和分发源代码，但须保留原作者版权声明与免责条款。',
+              '4. 功能变更与终止：开源维护者有权根据技术演进或平台兼容性调整功能实现与更新通道，并在新版发布说明中予以标注。',
+            ],
     },
     {
       id: 'privacy',
@@ -102,61 +127,215 @@ function buildLegalDocuments(lang: AppLanguage, appVersion: string): LegalDocume
         'Local-first design, zero telemetry & sandboxed storage',
       ),
       updatedAt: '2026-12-09',
-      paragraphs: lang === 'en'
-        ? [
-            '1. Zero Telemetry: CLAibum runs no analytics servers and never collects, tracks, or uploads listening history, local file paths, playlists, or personal identities.',
-            '2. Isolated Sessions: Music service sign-ins live strictly inside isolated local macOS WKWebsiteDataStore sandboxes on your Mac and can be cleared anytime.',
-            '3. Voice Search Privacy: Voice queries invoke Apple’s on-device Speech recognizer where supported, solely to populate search filters locally without external recording uploads.',
-            '4. Clearable Local Cache: Artwork caches and preferences stay inside your local Caches and UserDefaults directories and can be wiped here with one click.',
-          ]
-        : [
-            '1. 零遥测、零云端上传：CLAibum 不设任何用户行为统计服务器，不会收集、分析或上传你的收听历史、本地文件路径、歌单列表或个人身份信息。',
-            '2. 平台会话隔离：各音乐平台的登录态仅通过独立隔离的沙盒容器（macOS WKWebsiteDataStore）安全保存在你本机的系统应用支持目录内，可随时在“音乐服务”中一键清除。',
-            '3. 语音搜索隐私：语音搜索功能优先调用 macOS 本地语音识别（on-device Speech），音频数据仅用于实时检索关键词，不作长期录音保存或上传第三方服务器。',
-            '4. 缓存与偏好清理：专辑封面缓存与播放偏好仅存储在本地沙盒与系统 Caches/UserDefaults 中，你可随时在本页面一键清空缓存或恢复默认设置。',
-          ],
+      paragraphs:
+        lang === 'en'
+          ? [
+              '1. Zero Telemetry: CLAibum runs no analytics servers and never collects, tracks, or uploads listening history, local file paths, playlists, or personal identities.',
+              '2. Isolated Sessions: Music service sign-ins live strictly inside isolated local macOS WKWebsiteDataStore sandboxes on your Mac and can be cleared anytime.',
+              '3. Voice Search Privacy: Voice queries invoke Apple’s on-device Speech recognizer where supported, solely to populate search filters locally without external recording uploads.',
+              '4. Clearable Local Cache: Artwork caches and preferences stay inside your local Caches and UserDefaults directories and can be wiped here with one click.',
+            ]
+          : [
+              '1. 零遥测、零云端上传：CLAibum 不设任何用户行为统计服务器，不会收集、分析或上传你的收听历史、本地文件路径、歌单列表或个人身份信息。',
+              '2. 平台会话隔离：各音乐平台的登录态仅通过独立隔离的沙盒容器（macOS WKWebsiteDataStore）安全保存在你本机的系统应用支持目录内，可随时在“音乐服务”中一键清除。',
+              '3. 语音搜索隐私：语音搜索功能优先调用 macOS 本地语音识别（on-device Speech），音频数据仅用于实时检索关键词，不作长期录音保存或上传第三方服务器。',
+              '4. 缓存与偏好清理：专辑封面缓存与播放偏好仅存储在本地沙盒与系统 Caches/UserDefaults 中，你可随时在本页面一键清空缓存或恢复默认设置。',
+            ],
     },
     {
       id: 'version-license',
       title: t(lang, '版本说明与开源许可', 'Version & Open Source'),
       summary: `CLAibum v${appVersion} · MIT License`,
       updatedAt: '2026-12-09',
-      paragraphs: lang === 'en'
-        ? [
-            `Current Version: CLAibum v${appVersion} (macOS Apple Silicon / Universal)`,
-            'Release Highlights: Cosmic orbital sunrise splash with ESC skip, multi-platform playlist sync (QQ Music / NetEase / Apple Music), interactive 3D Vinyl Room, WebGL2 liquid glass refraction UI, and responsive audio seek bar.',
-            'Open Source Licenses: Core project released under the MIT License; liquid glass refraction shaders adapted from bilalgursen/liquid-glass (MIT); icons by Hugeicons Free.',
-          ]
-        : [
-            `当前版本：CLAibum v${appVersion}（macOS Apple Silicon / Universal）`,
-            '更新亮点：新增宇宙地球日出开屏动画与 ESC 快捷跳过、多平台歌单实时同步（QQ 音乐 / 网易云 / Apple Music）、可交互 3D 黑胶展台、WebGL2 液态玻璃折射界面与防误触音频进度条控制。',
-            '开源许可：本项目主体基于 MIT License 开源发布；UI 液态玻璃折射层参考 bilalgursen/liquid-glass（MIT），图标采用 Hugeicons 免费图标集。完整版权声明请参阅仓库根目录 README.md 与 NOTICE.md。',
-          ],
+      paragraphs:
+        lang === 'en'
+          ? [
+              `Current Version: CLAibum v${appVersion} (macOS Apple Silicon / Universal)`,
+              'Release Highlights: Cosmic orbital sunrise splash with ESC skip, multi-platform playlist sync (QQ Music / NetEase / Apple Music), futuristic liquid-glass 3D acoustic room, Mac trackpad & CoreAudio integration, and Apple-style customizable Settings.',
+              'Open Source Licenses: Core project released under the MIT License; liquid glass refraction shaders adapted from bilalgursen/liquid-glass (MIT); icons by Hugeicons Free.',
+            ]
+          : [
+              `当前版本：CLAibum v${appVersion}（macOS Apple Silicon / Universal）`,
+              '更新亮点：全透明液态玻璃 3D 声波共振空间、Mac 触控板双指手势与 CoreAudio 热插拔适配、苹果系统设置风格自定义中心、宇宙地球日出开屏动画及多平台歌单同步。',
+              '开源许可：本项目主体基于 MIT License 开源发布；UI 液态玻璃折射层参考 bilalgursen/liquid-glass（MIT），图标采用 Hugeicons 免费图标集。完整版权声明请参阅仓库根目录 README.md 与 NOTICE.md。',
+            ],
     },
   ]
 }
 
-function SettingsGroup({
+// Apple System Settings–style colorful rounded-square icon badges
+function AppleBadgeIcon({
+  category,
+  size = 'sm',
+}: {
+  category: SettingsCategoryId
+  size?: 'sm' | 'lg'
+}) {
+  const dim = size === 'lg' ? 'size-8 rounded-[9px]' : 'size-[22px] rounded-[6px]'
+  const svgDim = size === 'lg' ? 'size-4.5' : 'size-3.5'
+
+  const meta: Record<SettingsCategoryId, { bg: string; glyph: ReactNode }> = {
+    studio: {
+      bg: 'from-fuchsia-500 via-violet-500 to-cyan-500',
+      glyph: (
+        <svg viewBox="0 0 20 20" fill="none" className={svgDim} aria-hidden>
+          <path
+            d="M10 2.6 11.7 7.4 16.5 9.1 11.7 10.8 10 15.6 8.3 10.8 3.5 9.1 8.3 7.4 10 2.6Z"
+            fill="currentColor"
+          />
+          <circle cx="15.4" cy="4.4" r="1.1" fill="currentColor" />
+        </svg>
+      ),
+    },
+    appearance: {
+      bg: 'from-violet-500 to-indigo-600',
+      glyph: (
+        <svg viewBox="0 0 20 20" fill="none" className={svgDim} aria-hidden>
+          <circle cx="10" cy="10" r="6.2" stroke="currentColor" strokeWidth="1.7" />
+          <path d="M10 3.8a6.2 6.2 0 0 1 0 12.4V3.8Z" fill="currentColor" />
+        </svg>
+      ),
+    },
+    layout: {
+      bg: 'from-sky-400 to-blue-600',
+      glyph: (
+        <svg viewBox="0 0 20 20" fill="none" className={svgDim} aria-hidden>
+          <rect x="2.5" y="3.5" width="15" height="13" rx="2.5" stroke="currentColor" strokeWidth="1.6" />
+          <path d="M7.5 3.5v13" stroke="currentColor" strokeWidth="1.6" />
+        </svg>
+      ),
+    },
+    audio: {
+      bg: 'from-rose-500 to-pink-600',
+      glyph: (
+        <svg viewBox="0 0 20 20" fill="none" className={svgDim} aria-hidden>
+          <path
+            d="M4.5 8.2v3.6h2.7l3.6 3V5.2l-3.6 3H4.5Z"
+            fill="currentColor"
+          />
+          <path
+            d="M13.3 7.6a3.4 3.4 0 0 1 0 4.8M15.3 5.7a6 6 0 0 1 0 8.6"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+          />
+        </svg>
+      ),
+    },
+    trackpad: {
+      bg: 'from-teal-400 to-cyan-600',
+      glyph: (
+        <svg viewBox="0 0 20 20" fill="none" className={svgDim} aria-hidden>
+          <rect x="2.5" y="4" width="15" height="12" rx="2.5" stroke="currentColor" strokeWidth="1.6" />
+          <path d="M2.5 12.6h15M10 12.6V16" stroke="currentColor" strokeWidth="1.4" />
+        </svg>
+      ),
+    },
+    general: {
+      bg: 'from-zinc-400 to-zinc-600',
+      glyph: (
+        <svg viewBox="0 0 20 20" fill="none" className={svgDim} aria-hidden>
+          <circle cx="10" cy="10" r="2.7" stroke="currentColor" strokeWidth="1.6" />
+          <path
+            d="M10 3v1.8M10 15.2V17M3 10h1.8M15.2 10H17M5.05 5.05l1.27 1.27M13.68 13.68l1.27 1.27M14.95 5.05l-1.27 1.27M6.32 13.68l-1.27 1.27"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+          />
+        </svg>
+      ),
+    },
+    storage: {
+      bg: 'from-amber-400 to-orange-600',
+      glyph: (
+        <svg viewBox="0 0 20 20" fill="none" className={svgDim} aria-hidden>
+          <rect x="3" y="4.5" width="14" height="4.5" rx="1.6" stroke="currentColor" strokeWidth="1.6" />
+          <rect x="3" y="11" width="14" height="4.5" rx="1.6" stroke="currentColor" strokeWidth="1.6" />
+          <circle cx="14" cy="6.75" r="0.9" fill="currentColor" />
+          <circle cx="14" cy="13.25" r="0.9" fill="currentColor" />
+        </svg>
+      ),
+    },
+    updates: {
+      bg: 'from-emerald-400 to-green-600',
+      glyph: (
+        <svg viewBox="0 0 20 20" fill="none" className={svgDim} aria-hidden>
+          <path
+            d="M15.5 10a5.5 5.5 0 1 1-1.35-3.62M15.5 4.2v2.8h-2.8"
+            stroke="currentColor"
+            strokeWidth="1.7"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      ),
+    },
+    legal: {
+      bg: 'from-blue-500 to-indigo-600',
+      glyph: (
+        <svg viewBox="0 0 20 20" fill="none" className={svgDim} aria-hidden>
+          <path
+            d="M10 3.2 4.5 5.5v4.3c0 3.55 2.34 6.26 5.5 7.2 3.16-.94 5.5-3.65 5.5-7.2V5.5L10 3.2Z"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinejoin="round"
+          />
+        </svg>
+      ),
+    },
+  }
+
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center justify-center bg-gradient-to-b text-white shadow-[0_1px_2px_rgba(0,0,0,0.28),inset_0_1px_0.5px_rgba(255,255,255,0.35)] ${dim} ${meta[category].bg}`}
+    >
+      {meta[category].glyph}
+    </span>
+  )
+}
+
+function AppleGroup({
   title,
+  footer,
   action,
+  darkMode,
   children,
 }: {
-  title: string
+  title?: string
+  footer?: string
   action?: ReactNode
+  darkMode: boolean
   children: ReactNode
 }) {
   return (
-    <div className="rounded-[24px] border border-white/10 bg-white/[0.035] px-5 py-4">
-      <div className="mb-2 flex items-center justify-between gap-3">
-        <h3 className="text-[12px] font-semibold tracking-wider uppercase opacity-55">{title}</h3>
-        {action}
+    <div className="flex flex-col">
+      {(title || action) && (
+        <div className="mb-1.5 flex items-center justify-between gap-3 px-3">
+          {title ? (
+            <h3 className="text-[12px] font-semibold tracking-wide opacity-55">{title}</h3>
+          ) : (
+            <span />
+          )}
+          {action}
+        </div>
+      )}
+      <div
+        className={`rounded-[16px] border px-4 py-1 ${
+          darkMode
+            ? 'border-white/[0.09] bg-white/[0.04]'
+            : 'border-black/[0.07] bg-white/85 shadow-[0_1px_3px_rgba(15,23,42,0.05)]'
+        }`}
+      >
+        <div className={`divide-y ${darkMode ? 'divide-white/[0.065]' : 'divide-black/[0.06]'}`}>
+          {children}
+        </div>
       </div>
-      <div className="divide-y divide-white/[0.06]">{children}</div>
+      {footer && <p className="mt-1.5 px-3 text-[11.5px] leading-relaxed opacity-48">{footer}</p>}
     </div>
   )
 }
 
-function SettingsRow({
+function AppleRow({
   title,
   description,
   children,
@@ -166,18 +345,121 @@ function SettingsRow({
   children: ReactNode
 }) {
   return (
-    <div className="flex items-center justify-between gap-4 py-3 first:pt-1 last:pb-1">
+    <div className="flex items-center justify-between gap-4 py-2.5 min-h-[44px]">
       <div className="min-w-0 flex-1">
-        <p className="text-[14px] font-medium">{title}</p>
-        {description && <p className="mt-0.5 text-[12px] opacity-55">{description}</p>}
+        <p className="text-[13.5px] font-medium leading-snug">{title}</p>
+        {description && (
+          <p className="mt-0.5 text-[11.5px] leading-snug opacity-52">{description}</p>
+        )}
       </div>
       <div className="shrink-0">{children}</div>
     </div>
   )
 }
 
-type SettingsViewProps = {
+function AppearancePreviewCard({
+  mode,
+  label,
+  selected,
+  accentHex,
+  darkMode,
+  onClick,
+}: {
+  mode: 'light' | 'dark' | 'system'
+  label: string
+  selected: boolean
+  accentHex: string
+  darkMode: boolean
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="group flex flex-col items-center gap-1.5 outline-none cursor-pointer"
+    >
+      <div
+        style={
+          selected
+            ? {
+                boxShadow: `0 0 0 2.5px ${accentHex}`,
+              }
+            : undefined
+        }
+        className={`relative h-[56px] w-[86px] overflow-hidden rounded-[10px] border transition-transform duration-150 group-hover:scale-[1.03] ${
+          darkMode ? 'border-white/15' : 'border-black/12'
+        }`}
+      >
+        {mode === 'light' && (
+          <div className="flex h-full w-full flex-col bg-gradient-to-br from-[#eef2ff] via-[#f8fafc] to-[#e0e7ff] p-1.5">
+            <div className="flex gap-1">
+              <span className="size-1.5 rounded-full bg-[#ff5f57]" />
+              <span className="size-1.5 rounded-full bg-[#febc2e]" />
+              <span className="size-1.5 rounded-full bg-[#28c840]" />
+            </div>
+            <div className="mt-1.5 flex flex-1 gap-1.5">
+              <div className="w-5 rounded bg-black/8" />
+              <div className="flex-1 rounded bg-white shadow-xs" />
+            </div>
+          </div>
+        )}
+        {mode === 'dark' && (
+          <div className="flex h-full w-full flex-col bg-gradient-to-br from-[#13152a] via-[#0c0e1c] to-[#1e1b4b] p-1.5">
+            <div className="flex gap-1">
+              <span className="size-1.5 rounded-full bg-[#ff5f57]" />
+              <span className="size-1.5 rounded-full bg-[#febc2e]" />
+              <span className="size-1.5 rounded-full bg-[#28c840]" />
+            </div>
+            <div className="mt-1.5 flex flex-1 gap-1.5">
+              <div className="w-5 rounded bg-white/10" />
+              <div className="flex-1 rounded bg-white/14" />
+            </div>
+          </div>
+        )}
+        {mode === 'system' && (
+          <div className="relative flex h-full w-full overflow-hidden">
+            <div className="flex h-full w-1/2 flex-col bg-gradient-to-br from-[#eef2ff] to-[#e2e8f0] p-1.5">
+              <div className="flex gap-1">
+                <span className="size-1.5 rounded-full bg-[#ff5f57]" />
+                <span className="size-1.5 rounded-full bg-[#febc2e]" />
+              </div>
+              <div className="mt-1.5 flex-1 rounded-l bg-white/95" />
+            </div>
+            <div className="flex h-full w-1/2 flex-col bg-gradient-to-br from-[#13152a] to-[#0b0d17] p-1.5">
+              <div className="h-1.5" />
+              <div className="mt-1.5 flex-1 rounded-r bg-white/14" />
+            </div>
+          </div>
+        )}
+      </div>
+      <span
+        className={`text-[11.5px] font-medium transition-opacity ${
+          selected ? 'opacity-100' : 'opacity-60 group-hover:opacity-90'
+        }`}
+      >
+        {label}
+      </span>
+    </button>
+  )
+}
+
+function ShortcutKeycap({ keys, darkMode }: { keys: string; darkMode: boolean }) {
+  return (
+    <kbd
+      className={`inline-flex items-center rounded-[7px] border px-2 py-0.5 font-mono text-[11.5px] font-medium ${
+        darkMode
+          ? 'border-white/14 bg-white/[0.07] text-white/90'
+          : 'border-black/12 bg-black/[0.04] text-neutral-800'
+      }`}
+    >
+      {keys}
+    </kbd>
+  )
+}
+
+export type SettingsViewProps = {
   lang: AppLanguage
+  initialCategory?: SettingsCategoryId
   onLanguageChange: (lang: AppLanguage) => void
   darkMode: boolean
   onDarkModeChange: (v: boolean) => void
@@ -187,12 +469,40 @@ type SettingsViewProps = {
   onShowGridChange: (v: boolean) => void
   themeAccentKey: ThemeAccentKey
   onThemeAccentChange: (k: ThemeAccentKey) => void
+  auraIntensity: number
+  onAuraIntensityChange: (pct: number) => void
+  uiScale: UiScaleMode
+  onUiScaleChange: (scale: UiScaleMode) => void
+  coverSpacing: CoverSpacingMode
+  onCoverSpacingChange: (spacing: CoverSpacingMode) => void
+  coverTilt: CoverTiltMode
+  onCoverTiltChange: (tilt: CoverTiltMode) => void
+  defaultHomeView: DefaultHomeViewMode
+  onDefaultHomeViewChange: (mode: DefaultHomeViewMode) => void
+  startupPage: StartupPageKey
+  onStartupPageChange: (page: StartupPageKey) => void
   audioDevices: NativeAudioDevice[]
   selectedAudioDevice: string
   onOutputDeviceChange: (deviceId: string) => void
   onRefreshAudioDevices: () => void
   crossfade: number
   onCrossfadeChange: (sec: number) => void
+  skipInterval: number
+  onSkipIntervalChange: (sec: number) => void
+  autoPauseOnDisconnect: boolean
+  onAutoPauseOnDisconnectChange: (v: boolean) => void
+  autoPauseOnSleep: boolean
+  onAutoPauseOnSleepChange: (v: boolean) => void
+  showMenuBarStatus: boolean
+  onShowMenuBarStatusChange: (v: boolean) => void
+  trackpadSwipeEnabled: boolean
+  onTrackpadSwipeEnabledChange: (v: boolean) => void
+  swipeSensitivity: number
+  onSwipeSensitivityChange: (v: number) => void
+  invertSwipeDirection: boolean
+  onInvertSwipeDirectionChange: (v: boolean) => void
+  pinchToTheater: boolean
+  onPinchToTheaterChange: (v: boolean) => void
   exclusiveMode: boolean
   onExclusiveModeChange: (v: boolean) => void
   dynamicAura: boolean
@@ -207,6 +517,48 @@ type SettingsViewProps = {
   ignitionSound: boolean
   onIgnitionSoundChange: (v: boolean) => void
   onReplayIgnition: () => void
+  hasCustomBg: boolean
+  bgPreset: BgPresetId
+  bgBlur: number
+  bgDim: number
+  onPickBgImage: () => void
+  onClearBgImage: () => void
+  onBgPresetChange: (preset: BgPresetId) => void
+  onBgBlurChange: (px: number) => void
+  onBgDimChange: (pct: number) => void
+  particleStyle: ParticleStyle
+  particleDensity: number
+  particleSpeed: number
+  particleAudioReactive: boolean
+  onParticleStyleChange: (style: ParticleStyle) => void
+  onParticleDensityChange: (pct: number) => void
+  onParticleSpeedChange: (spd: number) => void
+  onParticleAudioReactiveChange: (v: boolean) => void
+  vinyl3DStyle: Vinyl3DStyleId
+  vinyl3DScale: number
+  vinyl3DSpinSpeed: number
+  vinyl3DParticles: boolean
+  vinyl3DShowRings: boolean
+  vinyl3DGlow: number
+  onVinyl3DStyleChange: (style: Vinyl3DStyleId) => void
+  onVinyl3DScaleChange: (scale: number) => void
+  onVinyl3DSpinSpeedChange: (spd: number) => void
+  onVinyl3DParticlesChange: (v: boolean) => void
+  onVinyl3DShowRingsChange: (v: boolean) => void
+  onVinyl3DGlowChange: (glow: number) => void
+  onOpenVinyl3D?: () => void
+  ignitionMode: IgnitionModeId
+  ignitionSpeed: IgnitionSpeedId
+  ignitionTheme: IgnitionThemeId
+  ignitionSpotlight: number
+  ignitionParticles: number
+  ignitionVolume: number
+  onIgnitionModeChange: (mode: IgnitionModeId) => void
+  onIgnitionSpeedChange: (spd: IgnitionSpeedId) => void
+  onIgnitionThemeChange: (theme: IgnitionThemeId) => void
+  onIgnitionSpotlightChange: (pct: number) => void
+  onIgnitionParticlesChange: (pct: number) => void
+  onIgnitionVolumeChange: (pct: number) => void
   appVersion: string
   appBuild: string
   autoCheckUpdates: boolean
@@ -217,28 +569,65 @@ type SettingsViewProps = {
   updateState: NativeUpdateState
   onCheckForUpdates: () => void
   onOpenExternalURL: (url: string) => void
+  onInstallUpdate?: (downloadUrl: string, version?: string) => void
+  legacyPerfMode: LegacyPerfMode
+  legacyPerfActive: boolean
+  macOSVersionLabel: string
+  isLegacyMacOS: boolean
+  onLegacyPerfModeChange: (mode: LegacyPerfMode) => void
+  onRunLegacyPerfScript: () => void
   onResetSettings: () => void
+  onReplayTours?: () => void
   onOpenGuide?: () => void
   accent: ThemeAccent
 }
 
 export const SettingsView = memo(function SettingsView({
   lang,
+  initialCategory,
   onLanguageChange,
   darkMode,
-  onDarkModeChange,
+  onDarkModeChange: _onDarkModeChange,
   appearanceMode,
   onAppearanceModeChange,
   showGrid,
   onShowGridChange,
   themeAccentKey,
   onThemeAccentChange,
+  auraIntensity,
+  onAuraIntensityChange,
+  uiScale,
+  onUiScaleChange,
+  coverSpacing,
+  onCoverSpacingChange,
+  coverTilt,
+  onCoverTiltChange,
+  defaultHomeView,
+  onDefaultHomeViewChange,
+  startupPage,
+  onStartupPageChange,
   audioDevices,
   selectedAudioDevice,
   onOutputDeviceChange,
   onRefreshAudioDevices,
   crossfade,
   onCrossfadeChange,
+  skipInterval,
+  onSkipIntervalChange,
+  autoPauseOnDisconnect,
+  onAutoPauseOnDisconnectChange,
+  autoPauseOnSleep,
+  onAutoPauseOnSleepChange,
+  showMenuBarStatus,
+  onShowMenuBarStatusChange,
+  trackpadSwipeEnabled,
+  onTrackpadSwipeEnabledChange,
+  swipeSensitivity,
+  onSwipeSensitivityChange,
+  invertSwipeDirection,
+  onInvertSwipeDirectionChange,
+  pinchToTheater,
+  onPinchToTheaterChange,
   exclusiveMode,
   onExclusiveModeChange,
   dynamicAura,
@@ -253,8 +642,50 @@ export const SettingsView = memo(function SettingsView({
   ignitionSound,
   onIgnitionSoundChange,
   onReplayIgnition,
+  hasCustomBg,
+  bgPreset,
+  bgBlur,
+  bgDim,
+  onPickBgImage,
+  onClearBgImage,
+  onBgPresetChange,
+  onBgBlurChange,
+  onBgDimChange,
+  particleStyle,
+  particleDensity,
+  particleSpeed,
+  particleAudioReactive,
+  onParticleStyleChange,
+  onParticleDensityChange,
+  onParticleSpeedChange,
+  onParticleAudioReactiveChange,
+  vinyl3DStyle,
+  vinyl3DScale,
+  vinyl3DSpinSpeed,
+  vinyl3DParticles,
+  vinyl3DShowRings,
+  vinyl3DGlow,
+  onVinyl3DStyleChange,
+  onVinyl3DScaleChange,
+  onVinyl3DSpinSpeedChange,
+  onVinyl3DParticlesChange,
+  onVinyl3DShowRingsChange,
+  onVinyl3DGlowChange,
+  onOpenVinyl3D,
+  ignitionMode,
+  ignitionSpeed,
+  ignitionTheme,
+  ignitionSpotlight,
+  ignitionParticles,
+  ignitionVolume,
+  onIgnitionModeChange,
+  onIgnitionSpeedChange,
+  onIgnitionThemeChange,
+  onIgnitionSpotlightChange,
+  onIgnitionParticlesChange,
+  onIgnitionVolumeChange,
   appVersion,
-  appBuild: _appBuild,
+  appBuild,
   autoCheckUpdates,
   onAutoCheckUpdatesChange,
   updateChannel,
@@ -263,49 +694,120 @@ export const SettingsView = memo(function SettingsView({
   updateState,
   onCheckForUpdates,
   onOpenExternalURL,
+  onInstallUpdate,
+  legacyPerfMode,
+  legacyPerfActive,
+  macOSVersionLabel,
+  isLegacyMacOS,
+  onLegacyPerfModeChange,
+  onRunLegacyPerfScript,
   onResetSettings,
+  onReplayTours,
   onOpenGuide,
   accent,
 }: SettingsViewProps) {
-  const [section, setSection] = useState<SettingsSectionTab>('appearance')
+  const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>(initialCategory ?? 'studio')
+  const [searchQuery, setSearchQuery] = useState('')
   const adaptive = useAdaptiveLayout()
 
-  const sectionTabs = useMemo(
+  useEffect(() => {
+    if (initialCategory) setActiveCategory(initialCategory)
+  }, [initialCategory])
+
+  const categories = useMemo(
     () =>
       [
-        { value: 'appearance', label: t(lang, '外观与体验', 'Appearance') },
-        { value: 'audio', label: t(lang, '音频与缓存', 'Audio & Cache') },
-        { value: 'updates', label: t(lang, '版本与更新', 'Updates') },
-        { value: 'legal', label: t(lang, '协议与免责', 'Legal') },
+        {
+          id: 'studio' as const,
+          group: 0,
+          label: t(lang, '个性工坊', 'Visual Studio'),
+          subtitle: t(lang, '背景壁纸、粒子特效、3D 黑胶空间与开屏动画定制', 'Wallpaper, particle FX, 3D vinyl & splash studio'),
+          keywords: '个性 工坊 自定义 背景 壁纸 图片 模糊 粒子 星尘 樱花 棱镜 极光 火花 3D 黑胶 魔法 赛博 开屏 动画 studio custom background wallpaper particle vinyl 3d splash ignition',
+        },
+        {
+          id: 'appearance' as const,
+          group: 0,
+          label: t(lang, '外观与视觉', 'Appearance'),
+          subtitle: t(lang, '主题模式、强调色、液态光晕与字号比例', 'Theme mode, accent color, liquid aura & scale'),
+          keywords: '外观 深色 浅色 自动 主题 强调色 紫晶 钴蓝 极光 玫红 琥珀 翡翠 光晕 网格 字号 dark light theme accent color aura grid font scale',
+        },
+        {
+          id: 'layout' as const,
+          group: 0,
+          label: t(lang, '布局与封面流', 'Layout & Flow'),
+          subtitle: t(lang, '封面间距、景深倾斜角度、侧边栏与控件密度', 'Cover spacing, tilt angle, sidebar & control density'),
+          keywords: '布局 封面流 间距 倾斜 侧边栏 紧凑 工具栏 动画 网格 layout coverflow spacing tilt sidebar compact toolbar animation grid',
+        },
+        {
+          id: 'audio' as const,
+          group: 1,
+          label: t(lang, '音频与声场', 'Audio & Sound'),
+          subtitle: t(lang, 'CoreAudio 输出、淡入过渡、耳机断连与菜单栏播控', 'CoreAudio routing, crossfade, auto-pause & menu bar'),
+          keywords: '音频 声卡 输出 耳机 蓝牙 断开 暂停 休眠 淡入 快进 快退 菜单栏 独占 audio coreaudio device output headphone bluetooth sleep crossfade skip menubar exclusive',
+        },
+        {
+          id: 'trackpad' as const,
+          group: 1,
+          label: t(lang, '触控板与快捷键', 'Trackpad & Keys'),
+          subtitle: t(lang, 'Mac 双指横滑灵敏度、方向反转、捏合手势与快捷键', 'Two-finger swipe, sensitivity, pinch & shortcuts'),
+          keywords: '触控板 手势 双指 滑动 灵敏度 反转 捏合 沉浸 快捷键 trackpad gesture swipe sensitivity invert pinch theater shortcut keyboard',
+        },
+        {
+          id: 'general' as const,
+          group: 2,
+          label: t(lang, '通用与启动', 'General & Startup'),
+          subtitle: t(lang, '语言、老机性能简化、启动页、开屏与重置', 'Language, legacy Mac perf, startup & reset'),
+          keywords: '通用 语言 中文 英文 启动 页面 开屏 动画 音效 重置 恢复默认 老电脑 老机 性能 简化 特效 脚本 macOS 13 14 15 16 general language startup splash intro sound reset legacy performance simplify',
+        },
+        {
+          id: 'storage' as const,
+          group: 2,
+          label: t(lang, '存储与缓存', 'Storage & Cache'),
+          subtitle: t(lang, '高清封面本地磁盘缓存与预加载策略', 'Local artwork disk cache & preloading'),
+          keywords: '存储 缓存 封面 清理 空间 预加载 storage cache artwork clear disk preload',
+        },
+        {
+          id: 'updates' as const,
+          group: 2,
+          label: t(lang, '软件更新', 'Software Update'),
+          subtitle: t(lang, '版本信息、自动检查更新与发布通道', 'Version info, automatic checks & release channel'),
+          keywords: '更新 版本 通道 稳定 尝鲜 日志 update version channel stable beta release notes',
+        },
+        {
+          id: 'legal' as const,
+          group: 2,
+          label: t(lang, '隐私与法律', 'Privacy & Legal'),
+          subtitle: t(lang, '零遥测隐私承诺、用户协议与 MIT 开源许可', 'Zero-telemetry privacy, terms & MIT license'),
+          keywords: '隐私 法律 协议 免责 开源 MIT privacy legal terms disclaimer license',
+        },
       ] as const,
     [lang],
   )
 
-  const accentOptions = useMemo(
-    () =>
-      [
-        { value: 'violet', label: t(lang, '紫晶靛蓝', 'Violet') },
-        { value: 'sapphire', label: t(lang, '曜石钴蓝', 'Sapphire') },
-        { value: 'aurora', label: t(lang, '极光青紫', 'Aurora') },
-      ] as const,
-    [lang],
-  )
+  const trimmedQuery = searchQuery.trim().toLowerCase()
+  const filteredCategories = useMemo(() => {
+    if (!trimmedQuery) return categories
+    return categories.filter(
+      (c) =>
+        c.label.toLowerCase().includes(trimmedQuery) ||
+        c.subtitle.toLowerCase().includes(trimmedQuery) ||
+        c.keywords.toLowerCase().includes(trimmedQuery),
+    )
+  }, [categories, trimmedQuery])
 
-  const updateChannelOptions = useMemo(
-    () =>
-      [
-        { value: 'stable', label: t(lang, '稳定版', 'Stable') },
-        { value: 'beta', label: t(lang, '尝鲜版', 'Beta') },
-      ] as const,
-    [lang],
-  )
+  const currentMeta =
+    categories.find((c) => c.id === activeCategory) ?? categories[0]
 
   const fallbackDevices: NativeAudioDevice[] = useMemo(
     () => [{ value: '', label: t(lang, '跟随系统默认输出', 'System Default Output') }],
     [lang],
   )
-
   const deviceOptions = audioDevices.length > 0 ? audioDevices : fallbackDevices
+  const activeDeviceLabel =
+    deviceOptions.find((d) => d.value === selectedAudioDevice)?.label ??
+    deviceOptions[0]?.label ??
+    t(lang, '系统默认输出', 'System Default')
+
   const cacheSummary =
     cacheLabel ??
     (cacheCount !== undefined
@@ -320,627 +822,1730 @@ export const SettingsView = memo(function SettingsView({
   const updateBadgeText =
     updateState.status === 'checking'
       ? t(lang, '检查中', 'Checking')
-      : updateState.status === 'available'
-        ? t(lang, `新版本 v${updateState.latestVersion ?? ''}`, `New v${updateState.latestVersion ?? ''}`)
-        : updateState.status === 'error'
-          ? t(lang, '检查失败', 'Check Failed')
-          : t(lang, '已是最新', 'Up to Date')
+      : updateState.status === 'downloading'
+        ? t(lang, `下载中 ${updateState.progress ?? 0}%`, `Downloading ${updateState.progress ?? 0}%`)
+        : updateState.status === 'installing'
+          ? t(lang, '安装重启中…', 'Installing…')
+          : updateState.status === 'available'
+            ? t(lang, `新版本 v${updateState.latestVersion ?? ''}`, `New v${updateState.latestVersion ?? ''}`)
+            : updateState.status === 'error'
+              ? t(lang, '检查失败', 'Check Failed')
+              : t(lang, '已是最新', 'Up to Date')
 
   const updateBadgeClass =
-    updateState.status === 'available'
-      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/35'
+    updateState.status === 'available' || updateState.status === 'downloading' || updateState.status === 'installing'
+      ? 'bg-emerald-500/20 text-emerald-400 border-emerald-400/35'
       : updateState.status === 'error'
-        ? 'bg-amber-500/20 text-amber-300 border-amber-400/35'
+        ? 'bg-amber-500/20 text-amber-400 border-amber-400/35'
         : accent.badgeBgClass
 
+  const isNarrow = adaptive.mode === 'minimum'
+
+  const shortcutsList = useMemo(
+    () => [
+      { keys: 'Space', label: t(lang, '播放 / 暂停当前曲目', 'Play / Pause') },
+      { keys: '← / →', label: t(lang, '切换上一张 / 下一张专辑', 'Previous / Next Album') },
+      { keys: '⌘ ↑ / ⌘ ↓', label: t(lang, '增大 / 减小音量', 'Volume Up / Down') },
+      { keys: '⌥ ⌘ ↓', label: t(lang, '一键静音 / 恢复音量', 'Mute / Unmute') },
+      { keys: '⌘ [ / ⌘ ]', label: t(lang, '切换上一个 / 下一个页面', 'Previous / Next Section') },
+      { keys: '⌘ K', label: t(lang, '聚焦全局搜索框', 'Focus Global Search') },
+      { keys: '⌘ ⇧ F', label: t(lang, '进入 / 退出沉浸展厅', 'Toggle Immersive Theater') },
+      { keys: '⌘ ,', label: t(lang, '打开系统设置', 'Open Settings') },
+    ],
+    [lang],
+  )
+
   return (
-    <section className="relative flex min-h-0 flex-col gap-5 overflow-auto px-8 pt-2 pb-6">
+    <section className="relative flex min-h-0 flex-1 overflow-hidden px-5 pt-1 pb-4">
       {showGrid && <RefractionGrid className="absolute top-2 left-1/2 -z-10 -translate-x-1/2" />}
 
-      {/* Clean category switcher */}
-      <div className="mx-auto flex w-full max-w-[820px] shrink-0 items-center justify-between gap-4">
-        <GlassTabs<SettingsSectionTab>
-          aria-label={t(lang, '设置分类', 'Settings Sections')}
-          size="md"
-          value={section}
-          onValueChange={setSection}
-          options={sectionTabs}
-        />
-        <span className="hidden text-[12px] font-medium tabular-nums opacity-45 sm:inline">
-          CLAibum v{appVersion}
-        </span>
-      </div>
+      {/* Apple macOS System Settings Split-View Container */}
+      <div
+        className={`mx-auto flex min-h-0 w-full max-w-[1060px] flex-1 overflow-hidden rounded-[24px] border backdrop-blur-2xl ${
+          isNarrow ? 'flex-col' : 'flex-row'
+        } ${
+          darkMode
+            ? 'border-white/[0.11] bg-[#0b0d1a]/78 shadow-[0_24px_64px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.08)]'
+            : 'border-black/[0.08] bg-white/70 shadow-[0_20px_50px_rgba(15,23,42,0.10),inset_0_1px_0_rgba(255,255,255,0.85)]'
+        }`}
+      >
+        {/* Left Apple Settings Sidebar */}
+        <aside
+          className={`flex shrink-0 flex-col gap-2.5 overflow-y-auto p-3 ${
+            isNarrow
+              ? `border-b ${darkMode ? 'border-white/[0.07]' : 'border-black/[0.06]'}`
+              : `w-[238px] border-r ${darkMode ? 'border-white/[0.07] bg-white/[0.02]' : 'border-black/[0.06] bg-black/[0.02]'}`
+          }`}
+        >
+          {/* Apple-style Sidebar Search Field */}
+          <div
+            className={`flex h-8 items-center gap-2 rounded-[10px] border px-2.5 text-[12.5px] transition-colors ${
+              darkMode
+                ? 'border-white/[0.09] bg-white/[0.06] focus-within:border-white/25'
+                : 'border-black/[0.08] bg-black/[0.04] focus-within:border-black/20'
+            }`}
+          >
+            <svg viewBox="0 0 16 16" fill="none" className="size-3.5 shrink-0 opacity-45" aria-hidden>
+              <circle cx="7" cy="7" r="4.8" stroke="currentColor" strokeWidth="1.5" />
+              <path d="m10.7 10.7 3 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={t(lang, '搜索设置', 'Search')}
+              aria-label={t(lang, '搜索设置', 'Search settings')}
+              className="w-full min-w-0 bg-transparent text-[12.5px] outline-none placeholder:opacity-45"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label={t(lang, '清空搜索', 'Clear search')}
+                className="flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-full bg-current/15 text-[10px] opacity-70 hover:opacity-100"
+              >
+                ×
+              </button>
+            )}
+          </div>
 
-      {/* Tab Content */}
-      <div className="mx-auto flex w-full max-w-[820px] flex-col gap-4">
-        {section === 'appearance' && (
-          <>
-            <SettingsGroup title={t(lang, '界面与光学质感', 'Interface & Optics')}>
-              <SettingsRow
-                title={t(lang, '界面语言 / Language', 'Language / 界面语言')}
-                description={t(lang, '切换中文与英文界面显示', 'Switch interface between Chinese and English')}
-              >
-                <GlassTabs<AppLanguage>
-                  aria-label={t(lang, '界面语言', 'Interface Language')}
-                  size="sm"
-                  value={lang}
-                  onValueChange={onLanguageChange}
-                  options={LANGUAGE_OPTIONS}
-                />
-              </SettingsRow>
-              <SettingsRow
-                title={t(lang, '深色工作台模式', 'Dark Mode')}
-                description={t(lang, '高对比暗色空间与紫晶光学玻璃折射', 'High-contrast dark studio with liquid glass optics')}
-              >
-                <Switch
-                  label=""
-                  size="sm"
-                  checked={darkMode}
-                  onChange={onDarkModeChange}
-                  color={accent.hex}
-                />
-              </SettingsRow>
-              <SettingsRow
-                title={t(lang, '跟随 Mac 外观', 'Follow Mac Appearance')}
-                description={t(lang, '随系统深色/浅色模式实时自动切换', 'Switch automatically with macOS light and dark mode')}
-              >
-                <Switch
-                  label=""
-                  size="sm"
-                  checked={appearanceMode === 'system'}
-                  onChange={(v) => onAppearanceModeChange(v ? 'system' : darkMode ? 'dark' : 'light')}
-                  color={accent.hex}
-                />
-              </SettingsRow>
-              <SettingsRow
-                title={t(lang, '光学折射微网格', 'Refraction Grid')}
-                description={t(lang, '增强玻璃边缘弯曲与空间纵深参考', 'Subtle hairline coordinates behind glass controls')}
-              >
-                <Switch
-                  label=""
-                  size="sm"
-                  checked={showGrid}
-                  onChange={onShowGridChange}
-                  color={accent.hex}
-                />
-              </SettingsRow>
-              <SettingsRow
-                title={t(lang, '封面光晕联动', 'Dynamic Artwork Aura')}
-                description={t(lang, '随当前曲目主色实时切换背景光场', 'Sync backdrop aura palette with active album artwork')}
-              >
-                <Switch
-                  label=""
-                  size="sm"
-                  checked={dynamicAura}
-                  onChange={onDynamicAuraChange}
-                  color={accent.hex}
-                />
-              </SettingsRow>
-              <SettingsRow
-                title={t(lang, '主题光场色系', 'Accent Palette')}
-                description={t(lang, '调整主色徽章与玻璃焦点光效', 'Choose primary highlight & glass glow color')}
-              >
-                <GlassTabs<ThemeAccentKey>
-                  aria-label={t(lang, '主题光场色系', 'Accent Palette')}
-                  size="sm"
-                  value={themeAccentKey}
-                  onValueChange={(next) => {
-                    onThemeAccentChange(next)
-                    toast.success(
-                      lang === 'en'
-                        ? `Switched accent to ${THEME_ACCENTS[next].label}`
-                        : `已切换至「${THEME_ACCENTS[next].label}」`,
-                    )
-                  }}
-                  options={accentOptions}
-                />
-              </SettingsRow>
-            </SettingsGroup>
-
-            <SettingsGroup
-              title={t(lang, '界面布局', 'Layout')}
-              action={
-                <span className="rounded-full border border-white/12 bg-current/6 px-2.5 py-1 text-[10px] font-semibold tracking-wider uppercase opacity-65">
-                  {adaptive.mode === 'expanded'
-                    ? t(lang, '完整', 'Expanded')
-                    : adaptive.mode === 'compact'
-                      ? t(lang, '紧凑', 'Compact')
-                      : t(lang, '最小', 'Minimum')}
-                </span>
-              }
+          {/* Apple ID–style Studio Identity Card */}
+          {!isNarrow && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('')
+                setActiveCategory('updates')
+              }}
+              className={`flex items-center gap-2.5 rounded-[12px] p-2 text-left transition-colors cursor-pointer ${
+                darkMode ? 'hover:bg-white/[0.06]' : 'hover:bg-black/[0.045]'
+              }`}
             >
-              <SettingsRow
-                title={t(lang, '侧边栏显示方式', 'Sidebar')}
-                description={t(lang, '自动适配会随窗口宽度折叠为精密图标导航', 'Automatic folds the rail into an icon dock as the window narrows')}
-              >
-                <GlassTabs<SidebarPreference>
-                  aria-label={t(lang, '侧边栏显示方式', 'Sidebar mode')}
-                  size="sm"
-                  value={adaptive.sidebarPreference}
-                  onValueChange={(next) => updateAdaptivePreferences({ sidebar: next })}
-                  options={[
-                    { value: 'automatic', label: t(lang, '自动', 'Auto') },
-                    { value: 'expanded', label: t(lang, '完整', 'Full') },
-                    { value: 'icons', label: t(lang, '仅图标', 'Icons') },
-                  ]}
-                />
-              </SettingsRow>
-              <SettingsRow
-                title={t(lang, '紧凑控件密度', 'Compact Controls')}
-                description={t(lang, '减少工具栏、侧栏与播放栏的内部留白', 'Tighter insets across toolbar, rail and transport')}
-              >
-                <Switch
-                  label=""
-                  size="sm"
-                  checked={adaptive.compactControls}
-                  onChange={(v) => updateAdaptivePreferences({ compactControls: v })}
-                  color={accent.hex}
-                />
-              </SettingsRow>
-              <SettingsRow
-                title={t(lang, '自动简化工具栏', 'Auto-Simplify Toolbar')}
-                description={t(lang, '窗口变窄时把次要按钮收进 More 菜单', 'Move secondary actions into More as the window narrows')}
-              >
-                <Switch
-                  label=""
-                  size="sm"
-                  checked={adaptive.autoSimplifyToolbar}
-                  onChange={(v) => updateAdaptivePreferences({ autoSimplifyToolbar: v })}
-                  color={accent.hex}
-                />
-              </SettingsRow>
-              <SettingsRow
-                title={t(lang, '布局过渡动画', 'Layout Transitions')}
-                description={t(lang, '折叠与重新居中时使用连续弹簧过渡；遵循减少动态效果', 'Spring rail resizing & recentering; respects Reduce Motion')}
-              >
-                <Switch
-                  label=""
-                  size="sm"
-                  checked={adaptive.animateLayout}
-                  onChange={(v) => updateAdaptivePreferences({ animateLayout: v })}
-                  color={accent.hex}
-                />
-              </SettingsRow>
-              {adaptive.preferenceCapped && (
-                <p className="pb-2 text-[11px] leading-relaxed text-amber-300/80">
-                  {t(lang, '当前窗口宽度不足，已临时使用紧凑布局以保证所有控件可用。', 'This window is too narrow for the full rail, so compact layout is applied temporarily.')}
+              <img
+                src="./crystal-logo.png"
+                alt="CLAibum"
+                className="size-10 shrink-0 rounded-[10px] border border-white/15 object-cover shadow-xs"
+              />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[13px] font-semibold leading-tight">CLAibum Studio</p>
+                <p className="mt-0.5 truncate text-[11px] opacity-52">
+                  v{appVersion} · {activeDeviceLabel}
                 </p>
-              )}
-            </SettingsGroup>
-
-            <SettingsGroup
-              title={t(lang, '开屏启动动画', 'Opening Splash')}
-              action={
-                <GlassButton
-                  size="sm"
-                  material="clear"
-                  icon={<HugeiconsIcon icon={PlayIcon} />}
-                  iconPosition="start"
-                  onClick={onReplayIgnition}
-                >
-                  {t(lang, '预览开屏', 'Preview')}
-                </GlassButton>
-              }
-            >
-              <SettingsRow
-                title={t(lang, '启动时播放宇宙日出开屏', 'Orbital Sunrise Intro on Launch')}
-                description={t(lang, '支持随时按 ESC 或点击右下角按钮跳过', 'Press ESC or click Skip at any moment')}
-              >
-                <Switch
-                  label=""
-                  size="sm"
-                  checked={ignitionEnabled}
-                  onChange={onIgnitionEnabledChange}
-                  color={accent.hex}
-                />
-              </SettingsRow>
-              <SettingsRow
-                title={t(lang, '开屏空间合成音效', 'Spatial Intro Audio')}
-                description={t(lang, '深空谐波与 CLAibum 晶振和弦', 'Ambient cosmic pad with CLAibum crystal chime')}
-              >
-                <Switch
-                  label=""
-                  size="sm"
-                  disabled={!ignitionEnabled}
-                  checked={ignitionSound}
-                  onChange={onIgnitionSoundChange}
-                  color={accent.hex}
-                />
-              </SettingsRow>
-            </SettingsGroup>
-          </>
-        )}
-
-        {section === 'audio' && (
-          <>
-            <SettingsGroup
-              title={t(lang, '输出与播放引擎', 'Audio Output & Playback')}
-              action={
-                <GlassButton
-                  size="sm"
-                  material="clear"
-                  icon={<HugeiconsIcon icon={ArrowReloadHorizontalIcon} />}
-                  iconPosition="start"
-                  onClick={onRefreshAudioDevices}
-                >
-                  {t(lang, '刷新设备', 'Refresh')}
-                </GlassButton>
-              }
-            >
-              <div className="flex flex-col gap-4 py-2">
-                <GlassSelect
-                  label={t(lang, 'CoreAudio 输出设备', 'CoreAudio Output Device')}
-                  placeholder={t(lang, '选择音频输出设备', 'Select output device')}
-                  value={selectedAudioDevice}
-                  onValueChange={(next) => {
-                    const value = next ?? ''
-                    onOutputDeviceChange(value)
-                    const found = deviceOptions.find((d) => d.value === value)
-                    if (found) toast.info(t(lang, `输出切换至 ${found.label}`, `Output: ${found.label}`))
-                  }}
-                  options={deviceOptions}
-                  className="w-full"
-                />
-
-                <RangeSlider
-                  label={t(lang, '切歌淡入过渡 (秒)', 'Crossfade Duration (s)')}
-                  value={crossfade}
-                  onChange={onCrossfadeChange}
-                  min={0}
-                  max={12}
-                  step={1}
-                  size="sm"
-                  color={accent.hex}
-                />
               </div>
+            </button>
+          )}
 
-              <SettingsRow
-                title={t(lang, '独占模式偏好 (Exclusive Mode)', 'Exclusive Mode Preference')}
-                description={t(lang, '请求高解析音频直通参数偏好', 'Prefer bit-accurate direct audio hardware routing')}
-              >
-                <Switch
-                  label=""
-                  size="sm"
-                  checked={exclusiveMode}
-                  onChange={onExclusiveModeChange}
-                  color={accent.hex}
-                />
-              </SettingsRow>
-
-              <SettingsRow
-                title={t(lang, '专辑封面与曲目预加载', 'Preload Artwork & Tracks')}
-                description={t(lang, '后台缓存高清封面以降低切歌加载延迟', 'Cache album artwork ahead for instant track switching')}
-              >
-                <Switch
-                  label=""
-                  size="sm"
-                  checked={preloadLossless}
-                  onChange={onPreloadLosslessChange}
-                  color={accent.hex}
-                />
-              </SettingsRow>
-            </SettingsGroup>
-
-            <SettingsGroup title={t(lang, '离线缓存空间', 'Storage & Cache')}>
-              <SettingsRow
-                title={t(lang, '封面图像缓存', 'Artwork Disk Cache')}
-                description={t(
-                  lang,
-                  `当前占用 ${cacheSummary} · 清理不影响歌单与本地音频原文件`,
-                  `Using ${cacheSummary} · Clearing keeps your playlists & local audio safe`,
-                )}
-              >
-                <GlassDialog alert>
-                  <GlassDialogTrigger
-                    size="sm"
-                    material="tinted"
-                    className="bg-rose-600 text-white"
-                    icon={<HugeiconsIcon icon={Delete02Icon} />}
-                    iconPosition="start"
+          {/* Category List */}
+          <nav
+            aria-label={t(lang, '设置分类', 'Settings Categories')}
+            className={isNarrow ? 'flex gap-1.5 overflow-x-auto pb-0.5' : 'flex flex-col gap-0.5'}
+          >
+            {filteredCategories.map((cat, idx) => {
+              const prevGroup = idx > 0 ? filteredCategories[idx - 1].group : cat.group
+              const showDivider = !isNarrow && idx > 0 && cat.group !== prevGroup
+              const selected = activeCategory === cat.id
+              return (
+                <div key={cat.id} className={isNarrow ? 'shrink-0' : undefined}>
+                  {showDivider && (
+                    <div
+                      className={`my-1.5 mx-2 h-px ${darkMode ? 'bg-white/[0.07]' : 'bg-black/[0.07]'}`}
+                    />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setActiveCategory(cat.id)}
+                    style={
+                      selected
+                        ? {
+                            backgroundColor: darkMode ? `${accent.hex}36` : `${accent.hex}22`,
+                          }
+                        : undefined
+                    }
+                    className={`flex w-full cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-1.5 text-[13px] font-medium transition-colors outline-none ${
+                      selected
+                        ? darkMode
+                          ? 'text-white'
+                          : 'text-neutral-950'
+                        : darkMode
+                          ? 'text-white/75 hover:bg-white/[0.055] hover:text-white'
+                          : 'text-neutral-700 hover:bg-black/[0.045] hover:text-neutral-950'
+                    }`}
                   >
-                    {t(lang, '清空缓存', 'Clear Cache')}
-                  </GlassDialogTrigger>
-                  <GlassDialogContent>
-                    <GlassDialogTitle>{t(lang, '清空离线封面缓存？', 'Clear artwork cache?')}</GlassDialogTitle>
-                    <GlassDialogDescription>
-                      {t(
-                        lang,
-                        `将移除已缓存的 ${cacheSummary}，不影响云端歌单与本地音频原文件。`,
-                        `Cached ${cacheSummary} will be removed. Cloud playlists and local audio files remain untouched.`,
-                      )}
-                    </GlassDialogDescription>
-                    <GlassDialogFooter>
-                      <GlassDialogClose>{t(lang, '取消', 'Cancel')}</GlassDialogClose>
-                      <GlassDialogClose
-                        variant="solid"
-                        value="confirm"
-                        onClick={() => {
-                          onClearCache()
-                          toast.success(t(lang, '已清空封面缓存', 'Artwork cache cleared'))
-                        }}
-                      >
-                        {t(lang, '清空缓存', 'Clear Cache')}
-                      </GlassDialogClose>
-                    </GlassDialogFooter>
-                  </GlassDialogContent>
-                </GlassDialog>
-              </SettingsRow>
-            </SettingsGroup>
-          </>
-        )}
-
-        {section === 'updates' && (
-          <>
-            {/* Version & Update Check Hero Card */}
-            <div className="flex flex-wrap items-center justify-between gap-4 rounded-[24px] border border-white/10 bg-white/[0.04] p-5">
-              <div className="flex min-w-0 items-center gap-4">
-                <img
-                  src="./crystal-logo.png"
-                  alt="CLAibum"
-                  className="size-13 shrink-0 rounded-[14px] border border-white/15 object-cover"
-                />
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <span className="text-[17px] font-bold tracking-wide">CLAibum</span>
-                    <span className="rounded-full border border-white/15 bg-white/8 px-2.5 py-0.5 text-[11px] font-semibold tabular-nums">
-                      v{appVersion}
-                    </span>
-                    <span
-                      className={`inline-flex items-center rounded-full border border-white/20 px-2.5 py-0.5 text-[11px] font-semibold ${updateBadgeClass}`}
-                    >
-                      {updateBadgeText}
-                    </span>
-                  </div>
-                  <p className="mt-1 truncate text-[12px] opacity-65">
-                    {updateState.message || t(lang, '准备就绪', 'Ready')} ·{' '}
-                    {t(lang, '上次检查：', 'Last checked: ')}
-                    {updateState.lastChecked || lastUpdateCheck || t(lang, '尚未检查', 'Never')}
-                  </p>
+                    <AppleBadgeIcon category={cat.id} size="sm" />
+                    <span className="truncate">{cat.label}</span>
+                    {cat.id === 'updates' && updateState.status === 'available' && (
+                      <span className="ml-auto inline-flex size-2 shrink-0 rounded-full bg-rose-500" />
+                    )}
+                  </button>
                 </div>
-              </div>
+              )
+            })}
+            {filteredCategories.length === 0 && (
+              <p className="px-2 py-4 text-center text-[12px] opacity-45">
+                {t(lang, '未找到匹配设置项', 'No matching settings')}
+              </p>
+            )}
+          </nav>
+        </aside>
 
-              <div className="flex shrink-0 items-center gap-2">
-                {updateState.status === 'available' && updateState.releaseUrl && (
-                  <GlassButton
-                    size="sm"
-                    material="clear"
-                    icon={<HugeiconsIcon icon={SparklesIcon} />}
-                    iconPosition="start"
-                    onClick={() => onOpenExternalURL(updateState.releaseUrl!)}
-                  >
-                    {t(lang, '前往下载', 'Download')}
-                  </GlassButton>
-                )}
-                <GlassButton
-                  size="md"
-                  material="tinted"
-                  className={accent.buttonBgClass}
-                  disabled={updateState.status === 'checking'}
-                  icon={<HugeiconsIcon icon={ArrowReloadHorizontalIcon} />}
-                  iconPosition="start"
-                  onClick={onCheckForUpdates}
-                >
-                  {updateState.status === 'checking'
-                    ? t(lang, '检查中…', 'Checking…')
-                    : t(lang, '检查更新', 'Check for Updates')}
-                </GlassButton>
+        {/* Right Detail Pane */}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-6 py-5">
+          {/* Pane Header */}
+          <div className="mb-5 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <AppleBadgeIcon category={currentMeta.id} size="lg" />
+              <div>
+                <h2 className="text-[18px] font-bold tracking-tight leading-tight">
+                  {currentMeta.label}
+                </h2>
+                <p className="mt-0.5 text-[12px] opacity-55">{currentMeta.subtitle}</p>
               </div>
             </div>
-
-            <SettingsGroup title={t(lang, '自动更新与通道', 'Automatic Updates')}>
-              <SettingsRow
-                title={t(lang, '自动检查更新', 'Automatically Check for Updates')}
-                description={t(
-                  lang,
-                  '启动应用后在后台静默检查新版本发布状态',
-                  'Silently check for new releases shortly after launch',
-                )}
+            {onOpenGuide && (
+              <GlassButton
+                size="sm"
+                material="clear"
+                icon={<HugeiconsIcon icon={InformationCircleIcon} />}
+                iconPosition="start"
+                onClick={onOpenGuide}
               >
-                <Switch
-                  label=""
-                  size="sm"
-                  checked={autoCheckUpdates}
-                  onChange={onAutoCheckUpdatesChange}
-                  color={accent.hex}
-                />
-              </SettingsRow>
-              <SettingsRow
-                title={t(lang, '更新发布通道', 'Release Channel')}
-                description={t(
-                  lang,
-                  '选择接收正式稳定版或抢先体验版本',
-                  'Choose between stable releases or early previews',
-                )}
-              >
-                <GlassTabs<UpdateChannel>
-                  aria-label={t(lang, '更新通道', 'Release Channel')}
-                  size="sm"
-                  value={updateChannel}
-                  onValueChange={(ch) => {
-                    onUpdateChannelChange(ch)
-                    toast.info(
-                      ch === 'stable'
-                        ? t(lang, '已切换至稳定版通道', 'Switched to Stable channel')
-                        : t(lang, '已切换至尝鲜版通道', 'Switched to Beta channel'),
-                    )
-                  }}
-                  options={updateChannelOptions}
-                />
-              </SettingsRow>
-            </SettingsGroup>
+                {t(lang, '使用教程', 'Guide')}
+              </GlassButton>
+            )}
+          </div>
 
-            <SettingsGroup title={t(lang, '更新日志', 'Release Notes')}>
-              <div className="space-y-3 py-1">
-                <div className="rounded-[18px] border border-white/10 bg-white/[0.03] p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold tabular-nums">
-                        v{appVersion}
-                      </span>
-                      <span className="text-[13px] font-semibold">
-                        {t(lang, 'CLAibum 开源纪念版', 'CLAibum Open Source Edition')}
-                      </span>
+          <div className="flex flex-col gap-5 pb-4">
+            {/* ==================== 0. VISUAL STUDIO ==================== */}
+            {activeCategory === 'studio' && (
+              <>
+                {/* Background Wallpaper & Presets */}
+                <AppleGroup
+                  darkMode={darkMode}
+                  title={t(lang, '自定义背景壁纸与氛围幕布', 'Custom Background & Spatial Backdrop')}
+                  action={
+                    <div className="flex items-center gap-1.5">
+                      <GlassButton size="sm" material="tinted" className={accent.buttonBgClass} onClick={onPickBgImage}>
+                        {hasCustomBg ? t(lang, '更换图片', 'Replace Image') : t(lang, '导入本地图片', 'Choose Image')}
+                      </GlassButton>
+                      {(hasCustomBg || bgPreset !== 'none') && (
+                        <GlassButton size="sm" material="clear" onClick={onClearBgImage}>
+                          {t(lang, '清除', 'Reset')}
+                        </GlassButton>
+                      )}
                     </div>
-                    <span className="text-[11px] tabular-nums opacity-50">2026-12-09</span>
+                  }
+                  footer={t(
+                    lang,
+                    '自定义壁纸与预设氛围会同时应用于主界面与 3D 黑胶空间背景，调节模糊与压暗以获得最佳玻璃通透感。',
+                    'Custom wallpaper and presets apply to both the main UI and the 3D Vinyl Room backdrop.',
+                  )}
+                >
+                  <div className="py-3">
+                    <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-6">
+                      {([
+                        { id: 'none', zh: '原生暗夜', en: 'Native', grad: 'linear-gradient(135deg,#080912,#16182c)' },
+                        { id: 'nebula', zh: '星云深空', en: 'Nebula', grad: 'linear-gradient(135deg,#1e1b4b,#581c87,#0f172a)' },
+                        { id: 'aurora', zh: '极光幻境', en: 'Aurora', grad: 'linear-gradient(135deg,#064e3b,#0e7490,#312e81)' },
+                        { id: 'sakura', zh: '樱月微光', en: 'Sakura', grad: 'linear-gradient(135deg,#4c0519,#831843,#1e1b4b)' },
+                        { id: 'obsidian', zh: '黑曜流金', en: 'Obsidian', grad: 'linear-gradient(135deg,#09090b,#27272a,#451a03)' },
+                        { id: 'sunset', zh: '落日熔金', en: 'Sunset', grad: 'linear-gradient(135deg,#7c2d12,#9d174d,#1e1b4b)' },
+                      ] as const).map((item) => {
+                        const selected = bgPreset === item.id
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => onBgPresetChange(item.id)}
+                            style={selected ? { boxShadow: `0 0 0 2px ${accent.hex}` } : undefined}
+                            className={`group flex cursor-pointer flex-col overflow-hidden rounded-[12px] border text-left transition-transform hover:scale-[1.03] ${
+                              darkMode ? 'border-white/12 bg-white/[0.03]' : 'border-black/10 bg-black/[0.02]'
+                            }`}
+                          >
+                            <div className="h-11 w-full" style={{ background: item.grad }} />
+                            <span className="truncate px-2 py-1.5 text-[11px] font-medium">
+                              {lang === 'en' ? item.en : item.zh}
+                            </span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                    {hasCustomBg && (
+                      <div className="mt-2.5 flex items-center justify-between rounded-[11px] border border-emerald-400/25 bg-emerald-500/10 px-3 py-2 text-[12px]">
+                        <span className="font-medium text-emerald-300">
+                          {t(lang, '已加载本地自定义壁纸', 'Custom local wallpaper active')}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onBgPresetChange('custom')}
+                          className="cursor-pointer text-[11.5px] font-semibold underline opacity-90 hover:opacity-100"
+                        >
+                          {bgPreset === 'custom' ? t(lang, '当前使用中', 'Active') : t(lang, '切换回自定义图', 'Use Custom')}
+                        </button>
+                      </div>
+                    )}
                   </div>
-                  <ul className="mt-2.5 space-y-1.5 text-[12px] leading-relaxed opacity-75">
-                    <li>
-                      •{' '}
-                      {t(
-                        lang,
-                        '全新 CLAibum 品牌标识与全界面中英文实时切换支持',
-                        'New CLAibum brand identity with live Chinese & English switching',
-                      )}
-                    </li>
-                    <li>
-                      •{' '}
-                      {t(
-                        lang,
-                        '宇宙视角地球日出开屏动画与同期声场，支持 ESC 键一键跳过',
-                        'Orbital Earth sunrise splash animation with spatial audio and ESC skip',
-                      )}
-                    </li>
-                    <li>
-                      •{' '}
-                      {t(
-                        lang,
-                        '修复顺序列切歌、封面同步刷新、音频进度条精准拖动与 3D 专辑层级遮挡',
-                        'Fixed sequential playback, live cover refresh, accurate seek bar dragging, and 3D room z-order',
-                      )}
-                    </li>
-                    <li>
-                      •{' '}
-                      {t(
-                        lang,
-                        '新增版本自动检查更新、更新日志与完备的用户协议 / 隐私 / 免责条款',
-                        'Added automatic update check, release notes, and built-in Terms, Privacy & Disclaimers',
-                      )}
-                    </li>
-                  </ul>
-                </div>
-              </div>
-            </SettingsGroup>
 
-            <SettingsGroup title={t(lang, '配置重置', 'Reset Preferences')}>
-              <SettingsRow
-                title={t(lang, '恢复默认偏好设置', 'Restore Default Settings')}
-                description={t(
-                  lang,
-                  '重置外观、音效、更新策略与开屏设置（保留已登录账号与歌单）',
-                  'Resets theme, audio & update prefs while keeping signed-in accounts',
-                )}
-              >
-                <GlassDialog alert>
-                  <GlassDialogTrigger size="sm" material="clear">
-                    {t(lang, '恢复默认', 'Reset')}
-                  </GlassDialogTrigger>
-                  <GlassDialogContent>
-                    <GlassDialogTitle>
-                      {t(lang, '恢复默认偏好设置？', 'Restore default preferences?')}
-                    </GlassDialogTitle>
-                    <GlassDialogDescription>
-                      {t(
-                        lang,
-                        '外观色系、淡入时长与更新选项将恢复默认值，已连接的音乐账号和本地曲库不受影响。',
-                        'Visual theme, crossfade, and update preferences will reset. Connected accounts and playlists stay intact.',
-                      )}
-                    </GlassDialogDescription>
-                    <GlassDialogFooter>
-                      <GlassDialogClose>{t(lang, '取消', 'Cancel')}</GlassDialogClose>
-                      <GlassDialogClose
-                        variant="solid"
-                        value="confirm"
-                        onClick={() => {
-                          onResetSettings()
-                          toast.success(t(lang, '已恢复默认设置', 'Preferences restored'))
-                        }}
+                  <div className="py-3">
+                    <div className="mb-2 flex items-center justify-between text-[13px]">
+                      <span className="font-medium">{t(lang, '背景景深模糊', 'Backdrop Blur')}</span>
+                      <span className="text-[12px] font-medium tabular-nums opacity-55">{bgBlur}px</span>
+                    </div>
+                    <RangeSlider
+                      label=""
+                      showValue={false}
+                      value={bgBlur}
+                      onChange={onBgBlurChange}
+                      min={0}
+                      max={40}
+                      step={1}
+                      size="sm"
+                      color={accent.hex}
+                    />
+                  </div>
+
+                  <div className="py-3">
+                    <div className="mb-2 flex items-center justify-between text-[13px]">
+                      <span className="font-medium">{t(lang, '背景暗度遮罩', 'Backdrop Dimming')}</span>
+                      <span className="text-[12px] font-medium tabular-nums opacity-55">{bgDim}%</span>
+                    </div>
+                    <RangeSlider
+                      label=""
+                      showValue={false}
+                      value={bgDim}
+                      onChange={onBgDimChange}
+                      min={10}
+                      max={85}
+                      step={1}
+                      size="sm"
+                      color={accent.hex}
+                    />
+                  </div>
+                </AppleGroup>
+
+                {/* Spatial Particle FX */}
+                <AppleGroup
+                  darkMode={darkMode}
+                  title={t(lang, '动态空间粒子特效', 'Ambient Particle Effects')}
+                  footer={t(
+                    lang,
+                    '60fps 硬件加速粒子引擎，开启音乐律动后在播放时自动加速并增强星辉亮度。',
+                    '60fps Canvas particle engine with optional audio-reactive speed and luminance boost.',
+                  )}
+                >
+                  <div className="py-3">
+                    <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+                      {([
+                        { id: 'off', zh: '关闭', en: 'Off', badge: '○' },
+                        { id: 'starlight', zh: '星尘流光', en: 'Starlight', badge: '✦' },
+                        { id: 'sakura', zh: '飘落樱瓣', en: 'Sakura', badge: '❀' },
+                        { id: 'prism', zh: '浮空棱晶', en: 'Prism', badge: '◇' },
+                        { id: 'aurora', zh: '极光雾霭', en: 'Aurora', badge: '◈' },
+                        { id: 'sparks', zh: '音律火花', en: 'Sparks', badge: '✧' },
+                      ] as const).map((p) => {
+                        const selected = particleStyle === p.id
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => onParticleStyleChange(p.id)}
+                            style={selected ? { borderColor: accent.hex, backgroundColor: `${accent.hex}24` } : undefined}
+                            className={`flex cursor-pointer flex-col items-center gap-1 rounded-[12px] border px-2 py-2.5 text-center transition-all hover:scale-[1.03] ${
+                              darkMode ? 'border-white/10 bg-white/[0.03]' : 'border-black/10 bg-black/[0.02]'
+                            }`}
+                          >
+                            <span className="text-[16px] leading-none">{p.badge}</span>
+                            <span className="text-[11px] font-medium">{lang === 'en' ? p.en : p.zh}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="py-3">
+                    <div className="mb-2 flex items-center justify-between text-[13px]">
+                      <span className="font-medium">{t(lang, '粒子密度', 'Particle Density')}</span>
+                      <span className="text-[12px] font-medium tabular-nums opacity-55">{particleDensity}%</span>
+                    </div>
+                    <RangeSlider
+                      label=""
+                      showValue={false}
+                      value={particleDensity}
+                      onChange={onParticleDensityChange}
+                      min={10}
+                      max={100}
+                      step={5}
+                      size="sm"
+                      color={accent.hex}
+                    />
+                  </div>
+
+                  <div className="py-3">
+                    <div className="mb-2 flex items-center justify-between text-[13px]">
+                      <span className="font-medium">{t(lang, '粒子飘动速度', 'Flow Speed')}</span>
+                      <span className="text-[12px] font-medium tabular-nums opacity-55">{particleSpeed.toFixed(1)}×</span>
+                    </div>
+                    <RangeSlider
+                      label=""
+                      showValue={false}
+                      value={Math.round(particleSpeed * 10)}
+                      onChange={(v) => onParticleSpeedChange(v / 10)}
+                      min={3}
+                      max={22}
+                      step={1}
+                      size="sm"
+                      color={accent.hex}
+                    />
+                  </div>
+
+                  <AppleRow
+                    title={t(lang, '随音乐播放律动加速', 'Audio-Reactive Pulse')}
+                    description={t(lang, '播放音乐时自动提升粒子流光亮度与律动速度', 'Boost particle glow and drift speed while music is playing')}
+                  >
+                    <Switch
+                      label=""
+                      size="sm"
+                      checked={particleAudioReactive}
+                      onChange={onParticleAudioReactiveChange}
+                      color={accent.hex}
+                    />
+                  </AppleRow>
+                </AppleGroup>
+
+                {/* 3D Vinyl Room Studio */}
+                <AppleGroup
+                  darkMode={darkMode}
+                  title={t(lang, '3D 黑胶空间定制', '3D Vinyl Room Studio')}
+                  action={
+                    onOpenVinyl3D && (
+                      <GlassButton
+                        size="sm"
+                        material="tinted"
+                        className={accent.buttonBgClass}
+                        icon={<HugeiconsIcon icon={SparklesIcon} />}
+                        iconPosition="start"
+                        onClick={onOpenVinyl3D}
                       >
-                        {t(lang, '确认重置', 'Reset')}
-                      </GlassDialogClose>
-                    </GlassDialogFooter>
-                  </GlassDialogContent>
-                </GlassDialog>
-              </SettingsRow>
-            </SettingsGroup>
-          </>
-        )}
+                        {t(lang, '进入 3D 空间', 'Open 3D Room')}
+                      </GlassButton>
+                    )
+                  }
+                  footer={t(
+                    lang,
+                    '所有 3D 唱片外观、轨道光环与浮空星尘粒子均实时同步，也可在 3D 空间内直接调节。',
+                    'Changes sync live to the native SceneKit 3D Vinyl Room and can also be tweaked inside the room.',
+                  )}
+                >
+                  <div className="py-3">
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                      {([
+                        { id: 'arcane', zh: '星穹魔法阵', en: 'Arcane', grad: 'linear-gradient(135deg,#7c3aed,#ec4899,#38bdf8)' },
+                        { id: 'cyber', zh: '赛博霓虹', en: 'Cyber', grad: 'linear-gradient(135deg,#06b6d4,#6366f1,#d946ef)' },
+                        { id: 'sakura', zh: '樱花幻梦', en: 'Sakura', grad: 'linear-gradient(135deg,#fb7185,#f472b6,#fde68a)' },
+                        { id: 'solar', zh: '曜金圣环', en: 'Solar', grad: 'linear-gradient(135deg,#f59e0b,#ef4444,#fef08a)' },
+                        { id: 'classic', zh: '典藏黑胶', en: 'Classic', grad: 'linear-gradient(135deg,#18181b,#52525b,#a855f7)' },
+                      ] as const).map((st) => {
+                        const selected = vinyl3DStyle === st.id
+                        return (
+                          <button
+                            key={st.id}
+                            type="button"
+                            onClick={() => onVinyl3DStyleChange(st.id)}
+                            style={selected ? { boxShadow: `0 0 0 2px ${accent.hex}` } : undefined}
+                            className={`flex cursor-pointer flex-col overflow-hidden rounded-[12px] border text-left transition-transform hover:scale-[1.03] ${
+                              darkMode ? 'border-white/12 bg-white/[0.03]' : 'border-black/10 bg-black/[0.02]'
+                            }`}
+                          >
+                            <div className="h-8 w-full" style={{ background: st.grad }} />
+                            <span className="truncate px-2 py-1.5 text-[11px] font-medium">
+                              {lang === 'en' ? st.en : st.zh}
+                            </span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
 
-        {section === 'legal' && (
-          <>
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[22px] border border-white/10 bg-white/[0.04] px-5 py-3.5 text-[12px] opacity-75">
-              <span>
-                CLAibum v{appVersion} ·{' '}
-                {t(lang, '本机优先 · 零遥测', 'Local-First · Zero Telemetry')}
-              </span>
-              <span className="font-medium">MIT Open-Source License</span>
-            </div>
+                  <div className="py-3">
+                    <div className="mb-2 flex items-center justify-between text-[13px]">
+                      <span className="font-medium">{t(lang, '唱片模型尺寸', 'Vinyl Scale')}</span>
+                      <span className="text-[12px] font-medium tabular-nums opacity-55">{Math.round(vinyl3DScale * 100)}%</span>
+                    </div>
+                    <RangeSlider
+                      label=""
+                      showValue={false}
+                      value={Math.round(vinyl3DScale * 100)}
+                      onChange={(v) => onVinyl3DScaleChange(v / 100)}
+                      min={85}
+                      max={125}
+                      step={5}
+                      size="sm"
+                      color={accent.hex}
+                    />
+                  </div>
 
-            <SettingsGroup
-              title={t(lang, '法律声明、用户协议与隐私条款', 'Legal Notices, Terms & Privacy')}
-            >
-              {legalDocs.map((doc) => (
-                <SettingsRow key={doc.id} title={doc.title} description={doc.summary}>
-                  <GlassDialog>
-                    <GlassDialogTrigger
+                  <div className="py-3">
+                    <div className="mb-2 flex items-center justify-between text-[13px]">
+                      <span className="font-medium">{t(lang, '旋转转速倍率', 'Spin Speed')}</span>
+                      <span className="text-[12px] font-medium tabular-nums opacity-55">{vinyl3DSpinSpeed.toFixed(1)}×</span>
+                    </div>
+                    <RangeSlider
+                      label=""
+                      showValue={false}
+                      value={Math.round(vinyl3DSpinSpeed * 10)}
+                      onChange={(v) => onVinyl3DSpinSpeedChange(v / 10)}
+                      min={4}
+                      max={22}
+                      step={1}
+                      size="sm"
+                      color={accent.hex}
+                    />
+                  </div>
+
+                  <div className="py-3">
+                    <div className="mb-2 flex items-center justify-between text-[13px]">
+                      <span className="font-medium">{t(lang, '辉光与魔法光晕强度', 'Glow Intensity')}</span>
+                      <span className="text-[12px] font-medium tabular-nums opacity-55">{Math.round(vinyl3DGlow * 100)}%</span>
+                    </div>
+                    <RangeSlider
+                      label=""
+                      showValue={false}
+                      value={Math.round(vinyl3DGlow * 100)}
+                      onChange={(v) => onVinyl3DGlowChange(v / 100)}
+                      min={40}
+                      max={150}
+                      step={5}
+                      size="sm"
+                      color={accent.hex}
+                    />
+                  </div>
+
+                  <AppleRow
+                    title={t(lang, '3D 双轨魔法光环', '3D Orbital Halos')}
+                    description={t(lang, '在唱片外圈渲染双轴旋转的科幻星环与符文刻度', 'Render dual tilted sci-fi orbital rings around the vinyl')}
+                  >
+                    <Switch
+                      label=""
+                      size="sm"
+                      checked={vinyl3DShowRings}
+                      onChange={onVinyl3DShowRingsChange}
+                      color={accent.hex}
+                    />
+                  </AppleRow>
+
+                  <AppleRow
+                    title={t(lang, '3D 空间星尘粒子', '3D Floating Crystal Particles')}
+                    description={t(lang, '在 3D 场景中环绕唱片飘浮发光晶尘与魔法光点', 'Emit glowing 3D crystal stardust inside the SceneKit stage')}
+                  >
+                    <Switch
+                      label=""
+                      size="sm"
+                      checked={vinyl3DParticles}
+                      onChange={onVinyl3DParticlesChange}
+                      color={accent.hex}
+                    />
+                  </AppleRow>
+                </AppleGroup>
+
+                {/* Splash / Ignition Studio */}
+                <AppleGroup
+                  darkMode={darkMode}
+                  title={t(lang, '开屏启动动画自定义', 'Custom Opening Splash')}
+                  action={
+                    <GlassButton
                       size="sm"
                       material="clear"
-                      icon={<HugeiconsIcon icon={InformationCircleIcon} />}
+                      icon={<HugeiconsIcon icon={PlayIcon} />}
                       iconPosition="start"
+                      onClick={onReplayIgnition}
                     >
-                      {t(lang, '查看全文', 'Read')}
-                    </GlassDialogTrigger>
-                    <GlassDialogContent>
-                      <GlassDialogTitle>{doc.title}</GlassDialogTitle>
-                      <GlassDialogDescription>
-                        {doc.summary} · {t(lang, '更新日期', 'Updated')} {doc.updatedAt}
-                      </GlassDialogDescription>
-                      <div className="mt-2 max-h-[300px] space-y-2.5 overflow-y-auto rounded-2xl border border-white/10 bg-black/25 p-4 text-[12.5px] leading-relaxed">
-                        {doc.paragraphs.map((p, i) => (
-                          <p key={i} className="opacity-85">
-                            {p}
-                          </p>
-                        ))}
-                      </div>
-                      <GlassDialogFooter>
-                        <GlassDialogClose variant="solid">{t(lang, '关闭', 'Close')}</GlassDialogClose>
-                      </GlassDialogFooter>
-                    </GlassDialogContent>
-                  </GlassDialog>
-                </SettingsRow>
-              ))}
-            </SettingsGroup>
-          </>
-        )}
+                      {t(lang, '立即预览', 'Live Preview')}
+                    </GlassButton>
+                  }
+                >
+                  <AppleRow
+                    title={t(lang, '启用宇宙开屏动画', 'Enable Opening Splash')}
+                    description={t(lang, '启动应用时播放定制的星穹日出与品牌光效', 'Play your customized orbital ignition sequence on launch')}
+                  >
+                    <Switch
+                      label=""
+                      size="sm"
+                      checked={ignitionEnabled}
+                      onChange={onIgnitionEnabledChange}
+                      color={accent.hex}
+                    />
+                  </AppleRow>
 
-        <FeatureGuide
-          lang={lang}
-          title={t(lang, '什么是「设置中心」？', 'What is Settings?')}
-          summary={t(
-            lang,
-            '集中管理中英文语言、液态玻璃光场、音频输出设备、自动更新与开源协议。',
-            'Configure language, liquid-glass themes, CoreAudio routing, automatic updates, and legal notices.',
-          )}
-          whatItIs={t(
-            lang,
-            '设置中心分为四大分类：外观与体验（中英文切换、主题色与宇宙开屏）、音频与缓存、版本与更新（含更新日志）以及协议与免责声明。',
-            'Settings organizes your studio across 4 tabs: Appearance (Language, Theme & Splash), Audio & Cache, Updates & Release Notes, and Legal Notices.',
-          )}
-          steps={
-            lang === 'en'
-              ? [
-                  'Under Appearance, switch 中文 / English, pick Violet / Sapphire / Aurora glass accents, or toggle the orbital splash.',
-                  'Under Audio & Cache, select CoreAudio hardware output, adjust crossfade seconds, or clear cached artwork.',
-                  'Under Updates, inspect release notes or click Check for Updates anytime.',
-                ]
-              : [
-                  '在「外观与体验」实时切换中文/English、选择紫晶/钴蓝/极光主题色或重播宇宙日出开屏。',
-                  '在「音频与缓存」指定输出声卡、设定切歌淡入秒数，或一键清理本地封面缓存。',
-                  '在「版本与更新」可检查最新版本并阅读更新日志；「协议与免责」收录了隐私条款与 MIT 许可。',
-                ]
-          }
-          tips={['⌘,', t(lang, '所有设置实时生效', 'Live Sync'), t(lang, '零遥测本地保存', 'Local-First')]}
-          onOpenFullGuide={onOpenGuide}
-        />
+                  <AppleRow
+                    title={t(lang, '动画编排模式', 'Splash Mode')}
+                    description={t(lang, '选择完整星穹大片、轻盈快速或极简标志入场', 'Choose Full Cinematic, Lite, Logo Only, or Direct')}
+                  >
+                    <GlassTabs<IgnitionModeId>
+                      aria-label={t(lang, '动画编排模式', 'Splash Mode')}
+                      size="sm"
+                      value={ignitionMode}
+                      onValueChange={onIgnitionModeChange}
+                      options={[
+                        { value: 'full', label: t(lang, '完整', 'Full') },
+                        { value: 'lite', label: t(lang, '轻盈', 'Lite') },
+                        { value: 'logoOnly', label: t(lang, '极简', 'Logo') },
+                        { value: 'direct', label: t(lang, '直达', 'Skip') },
+                      ]}
+                    />
+                  </AppleRow>
+
+                  <AppleRow
+                    title={t(lang, '播放节奏速度', 'Animation Speed')}
+                    description={t(lang, '调节开屏镜头推进与光效绽放的时间倍率', 'Adjust playback pacing of the launch sequence')}
+                  >
+                    <GlassTabs<IgnitionSpeedId>
+                      aria-label={t(lang, '播放节奏速度', 'Animation Speed')}
+                      size="sm"
+                      value={ignitionSpeed}
+                      onValueChange={onIgnitionSpeedChange}
+                      options={[
+                        { value: 'fast', label: t(lang, '疾速', 'Fast') },
+                        { value: 'standard', label: t(lang, '标准', 'Standard') },
+                        { value: 'cinematic', label: t(lang, '影院', 'Cinema') },
+                      ]}
+                    />
+                  </AppleRow>
+
+                  <div className="py-3">
+                    <p className="mb-2 text-[13px] font-medium">{t(lang, '开屏星穹主题色', 'Splash Color Theme')}</p>
+                    <div className="grid grid-cols-5 gap-2">
+                      {([
+                        { id: 'orbital', zh: '星轨蔚蓝', en: 'Orbital', color: '#38bdf8' },
+                        { id: 'amethyst', zh: '紫晶星云', en: 'Amethyst', color: '#a855f7' },
+                        { id: 'sakura', zh: '樱霞幻梦', en: 'Sakura', color: '#f472b6' },
+                        { id: 'solar', zh: '日曜金辉', en: 'Solar', color: '#f59e0b' },
+                        { id: 'emerald', zh: '极光翠影', en: 'Emerald', color: '#10b981' },
+                      ] as const).map((th) => {
+                        const selected = ignitionTheme === th.id
+                        return (
+                          <button
+                            key={th.id}
+                            type="button"
+                            onClick={() => onIgnitionThemeChange(th.id)}
+                            style={selected ? { borderColor: th.color, backgroundColor: `${th.color}24` } : undefined}
+                            className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-[10px] border px-2 py-2 text-[11.5px] font-medium transition-transform hover:scale-[1.03] ${
+                              darkMode ? 'border-white/10 bg-white/[0.03]' : 'border-black/10 bg-black/[0.02]'
+                            }`}
+                          >
+                            <span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: th.color }} />
+                            <span className="truncate">{lang === 'en' ? th.en : th.zh}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="py-3">
+                    <div className="mb-2 flex items-center justify-between text-[13px]">
+                      <span className="font-medium">{t(lang, '日出辉光强度', 'Spotlight Intensity')}</span>
+                      <span className="text-[12px] font-medium tabular-nums opacity-55">{ignitionSpotlight}%</span>
+                    </div>
+                    <RangeSlider
+                      label=""
+                      showValue={false}
+                      value={ignitionSpotlight}
+                      onChange={onIgnitionSpotlightChange}
+                      min={0}
+                      max={100}
+                      step={5}
+                      size="sm"
+                      color={accent.hex}
+                    />
+                  </div>
+
+                  <div className="py-3">
+                    <div className="mb-2 flex items-center justify-between text-[13px]">
+                      <span className="font-medium">{t(lang, '星辰粒子密度', 'Cosmic Particle Density')}</span>
+                      <span className="text-[12px] font-medium tabular-nums opacity-55">{ignitionParticles}%</span>
+                    </div>
+                    <RangeSlider
+                      label=""
+                      showValue={false}
+                      value={ignitionParticles}
+                      onChange={onIgnitionParticlesChange}
+                      min={0}
+                      max={100}
+                      step={5}
+                      size="sm"
+                      color={accent.hex}
+                    />
+                  </div>
+
+                  <AppleRow
+                    title={t(lang, '开屏空间合成音效', 'Spatial Intro Audio')}
+                    description={t(lang, '深空谐波与 CLAibum 晶振和弦', 'Ambient cosmic pad with CLAibum crystal chime')}
+                  >
+                    <Switch
+                      label=""
+                      size="sm"
+                      disabled={!ignitionEnabled}
+                      checked={ignitionSound}
+                      onChange={onIgnitionSoundChange}
+                      color={accent.hex}
+                    />
+                  </AppleRow>
+
+                  <div className="py-3">
+                    <div className="mb-2 flex items-center justify-between text-[13px]">
+                      <span className="font-medium">{t(lang, '开屏音效音量', 'Intro Audio Volume')}</span>
+                      <span className="text-[12px] font-medium tabular-nums opacity-55">{ignitionVolume}%</span>
+                    </div>
+                    <RangeSlider
+                      label=""
+                      showValue={false}
+                      value={ignitionVolume}
+                      onChange={onIgnitionVolumeChange}
+                      min={0}
+                      max={100}
+                      step={5}
+                      size="sm"
+                      color={accent.hex}
+                    />
+                  </div>
+                </AppleGroup>
+              </>
+            )}
+
+            {/* ==================== 1. APPEARANCE ==================== */}
+            {activeCategory === 'appearance' && (
+              <>
+                <AppleGroup
+                  darkMode={darkMode}
+                  title={t(lang, '外观模式', 'Appearance')}
+                  footer={t(
+                    lang,
+                    '选择“自动”将随 macOS 系统的日间/夜间模式无缝切换。',
+                    'Choosing Auto follows macOS light and dark appearance seamlessly.',
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-4 py-3.5">
+                    <div className="min-w-0">
+                      <p className="text-[13.5px] font-medium">{t(lang, '外观', 'Theme')}</p>
+                      <p className="mt-0.5 text-[11.5px] opacity-52">
+                        {t(lang, '切换浅色、深色或跟随 Mac 系统外观', 'Choose Light, Dark, or Auto')}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <AppearancePreviewCard
+                        mode="light"
+                        label={t(lang, '浅色', 'Light')}
+                        selected={appearanceMode === 'light'}
+                        accentHex={accent.hex}
+                        darkMode={darkMode}
+                        onClick={() => onAppearanceModeChange('light')}
+                      />
+                      <AppearancePreviewCard
+                        mode="dark"
+                        label={t(lang, '深色', 'Dark')}
+                        selected={appearanceMode === 'dark'}
+                        accentHex={accent.hex}
+                        darkMode={darkMode}
+                        onClick={() => onAppearanceModeChange('dark')}
+                      />
+                      <AppearancePreviewCard
+                        mode="system"
+                        label={t(lang, '自动', 'Auto')}
+                        selected={appearanceMode === 'system'}
+                        accentHex={accent.hex}
+                        darkMode={darkMode}
+                        onClick={() => onAppearanceModeChange('system')}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Apple-style Circular Accent Color Swatches */}
+                  <div className="flex items-center justify-between gap-4 py-3">
+                    <div className="min-w-0">
+                      <p className="text-[13.5px] font-medium">{t(lang, '强调色', 'Accent Color')}</p>
+                      <p className="mt-0.5 text-[11.5px] opacity-52">
+                        {lang === 'en' ? accent.labelEn : accent.label} ·{' '}
+                        {t(lang, '同步按钮、滑块与液态光晕主色', 'Applied to buttons, sliders & aura')}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2.5">
+                      {ACCENT_ORDER.map((key) => {
+                        const item = THEME_ACCENTS[key]
+                        const selected = themeAccentKey === key
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            title={lang === 'en' ? item.labelEn : item.label}
+                            aria-label={lang === 'en' ? item.labelEn : item.label}
+                            aria-pressed={selected}
+                            onClick={() => {
+                              onThemeAccentChange(key)
+                              toast.success(
+                                lang === 'en'
+                                  ? `Accent color: ${item.labelEn}`
+                                  : `已切换强调色：${item.label}`,
+                              )
+                            }}
+                            style={{
+                              backgroundColor: item.hex,
+                              boxShadow: selected
+                                ? `0 0 0 2px ${darkMode ? '#0c0e1a' : '#ffffff'}, 0 0 0 4px ${item.hex}`
+                                : 'inset 0 1px 1px rgba(255,255,255,0.4)',
+                            }}
+                            className="flex size-5.5 cursor-pointer items-center justify-center rounded-full transition-transform duration-150 hover:scale-110 outline-none"
+                          >
+                            {selected && <span className="size-1.5 rounded-full bg-white" />}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                </AppleGroup>
+
+                <AppleGroup darkMode={darkMode} title={t(lang, '液态玻璃与光场', 'Liquid Glass & Lighting')}>
+                  <AppleRow
+                    title={t(lang, '封面光晕联动', 'Dynamic Artwork Aura')}
+                    description={t(lang, '随当前播放曲目的专辑主色实时渲染背景氛围光', 'Sync backdrop glow palette with active album art')}
+                  >
+                    <Switch
+                      label=""
+                      size="sm"
+                      checked={dynamicAura}
+                      onChange={onDynamicAuraChange}
+                      color={accent.hex}
+                    />
+                  </AppleRow>
+
+                  <div className="py-3">
+                    <div className="mb-2 flex items-center justify-between text-[13px]">
+                      <span className="font-medium">{t(lang, '背景光晕强度', 'Ambient Aura Intensity')}</span>
+                      <span className="text-[12px] font-medium tabular-nums opacity-55">
+                        {auraIntensity}%
+                      </span>
+                    </div>
+                    <RangeSlider
+                      label=""
+                      showValue={false}
+                      value={auraIntensity}
+                      onChange={onAuraIntensityChange}
+                      min={0}
+                      max={100}
+                      step={5}
+                      size="sm"
+                      color={accent.hex}
+                    />
+                  </div>
+
+                  <AppleRow
+                    title={t(lang, '光学折射微网格', 'Refraction Micro-Grid')}
+                    description={t(lang, '在玻璃控件后方叠加精细坐标线以增强光学折射感', 'Subtle hairline grid behind glass surfaces')}
+                  >
+                    <Switch
+                      label=""
+                      size="sm"
+                      checked={showGrid}
+                      onChange={onShowGridChange}
+                      color={accent.hex}
+                    />
+                  </AppleRow>
+
+                  <AppleRow
+                    title={t(lang, '界面字体比例', 'Interface Text Size')}
+                    description={t(lang, '自定义全局文字大小，提升大屏或护眼阅读体验', 'Scale typography for density or eye comfort')}
+                  >
+                    <GlassTabs<UiScaleMode>
+                      aria-label={t(lang, '界面字体比例', 'Text Size')}
+                      size="sm"
+                      value={uiScale}
+                      onValueChange={onUiScaleChange}
+                      options={[
+                        { value: 'compact', label: t(lang, '紧凑', 'Small') },
+                        { value: 'standard', label: t(lang, '标准', 'Default') },
+                        { value: 'large', label: t(lang, '舒适', 'Large') },
+                      ]}
+                    />
+                  </AppleRow>
+                </AppleGroup>
+              </>
+            )}
+
+            {/* ==================== 2. LAYOUT & COVER FLOW ==================== */}
+            {activeCategory === 'layout' && (
+              <>
+                <AppleGroup
+                  darkMode={darkMode}
+                  title={t(lang, '主页封面流定制', 'Cover Flow Stage')}
+                  footer={t(
+                    lang,
+                    '间距与景深角度会实时作用于主页 3D Cover Flow，无需重启。',
+                    'Spacing and tilt apply live to the Home Cover Flow stage.',
+                  )}
+                >
+                  <AppleRow
+                    title={t(lang, '默认主页视图', 'Default Home View')}
+                    description={t(lang, '切换封面流画廊或 15 专辑随机网格作为默认视图', 'Choose Cover Flow or randomized 15-album Grid')}
+                  >
+                    <GlassTabs<DefaultHomeViewMode>
+                      aria-label={t(lang, '默认主页视图', 'Default Home View')}
+                      size="sm"
+                      value={defaultHomeView}
+                      onValueChange={onDefaultHomeViewChange}
+                      options={[
+                        { value: 'coverflow', label: t(lang, '封面流', 'Flow') },
+                        { value: 'grid', label: t(lang, '随机网格', 'Grid') },
+                      ]}
+                    />
+                  </AppleRow>
+
+                  <AppleRow
+                    title={t(lang, '专辑封面间距', 'Album Cover Spacing')}
+                    description={t(lang, '调节相邻专辑封面的横向展开距离', 'Adjust horizontal spread between adjacent covers')}
+                  >
+                    <GlassTabs<CoverSpacingMode>
+                      aria-label={t(lang, '专辑封面间距', 'Cover Spacing')}
+                      size="sm"
+                      value={coverSpacing}
+                      onValueChange={onCoverSpacingChange}
+                      options={[
+                        { value: 'compact', label: t(lang, '紧凑', 'Tight') },
+                        { value: 'medium', label: t(lang, '适中', 'Balanced') },
+                        { value: 'wide', label: t(lang, '宽敞', 'Wide') },
+                      ]}
+                    />
+                  </AppleRow>
+
+                  <AppleRow
+                    title={t(lang, '封面景深倾斜角', '3D Perspective Tilt')}
+                    description={t(lang, '控制两侧封面向中心环抱的立体透视角度', 'Control inward 3D angle of side album covers')}
+                  >
+                    <GlassTabs<CoverTiltMode>
+                      aria-label={t(lang, '封面景深倾斜角', 'Perspective Tilt')}
+                      size="sm"
+                      value={coverTilt}
+                      onValueChange={onCoverTiltChange}
+                      options={[
+                        { value: 'subtle', label: t(lang, '轻盈 20°', 'Subtle') },
+                        { value: 'classic', label: t(lang, '经典 30°', 'Classic') },
+                        { value: 'dramatic', label: t(lang, '剧场 38°', 'Dramatic') },
+                      ]}
+                    />
+                  </AppleRow>
+                </AppleGroup>
+
+                <AppleGroup
+                  darkMode={darkMode}
+                  title={t(lang, '窗口与导航栏', 'Window & Sidebar')}
+                  action={
+                    <span className="rounded-full border border-current/12 bg-current/[0.05] px-2.5 py-0.5 text-[10.5px] font-semibold opacity-65">
+                      {adaptive.mode === 'expanded'
+                        ? t(lang, '完整模式', 'Expanded')
+                        : adaptive.mode === 'compact'
+                          ? t(lang, '紧凑模式', 'Compact')
+                          : t(lang, '迷你模式', 'Minimum')}
+                    </span>
+                  }
+                >
+                  <AppleRow
+                    title={t(lang, '侧边栏显示方式', 'Sidebar Style')}
+                    description={t(lang, '自动模式会随窗口宽度折叠为极简图标栏', 'Auto folds the sidebar into icons on narrower windows')}
+                  >
+                    <GlassTabs<SidebarPreference>
+                      aria-label={t(lang, '侧边栏显示方式', 'Sidebar Style')}
+                      size="sm"
+                      value={adaptive.sidebarPreference}
+                      onValueChange={(next) => updateAdaptivePreferences({ sidebar: next })}
+                      options={[
+                        { value: 'automatic', label: t(lang, '自动', 'Auto') },
+                        { value: 'expanded', label: t(lang, '完整', 'Full') },
+                        { value: 'icons', label: t(lang, '仅图标', 'Icons') },
+                      ]}
+                    />
+                  </AppleRow>
+
+                  <AppleRow
+                    title={t(lang, '紧凑控件密度', 'Compact Control Density')}
+                    description={t(lang, '收紧侧栏、顶栏与底部播放条的内边距', 'Tighter padding across toolbar, rail & player dock')}
+                  >
+                    <Switch
+                      label=""
+                      size="sm"
+                      checked={adaptive.compactControls}
+                      onChange={(v) => updateAdaptivePreferences({ compactControls: v })}
+                      color={accent.hex}
+                    />
+                  </AppleRow>
+
+                  <AppleRow
+                    title={t(lang, '自动简化工具栏', 'Auto-Simplify Toolbar')}
+                    description={t(lang, '窗口变窄时自动隐藏次要快捷键提示按钮', 'Hide secondary toolbar icons when window narrows')}
+                  >
+                    <Switch
+                      label=""
+                      size="sm"
+                      checked={adaptive.autoSimplifyToolbar}
+                      onChange={(v) => updateAdaptivePreferences({ autoSimplifyToolbar: v })}
+                      color={accent.hex}
+                    />
+                  </AppleRow>
+
+                  <AppleRow
+                    title={t(lang, '弹簧布局过渡动画', 'Spring Layout Transitions')}
+                    description={t(lang, '调整窗口大小与侧栏折叠时启用流畅弹性动画', 'Smooth spring motion on resize & sidebar collapse')}
+                  >
+                    <Switch
+                      label=""
+                      size="sm"
+                      checked={adaptive.animateLayout}
+                      onChange={(v) => updateAdaptivePreferences({ animateLayout: v })}
+                      color={accent.hex}
+                    />
+                  </AppleRow>
+                </AppleGroup>
+              </>
+            )}
+
+            {/* ==================== 3. AUDIO & SOUND ==================== */}
+            {activeCategory === 'audio' && (
+              <>
+                <AppleGroup
+                  darkMode={darkMode}
+                  title={t(lang, 'CoreAudio 硬件输出', 'CoreAudio Output')}
+                  action={
+                    <GlassButton
+                      size="sm"
+                      material="clear"
+                      icon={<HugeiconsIcon icon={ArrowReloadHorizontalIcon} />}
+                      iconPosition="start"
+                      onClick={onRefreshAudioDevices}
+                    >
+                      {t(lang, '刷新设备', 'Refresh')}
+                    </GlassButton>
+                  }
+                >
+                  <div className="py-3">
+                    <GlassSelect
+                      label={t(lang, '输出设备', 'Output Device')}
+                      placeholder={t(lang, '选择音频输出设备', 'Select output device')}
+                      value={selectedAudioDevice}
+                      onValueChange={(next) => {
+                        const value = next ?? ''
+                        onOutputDeviceChange(value)
+                        const found = deviceOptions.find((d) => d.value === value)
+                        if (found) toast.info(t(lang, `输出切换至 ${found.label}`, `Output: ${found.label}`))
+                      }}
+                      options={deviceOptions}
+                      className="w-full"
+                    />
+                  </div>
+
+                  <div className="py-3">
+                    <div className="mb-2 flex items-center justify-between text-[13px]">
+                      <span className="font-medium">{t(lang, '切歌淡入过渡时长', 'Crossfade Duration')}</span>
+                      <span className="text-[12px] font-medium tabular-nums opacity-55">
+                        {crossfade === 0 ? t(lang, '关闭', 'Off') : `${crossfade}s`}
+                      </span>
+                    </div>
+                    <RangeSlider
+                      label=""
+                      showValue={false}
+                      value={crossfade}
+                      onChange={onCrossfadeChange}
+                      min={0}
+                      max={12}
+                      step={1}
+                      size="sm"
+                      color={accent.hex}
+                    />
+                  </div>
+
+                  <AppleRow
+                    title={t(lang, '独占模式偏好 (Exclusive Mode)', 'Exclusive Mode Preference')}
+                    description={t(lang, '请求高解析无损音频硬件直通路由参数', 'Prefer bit-accurate direct hardware routing')}
+                  >
+                    <Switch
+                      label=""
+                      size="sm"
+                      checked={exclusiveMode}
+                      onChange={onExclusiveModeChange}
+                      color={accent.hex}
+                    />
+                  </AppleRow>
+                </AppleGroup>
+
+                <AppleGroup
+                  darkMode={darkMode}
+                  title={t(lang, 'Mac 硬件与系统联动', 'macOS Hardware Integration')}
+                  footer={t(
+                    lang,
+                    '快进步进秒数同步作用于系统“正在播放”控制中心与蓝牙耳机快进指令。',
+                    'Skip interval applies to macOS Control Center & Bluetooth skip commands.',
+                  )}
+                >
+                  <AppleRow
+                    title={t(lang, '耳机 / 蓝牙断开时自动暂停', 'Auto-Pause on Headphone Disconnect')}
+                    description={t(lang, '拔出耳机或 AirPods 断开切回外放时自动暂停，避免公放尴尬', 'Pause automatically when audio drops back to built-in speakers')}
+                  >
+                    <Switch
+                      label=""
+                      size="sm"
+                      checked={autoPauseOnDisconnect}
+                      onChange={onAutoPauseOnDisconnectChange}
+                      color={accent.hex}
+                    />
+                  </AppleRow>
+
+                  <AppleRow
+                    title={t(lang, 'Mac 休眠时自动暂停', 'Auto-Pause on Mac Sleep')}
+                    description={t(lang, '合盖或进入睡眠前自动暂停当前播放引擎', 'Pause active audio when your Mac goes to sleep')}
+                  >
+                    <Switch
+                      label=""
+                      size="sm"
+                      checked={autoPauseOnSleep}
+                      onChange={onAutoPauseOnSleepChange}
+                      color={accent.hex}
+                    />
+                  </AppleRow>
+
+                  <AppleRow
+                    title={t(lang, '顶部菜单栏实时播控图标', 'Menu Bar Live Playback Status')}
+                    description={t(lang, '在 macOS 顶部状态栏显示当前曲名、进度与快捷播控菜单', 'Show track title, elapsed clock & quick controls in menu bar')}
+                  >
+                    <Switch
+                      label=""
+                      size="sm"
+                      checked={showMenuBarStatus}
+                      onChange={onShowMenuBarStatusChange}
+                      color={accent.hex}
+                    />
+                  </AppleRow>
+
+                  <AppleRow
+                    title={t(lang, '快进 / 快退步进时长', 'Skip Forward / Back Interval')}
+                    description={t(lang, '控制中心与媒体键单次快进/快退的跳转秒数', 'Step size for skip forward/backward commands')}
+                  >
+                    <GlassTabs<string>
+                      aria-label={t(lang, '快进步进时长', 'Skip Interval')}
+                      size="sm"
+                      value={String(skipInterval)}
+                      onValueChange={(v) => onSkipIntervalChange(Number(v))}
+                      options={[
+                        { value: '5', label: '5s' },
+                        { value: '10', label: '10s' },
+                        { value: '15', label: '15s' },
+                        { value: '30', label: '30s' },
+                      ]}
+                    />
+                  </AppleRow>
+                </AppleGroup>
+              </>
+            )}
+
+            {/* ==================== 4. TRACKPAD & SHORTCUTS ==================== */}
+            {activeCategory === 'trackpad' && (
+              <>
+                <AppleGroup
+                  darkMode={darkMode}
+                  title={t(lang, 'Mac 触控板手势', 'Mac Trackpad Gestures')}
+                >
+                  <AppleRow
+                    title={t(lang, '双指横向滑动切专辑 / 切歌', 'Two-Finger Horizontal Swipe')}
+                    description={t(lang, '在主页横滑切换封面流，在展厅/黑胶页切歌，在其他页翻页', 'Scrub Cover Flow on Home, skip tracks in Theater, flip tabs elsewhere')}
+                  >
+                    <Switch
+                      label=""
+                      size="sm"
+                      checked={trackpadSwipeEnabled}
+                      onChange={onTrackpadSwipeEnabledChange}
+                      color={accent.hex}
+                    />
+                  </AppleRow>
+
+                  <div className="py-3">
+                    <div className="mb-2 flex items-center justify-between text-[13px]">
+                      <span className="font-medium">{t(lang, '双指滑动灵敏度', 'Swipe Sensitivity')}</span>
+                      <span className="text-[12px] font-medium tabular-nums opacity-55">
+                        {swipeSensitivity.toFixed(1)}×
+                      </span>
+                    </div>
+                    <RangeSlider
+                      label=""
+                      showValue={false}
+                      value={Math.round(swipeSensitivity * 10)}
+                      onChange={(v) => onSwipeSensitivityChange(v / 10)}
+                      min={5}
+                      max={25}
+                      step={1}
+                      size="sm"
+                      color={accent.hex}
+                    />
+                  </div>
+
+                  <AppleRow
+                    title={t(lang, '反转双指横滑方向', 'Invert Horizontal Swipe Direction')}
+                    description={t(lang, '在自然滚动与传统翻页方向之间自由切换', 'Switch between natural and classic swipe direction')}
+                  >
+                    <Switch
+                      label=""
+                      size="sm"
+                      disabled={!trackpadSwipeEnabled}
+                      checked={invertSwipeDirection}
+                      onChange={onInvertSwipeDirectionChange}
+                      color={accent.hex}
+                    />
+                  </AppleRow>
+
+                  <AppleRow
+                    title={t(lang, '双指捏合进出沉浸展厅', 'Pinch to Enter / Exit Theater')}
+                    description={t(lang, '双指张开进入全屏沉浸展厅，双指捏合返回主界面', 'Pinch out to enter Immersive Theater, pinch in to exit')}
+                  >
+                    <Switch
+                      label=""
+                      size="sm"
+                      checked={pinchToTheater}
+                      onChange={onPinchToTheaterChange}
+                      color={accent.hex}
+                    />
+                  </AppleRow>
+                </AppleGroup>
+
+                <AppleGroup darkMode={darkMode} title={t(lang, 'Mac 键盘快捷键速查', 'Keyboard Shortcuts')}>
+                  {shortcutsList.map((sc) => (
+                    <AppleRow key={sc.keys} title={sc.label}>
+                      <ShortcutKeycap keys={sc.keys} darkMode={darkMode} />
+                    </AppleRow>
+                  ))}
+                </AppleGroup>
+              </>
+            )}
+
+            {/* ==================== 5. GENERAL & STARTUP ==================== */}
+            {activeCategory === 'general' && (
+              <>
+                <AppleGroup darkMode={darkMode} title={t(lang, '语言与启动偏好', 'Language & Startup')}>
+                  <AppleRow
+                    title={t(lang, '界面语言 / Language', 'Language / 界面语言')}
+                    description={t(lang, '实时切换中文与英文界面文案', 'Switch interface between Chinese and English')}
+                  >
+                    <GlassTabs<AppLanguage>
+                      aria-label={t(lang, '界面语言', 'Interface Language')}
+                      size="sm"
+                      value={lang}
+                      onValueChange={onLanguageChange}
+                      options={LANGUAGE_OPTIONS}
+                    />
+                  </AppleRow>
+
+                  <AppleRow
+                    title={t(lang, '默认启动页面', 'Launch Destination')}
+                    description={t(lang, '下次打开 CLAibum 时自动进入的页面', 'Page opened automatically on next launch')}
+                  >
+                    <GlassTabs<StartupPageKey>
+                      aria-label={t(lang, '默认启动页面', 'Startup Page')}
+                      size="sm"
+                      value={startupPage}
+                      onValueChange={onStartupPageChange}
+                      options={[
+                        { value: 'home', label: t(lang, '主页', 'Home') },
+                        { value: 'library', label: t(lang, '资料库', 'Library') },
+                        { value: 'vinyl', label: t(lang, '黑胶', 'Vinyl') },
+                        { value: 'services', label: t(lang, '服务', 'Services') },
+                      ]}
+                    />
+                  </AppleRow>
+                </AppleGroup>
+
+                <AppleGroup
+                  darkMode={darkMode}
+                  title={t(lang, '老机性能与特效简化', 'Legacy Mac Performance')}
+                  action={
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                        legacyPerfActive
+                          ? 'border-amber-400/35 bg-amber-500/15 text-amber-300'
+                          : 'border-emerald-400/35 bg-emerald-500/15 text-emerald-300'
+                      }`}
+                    >
+                      <span
+                        className={`size-1.5 rounded-full ${
+                          legacyPerfActive ? 'bg-amber-400' : 'bg-emerald-400'
+                        }`}
+                      />
+                      {macOSVersionLabel} ·{' '}
+                      {legacyPerfActive
+                        ? t(lang, '简化特效中', 'Simplified')
+                        : t(lang, '完整特效', 'Full FX')}
+                    </span>
+                  }
+                  footer={t(
+                    lang,
+                    '自动检测规则：仅当系统为 macOS 13、14、15、16 时自动开启简化（关闭 60fps 粒子与音频律动、降低毛玻璃模糊与背景光晕、精简 3D 黑胶粒子/光环与轻量开屏）；其他系统版本保持完整特效。',
+                    'Auto rule: simplifies effects only on macOS 13, 14, 15, and 16 (disables 60fps particles, reduces blur & aura glow, trims 3D vinyl particles/halos, and uses lite splash); newer versions keep full effects.',
+                  )}
+                >
+                  <AppleRow
+                    title={t(lang, '特效性能模式', 'Visual Effects Mode')}
+                    description={
+                      isLegacyMacOS
+                        ? t(
+                            lang,
+                            `当前系统 ${macOSVersionLabel} 位于 13–16 老机优化区间，自动模式将启用简化特效`,
+                            `${macOSVersionLabel} is in the macOS 13–16 range; Auto enables simplified effects`,
+                          )
+                        : t(
+                            lang,
+                            `当前系统 ${macOSVersionLabel} 不在 13–16 区间，自动模式将保持完整特效`,
+                            `${macOSVersionLabel} is outside macOS 13–16; Auto keeps full visual effects`,
+                          )
+                    }
+                  >
+                    <GlassTabs<LegacyPerfMode>
+                      aria-label={t(lang, '特效性能模式', 'Visual Effects Mode')}
+                      size="sm"
+                      value={legacyPerfMode}
+                      onValueChange={onLegacyPerfModeChange}
+                      options={[
+                        { value: 'auto', label: t(lang, '自动 (13–16)', 'Auto (13–16)') },
+                        { value: 'simplified', label: t(lang, '强制简化', 'Simplified') },
+                        { value: 'full', label: t(lang, '完整特效', 'Full FX') },
+                      ]}
+                    />
+                  </AppleRow>
+
+                  <AppleRow
+                    title={t(lang, '系统检测与一键优化脚本', 'Auto-Detect & Apply Script')}
+                    description={t(
+                      lang,
+                      '根据当前 macOS 版本自动写入推荐的粒子、模糊、3D 与开屏参数（也可在终端运行 scripts/optimize-legacy-macos.sh）',
+                      'Detects your macOS version and applies recommended effect defaults (CLI: scripts/optimize-legacy-macos.sh)',
+                    )}
+                  >
+                    <GlassButton
+                      size="sm"
+                      material="tinted"
+                      className={accent.buttonBgClass}
+                      icon={<HugeiconsIcon icon={ArrowReloadHorizontalIcon} />}
+                      iconPosition="start"
+                      onClick={onRunLegacyPerfScript}
+                    >
+                      {t(lang, '自动检测并应用', 'Detect & Apply')}
+                    </GlassButton>
+                  </AppleRow>
+                </AppleGroup>
+
+                <AppleGroup
+                  darkMode={darkMode}
+                  title={t(lang, '开屏启动动画', 'Opening Splash')}
+                  action={
+                    <GlassButton
+                      size="sm"
+                      material="clear"
+                      icon={<HugeiconsIcon icon={PlayIcon} />}
+                      iconPosition="start"
+                      onClick={onReplayIgnition}
+                    >
+                      {t(lang, '立即预览', 'Preview')}
+                    </GlassButton>
+                  }
+                >
+                  <AppleRow
+                    title={t(lang, '启动时播放宇宙日出开屏', 'Orbital Sunrise Intro on Launch')}
+                    description={t(lang, '支持随时按 ESC 或点击右下角按钮跳过', 'Press ESC or click Skip at any moment')}
+                  >
+                    <Switch
+                      label=""
+                      size="sm"
+                      checked={ignitionEnabled}
+                      onChange={onIgnitionEnabledChange}
+                      color={accent.hex}
+                    />
+                  </AppleRow>
+
+                  <AppleRow
+                    title={t(lang, '开屏空间合成音效', 'Spatial Intro Audio')}
+                    description={t(lang, '深空谐波与 CLAibum 晶振和弦', 'Ambient cosmic pad with CLAibum crystal chime')}
+                  >
+                    <Switch
+                      label=""
+                      size="sm"
+                      disabled={!ignitionEnabled}
+                      checked={ignitionSound}
+                      onChange={onIgnitionSoundChange}
+                      color={accent.hex}
+                    />
+                  </AppleRow>
+                </AppleGroup>
+
+                <AppleGroup darkMode={darkMode} title={t(lang, '还原设置', 'Reset')}>
+                  {onReplayTours && (
+                    <AppleRow
+                      title={t(lang, '重播新手交互式引导', 'Replay Interactive Tours')}
+                      description={t(
+                        lang,
+                        '重置所有页面的首次引导状态，并立即在主页重新开始高光步骤教程',
+                        'Reset first-visit walkthrough flags and replay the interactive spotlight tour',
+                      )}
+                    >
+                      <GlassButton
+                        size="sm"
+                        material="clear"
+                        icon={<HugeiconsIcon icon={SparklesIcon} />}
+                        iconPosition="start"
+                        onClick={onReplayTours}
+                      >
+                        {t(lang, '重新引导', 'Replay')}
+                      </GlassButton>
+                    </AppleRow>
+                  )}
+                  <AppleRow
+                    title={t(lang, '恢复所有默认偏好设置', 'Restore All Default Settings')}
+                    description={t(
+                      lang,
+                      '重置外观、封面流、触控板与音频偏好（保留已登录账号与本地曲库）',
+                      'Resets visual, layout, trackpad & audio prefs while keeping accounts',
+                    )}
+                  >
+                    <GlassDialog alert>
+                      <GlassDialogTrigger size="sm" material="clear">
+                        {t(lang, '恢复默认', 'Reset')}
+                      </GlassDialogTrigger>
+                      <GlassDialogContent>
+                        <GlassDialogTitle>
+                          {t(lang, '恢复所有默认偏好设置？', 'Restore default preferences?')}
+                        </GlassDialogTitle>
+                        <GlassDialogDescription>
+                          {t(
+                            lang,
+                            '外观色系、封面流间距、触控板手势、音频淡入与更新选项将恢复默认值，已连接的音乐账号和本地曲库不受影响。',
+                            'Theme, Cover Flow, trackpad, audio, and update preferences will reset. Connected accounts and playlists stay intact.',
+                          )}
+                        </GlassDialogDescription>
+                        <GlassDialogFooter>
+                          <GlassDialogClose>{t(lang, '取消', 'Cancel')}</GlassDialogClose>
+                          <GlassDialogClose
+                            variant="solid"
+                            value="confirm"
+                            onClick={() => {
+                              onResetSettings()
+                              toast.success(t(lang, '已恢复全部默认设置', 'Preferences restored'))
+                            }}
+                          >
+                            {t(lang, '确认重置', 'Reset')}
+                          </GlassDialogClose>
+                        </GlassDialogFooter>
+                      </GlassDialogContent>
+                    </GlassDialog>
+                  </AppleRow>
+                </AppleGroup>
+              </>
+            )}
+
+            {/* ==================== 6. STORAGE & CACHE ==================== */}
+            {activeCategory === 'storage' && (
+              <>
+                <AppleGroup darkMode={darkMode} title={t(lang, '封面磁盘缓存', 'Artwork Disk Cache')}>
+                  <div className="py-3">
+                    <div className="mb-2 flex items-center justify-between text-[13px]">
+                      <span className="font-medium">{t(lang, '已缓存高清封面', 'Cached HD Artwork')}</span>
+                      <span className="text-[12px] font-medium tabular-nums opacity-60">
+                        {cacheSummary}
+                      </span>
+                    </div>
+                    {/* Apple Storage–style visual bar */}
+                    <div
+                      className={`h-2.5 w-full overflow-hidden rounded-full ${
+                        darkMode ? 'bg-white/10' : 'bg-black/8'
+                      }`}
+                    >
+                      <div
+                        className="h-full rounded-full transition-all duration-500"
+                        style={{
+                          width: `${Math.min(100, Math.max(6, (cacheCount ?? 0) > 0 ? Math.min(100, ((cacheCount ?? 0) / 300) * 100) : 6))}%`,
+                          background: `linear-gradient(90deg, ${accent.hex}, #38bdf8)`,
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  <AppleRow
+                    title={t(lang, '专辑封面与曲目预加载', 'Preload Artwork & Tracks')}
+                    description={t(lang, '后台缓存高清封面以降低切歌与 3D 空间加载延迟', 'Cache album artwork ahead for instant track switching')}
+                  >
+                    <Switch
+                      label=""
+                      size="sm"
+                      checked={preloadLossless}
+                      onChange={onPreloadLosslessChange}
+                      color={accent.hex}
+                    />
+                  </AppleRow>
+
+                  <AppleRow
+                    title={t(lang, '清空离线封面缓存', 'Clear Artwork Cache')}
+                    description={t(
+                      lang,
+                      '清理后将在下次浏览时重新拉取封面，不影响歌单与本地原文件',
+                      'Safe to clear anytime; playlists and local audio files remain untouched',
+                    )}
+                  >
+                    <GlassDialog alert>
+                      <GlassDialogTrigger
+                        size="sm"
+                        material="tinted"
+                        className="bg-rose-600 text-white"
+                        icon={<HugeiconsIcon icon={Delete02Icon} />}
+                        iconPosition="start"
+                      >
+                        {t(lang, '清空缓存', 'Clear Cache')}
+                      </GlassDialogTrigger>
+                      <GlassDialogContent>
+                        <GlassDialogTitle>{t(lang, '清空离线封面缓存？', 'Clear artwork cache?')}</GlassDialogTitle>
+                        <GlassDialogDescription>
+                          {t(
+                            lang,
+                            `将移除已缓存的 ${cacheSummary}，不影响云端歌单与本地音频原文件。`,
+                            `Cached ${cacheSummary} will be removed. Cloud playlists and local audio files remain untouched.`,
+                          )}
+                        </GlassDialogDescription>
+                        <GlassDialogFooter>
+                          <GlassDialogClose>{t(lang, '取消', 'Cancel')}</GlassDialogClose>
+                          <GlassDialogClose
+                            variant="solid"
+                            value="confirm"
+                            onClick={() => {
+                              onClearCache()
+                              toast.success(t(lang, '已清空封面缓存', 'Artwork cache cleared'))
+                            }}
+                          >
+                            {t(lang, '清空缓存', 'Clear Cache')}
+                          </GlassDialogClose>
+                        </GlassDialogFooter>
+                      </GlassDialogContent>
+                    </GlassDialog>
+                  </AppleRow>
+                </AppleGroup>
+              </>
+            )}
+
+            {/* ==================== 7. SOFTWARE UPDATE ==================== */}
+            {activeCategory === 'updates' && (
+              <>
+                <AppleGroup darkMode={darkMode}>
+                  <div className="flex flex-wrap items-center justify-between gap-4 py-3">
+                    <div className="flex min-w-0 items-center gap-3.5">
+                      <img
+                        src="./crystal-logo.png"
+                        alt="CLAibum"
+                        className="size-12 shrink-0 rounded-[12px] border border-white/15 object-cover shadow-xs"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[15px] font-bold">CLAibum</span>
+                          <span className="rounded-full border border-current/15 bg-current/[0.06] px-2 py-0.5 text-[11px] font-semibold tabular-nums">
+                            v{appVersion} ({appBuild})
+                          </span>
+                          <span
+                            className={`inline-flex items-center rounded-full border border-white/20 px-2 py-0.5 text-[11px] font-semibold ${updateBadgeClass}`}
+                          >
+                            {updateBadgeText}
+                          </span>
+                        </div>
+                        <p className="mt-1 truncate text-[12px] opacity-60">
+                          {updateState.message || t(lang, '准备就绪', 'Ready')} ·{' '}
+                          {t(lang, '上次检查：', 'Last checked: ')}
+                          {updateState.lastChecked || lastUpdateCheck || t(lang, '尚未检查', 'Never')}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
+                      {updateState.status === 'available' && updateState.downloadUrl && onInstallUpdate && (
+                        <GlassButton
+                          size="sm"
+                          material="tinted"
+                          className="bg-emerald-500/80 text-white hover:bg-emerald-500"
+                          icon={<HugeiconsIcon icon={SparklesIcon} />}
+                          iconPosition="start"
+                          onClick={() => onInstallUpdate(updateState.downloadUrl!, updateState.latestVersion)}
+                        >
+                          {t(lang, '立即更新并重启', 'Update & Relaunch')}
+                        </GlassButton>
+                      )}
+                      {updateState.status === 'available' && updateState.releaseUrl && (
+                        <GlassButton
+                          size="sm"
+                          material="clear"
+                          icon={<HugeiconsIcon icon={SparklesIcon} />}
+                          iconPosition="start"
+                          onClick={() => onOpenExternalURL(updateState.releaseUrl!)}
+                        >
+                          {t(lang, '前往下载', 'Download')}
+                        </GlassButton>
+                      )}
+                      <GlassButton
+                        size="sm"
+                        material="tinted"
+                        className={accent.buttonBgClass}
+                        disabled={
+                          updateState.status === 'checking' ||
+                          updateState.status === 'downloading' ||
+                          updateState.status === 'installing'
+                        }
+                        icon={<HugeiconsIcon icon={ArrowReloadHorizontalIcon} />}
+                        iconPosition="start"
+                        onClick={onCheckForUpdates}
+                      >
+                        {updateState.status === 'checking'
+                          ? t(lang, '检查中…', 'Checking…')
+                          : updateState.status === 'downloading'
+                            ? t(lang, `下载中 ${updateState.progress ?? 0}%`, `Downloading ${updateState.progress ?? 0}%`)
+                            : updateState.status === 'installing'
+                              ? t(lang, '正在安装…', 'Installing…')
+                              : t(lang, '检查更新', 'Check Now')}
+                      </GlassButton>
+                    </div>
+                  </div>
+                  {(updateState.status === 'downloading' || updateState.status === 'installing') && (
+                    <div className="pb-3">
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-current/15">
+                        <div
+                          className="h-full rounded-full transition-all duration-200"
+                          style={{
+                            width: `${Math.min(100, Math.max(4, updateState.progress ?? (updateState.status === 'installing' ? 100 : 8)))}%`,
+                            background: accent.hex,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </AppleGroup>
+
+                <AppleGroup darkMode={darkMode} title={t(lang, '更新策略', 'Update Preferences')}>
+                  <AppleRow
+                    title={t(lang, '自动检查更新', 'Automatically Check for Updates')}
+                    description={t(
+                      lang,
+                      '启动应用后在后台静默检查新版本发布状态',
+                      'Silently check for new releases shortly after launch',
+                    )}
+                  >
+                    <Switch
+                      label=""
+                      size="sm"
+                      checked={autoCheckUpdates}
+                      onChange={onAutoCheckUpdatesChange}
+                      color={accent.hex}
+                    />
+                  </AppleRow>
+
+                  <AppleRow
+                    title={t(lang, '更新发布通道', 'Release Channel')}
+                    description={t(
+                      lang,
+                      '选择接收正式稳定版或抢先体验版本',
+                      'Choose between stable releases or early previews',
+                    )}
+                  >
+                    <GlassTabs<UpdateChannel>
+                      aria-label={t(lang, '更新通道', 'Release Channel')}
+                      size="sm"
+                      value={updateChannel}
+                      onValueChange={(ch) => {
+                        onUpdateChannelChange(ch)
+                        toast.info(
+                          ch === 'stable'
+                            ? t(lang, '已切换至稳定版通道', 'Switched to Stable channel')
+                            : t(lang, '已切换至尝鲜版通道', 'Switched to Beta channel'),
+                        )
+                      }}
+                      options={[
+                        { value: 'stable', label: t(lang, '稳定版', 'Stable') },
+                        { value: 'beta', label: t(lang, '尝鲜版', 'Beta') },
+                      ]}
+                    />
+                  </AppleRow>
+                </AppleGroup>
+
+                <AppleGroup darkMode={darkMode} title={t(lang, '更新日志', 'Release Notes')}>
+                  {updateState.status === 'available' && updateState.releaseNotes && (
+                    <div className="space-y-1.5 border-b border-current/10 py-2.5 text-[12.5px] leading-relaxed">
+                      <p className="font-semibold text-emerald-400">
+                        v{updateState.latestVersion} · {t(lang, '新版本更新内容', 'Incoming Release Notes')}
+                      </p>
+                      <div className="whitespace-pre-wrap text-[12px] opacity-85">
+                        {updateState.releaseNotes}
+                      </div>
+                    </div>
+                  )}
+                  <div className="space-y-2 py-2.5 text-[12.5px] leading-relaxed opacity-80">
+                    <p className="font-semibold opacity-100">
+                      v{appVersion} · {t(lang, 'CLAibum 液态声场升级版', 'CLAibum Liquid Audio Edition')}
+                    </p>
+                    <ul className="space-y-1 text-[12px] opacity-80">
+                      <li>• {t(lang, '3D 空间升级为全透明液态玻璃声波共振器 + 36 柱环形可视化', 'Futuristic all-transparent liquid-glass 3D acoustic resonator + 36-bar visualizer')}</li>
+                      <li>• {t(lang, '全面适配 Mac 触控板双指横滑、双指捏合、媒体键与 CoreAudio 热插拔', 'Full Mac trackpad gestures, media keys, Now Playing & CoreAudio hot-plug support')}</li>
+                      <li>• {t(lang, '全新苹果系统设置风格布局，支持 6 色强调色、封面流间距/景深与手势定制', 'New Apple System Settings layout with 6 accents, Cover Flow & gesture customization')}</li>
+                    </ul>
+                  </div>
+                </AppleGroup>
+              </>
+            )}
+
+            {/* ==================== 8. PRIVACY & LEGAL ==================== */}
+            {activeCategory === 'legal' && (
+              <>
+                <AppleGroup
+                  darkMode={darkMode}
+                  title={t(lang, '隐私承诺', 'Privacy Commitment')}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 py-3 text-[12.5px]">
+                    <span className="font-medium">
+                      CLAibum v{appVersion} · {t(lang, '本机优先 · 零遥测', 'Local-First · Zero Telemetry')}
+                    </span>
+                    <span className="rounded-full border border-current/15 bg-current/[0.06] px-2.5 py-0.5 text-[11px] font-semibold">
+                      MIT License
+                    </span>
+                  </div>
+                </AppleGroup>
+
+                <AppleGroup
+                  darkMode={darkMode}
+                  title={t(lang, '法律声明、用户协议与隐私条款', 'Legal Notices, Terms & Privacy')}
+                >
+                  {legalDocs.map((doc) => (
+                    <AppleRow key={doc.id} title={doc.title} description={doc.summary}>
+                      <GlassDialog>
+                        <GlassDialogTrigger
+                          size="sm"
+                          material="clear"
+                          icon={<HugeiconsIcon icon={InformationCircleIcon} />}
+                          iconPosition="start"
+                        >
+                          {t(lang, '查看全文', 'Read')}
+                        </GlassDialogTrigger>
+                        <GlassDialogContent>
+                          <GlassDialogTitle>{doc.title}</GlassDialogTitle>
+                          <GlassDialogDescription>
+                            {doc.summary} · {t(lang, '更新日期', 'Updated')} {doc.updatedAt}
+                          </GlassDialogDescription>
+                          <div className="mt-2 max-h-[300px] space-y-2.5 overflow-y-auto rounded-2xl border border-white/10 bg-black/25 p-4 text-[12.5px] leading-relaxed">
+                            {doc.paragraphs.map((p, i) => (
+                              <p key={i} className="opacity-85">
+                                {p}
+                              </p>
+                            ))}
+                          </div>
+                          <GlassDialogFooter>
+                            <GlassDialogClose variant="solid">{t(lang, '关闭', 'Close')}</GlassDialogClose>
+                          </GlassDialogFooter>
+                        </GlassDialogContent>
+                      </GlassDialog>
+                    </AppleRow>
+                  ))}
+                </AppleGroup>
+              </>
+            )}
+          </div>
+        </div>
       </div>
     </section>
   )

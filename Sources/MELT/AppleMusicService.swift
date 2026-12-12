@@ -46,6 +46,10 @@ private struct ITLibrarySnapshot: Sendable {
     private var itLocalURLs: [String: URL] = [:]
     private var localArtworkData: [String: Data] = [:]
     private var avPlayer: AVPlayer?
+    private var avEndObserver: NSObjectProtocol?
+    private weak var boundLocalPlayer: Player?
+    private var lastAutoAdvanceAt: Date = .distantPast
+    private var pausedByUser = false
     private var pollTask: Task<Void, Never>?
     private var seekLockUntil: Date = .distantPast
     private var seekTarget: Double = 0
@@ -341,7 +345,13 @@ private struct ITLibrarySnapshot: Sendable {
         OnlinePlayback.shared.stopForLocal()
         pollTask?.cancel()
         avPlayer?.pause()
+        if let obs = avEndObserver {
+            NotificationCenter.default.removeObserver(obs)
+            avEndObserver = nil
+        }
 
+        boundLocalPlayer = localPlayer
+        pausedByUser = false
         active = true
         currentSong = song
         queue = requested.isEmpty ? [song] : requested
@@ -353,6 +363,24 @@ private struct ITLibrarySnapshot: Sendable {
             if avPlayer == nil { avPlayer = AVPlayer() }
             avPlayer?.volume = Float(volume)
             avPlayer?.replaceCurrentItem(with: item)
+            avEndObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] note in
+                let finishedItem = note.object as? AVPlayerItem
+                Task { @MainActor [weak self] in
+                    guard let self, self.active, !self.pausedByUser,
+                          finishedItem === self.avPlayer?.currentItem,
+                          Date().timeIntervalSince(self.lastAutoAdvanceAt) > 2.0 else { return }
+                    self.lastAutoAdvanceAt = Date()
+                    let nextIdx = self.index + 1
+                    if self.queue.indices.contains(nextIdx), let local = self.boundLocalPlayer {
+                        self.play(self.queue[nextIdx], queue: self.queue, localPlayer: local)
+                    } else if self.repeatAll, let first = self.queue.first, let local = self.boundLocalPlayer {
+                        self.play(first, queue: self.queue, localPlayer: local)
+                    } else {
+                        self.playing = false
+                        self.progress = self.duration
+                    }
+                }
+            }
             avPlayer?.play()
             playing = true
             startPoller(mode: .avPlayer)
@@ -428,12 +456,13 @@ private struct ITLibrarySnapshot: Sendable {
 
     func toggle() {
         if let song = currentSong, itLocalURLs[song.id] != nil, let avPlayer {
-            if playing { avPlayer.pause(); playing = false }
-            else { avPlayer.play(); playing = true }
+            if playing { pausedByUser = true; avPlayer.pause(); playing = false }
+            else { pausedByUser = false; avPlayer.play(); playing = true }
             return
         }
         if let song = currentSong, song.id.hasPrefix("melt://apple/musicapp/") {
             playing.toggle()
+            pausedByUser = !playing
             Task.detached {
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
@@ -444,9 +473,11 @@ private struct ITLibrarySnapshot: Sendable {
             return
         }
         if playing {
+            pausedByUser = true
             ApplicationMusicPlayer.shared.pause()
             playing = false
         } else {
+            pausedByUser = false
             Task {
                 try? await ApplicationMusicPlayer.shared.play()
                 self.playing = true
@@ -455,6 +486,7 @@ private struct ITLibrarySnapshot: Sendable {
     }
 
     func pause() {
+        pausedByUser = true
         avPlayer?.pause()
         ApplicationMusicPlayer.shared.pause()
         if let song = currentSong, song.id.hasPrefix("melt://apple/musicapp/") {
@@ -557,7 +589,7 @@ private struct ITLibrarySnapshot: Sendable {
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(900))
+                try? await Task.sleep(for: .milliseconds(400))
                 guard !Task.isCancelled, let self, self.active else { return }
                 switch mode {
                 case .avPlayer:
@@ -574,6 +606,25 @@ private struct ITLibrarySnapshot: Sendable {
                         self.playing = av.timeControlStatus == .playing
                     }
                 case .musicKit:
+                    if case let .song(mkSong) = ApplicationMusicPlayer.shared.queue.currentEntry?.item {
+                        let liveID = "melt://apple/mk/\(mkSong.id.rawValue)"
+                        if self.currentSong?.id != liveID {
+                            if let matched = self.queue.first(where: { $0.id == liveID }) {
+                                self.currentSong = matched
+                            } else {
+                                self.currentSong = AccountSong(
+                                    title: mkSong.title,
+                                    url: liveID,
+                                    artist: mkSong.artistName,
+                                    album: mkSong.albumTitle ?? ""
+                                )
+                            }
+                            self.progress = 0
+                            self.duration = mkSong.duration ?? 0
+                        } else if self.duration <= 0, let d = mkSong.duration, d > 0 {
+                            self.duration = d
+                        }
+                    }
                     let t = ApplicationMusicPlayer.shared.playbackTime
                     if t.isFinite {
                         if Date() < self.seekLockUntil && abs(t - self.seekTarget) > 1.5 {

@@ -101,6 +101,16 @@ struct IgnitionOverlay: View {
     @AppStorage("ignitionParticles") private var particles = 0.65
     @AppStorage("ignitionSound") private var sound = true
     @AppStorage("ignitionVolume") private var volumeSetting = 0.72
+    @AppStorage("ignitionTheme") private var ignitionTheme = "orbital"
+
+    private var normSpotlight: Double { spotlight > 1.0 ? spotlight / 100.0 : spotlight }
+    private var normGlass: Double { glass > 1.0 ? glass / 100.0 : glass }
+    private var normParticles: Double { particles > 1.0 ? particles / 100.0 : particles }
+    private var normVolume: Double { volumeSetting > 1.0 ? volumeSetting / 100.0 : volumeSetting }
+
+    private var themedPalette: OrbitalPalette {
+        OrbitalPalette.from(raw: ignitionTheme, fallbackAccent: accent.primary)
+    }
 
     @StateObject private var keyMonitor = IgnitionKeyMonitor()
     @State private var origin: Double = Date().timeIntervalSinceReferenceDate
@@ -176,7 +186,7 @@ struct IgnitionOverlay: View {
             MeltIgnitionAudio.shared.startOrbital(
                 duration: total,
                 logoOnly: timeline.mode == .logoOnly,
-                volume: volumeSetting * 0.85,
+                volume: normVolume * 0.85,
                 atHostTime: hostTicksFromNow(leadIn)
             )
         }
@@ -265,25 +275,28 @@ struct IgnitionOverlay: View {
 
     @ViewBuilder
     private func film(t: Double, size: CGSize) -> some View {
+        let palette = themedPalette
         let state = OrbitalSplashState(
             time: t,
             duration: max(0.1, filmDuration),
             logoOnly: timeline.mode == .logoOnly,
-            spotlight: spotlight,
-            glass: glass,
-            particles: particles
+            spotlight: normSpotlight,
+            glass: normGlass,
+            particles: normParticles
         )
 
         ZStack {
             // Deep cosmic backdrop
-            Color(red: 0.008, green: 0.010, blue: 0.026)
+            palette.backdrop
 
             // Acts 1-3: Deep-space Earth + Cosmic Sunrise illuminating the horizon -> Sunlight extinguishes
             if state.cosmosAlpha > 0.002 {
                 OrbitalCosmosStage(
                     size: size,
                     state: state,
-                    accent: accent.primary
+                    accent: palette.primary,
+                    secondary: palette.secondary,
+                    particleDensity: normParticles
                 )
                 .opacity(state.cosmosAlpha)
             }
@@ -293,7 +306,8 @@ struct IgnitionOverlay: View {
                 CrystalBrandReveal(
                     logo: Self.cachedCrystalLogo,
                     state: state,
-                    accent: accent.primary,
+                    accent: palette.primary,
+                    secondary: palette.secondary,
                     size: size
                 )
             }
@@ -404,10 +418,53 @@ private struct OrbitalSplashState {
 
 // MARK: - Orbital Cosmos Canvas (Earth + Cosmic Sunrise)
 
+private struct OrbitalPalette {
+    let backdrop: Color
+    let primary: Color
+    let secondary: Color
+
+    static func from(raw: String, fallbackAccent: Color) -> OrbitalPalette {
+        switch raw {
+        case "amethyst":
+            return OrbitalPalette(
+                backdrop: Color(red: 0.018, green: 0.008, blue: 0.036),
+                primary: Color(red: 0.68, green: 0.44, blue: 1.0),
+                secondary: Color(red: 0.90, green: 0.46, blue: 0.96)
+            )
+        case "sakura":
+            return OrbitalPalette(
+                backdrop: Color(red: 0.024, green: 0.009, blue: 0.026),
+                primary: Color(red: 1.0, green: 0.48, blue: 0.78),
+                secondary: Color(red: 0.72, green: 0.46, blue: 1.0)
+            )
+        case "solar":
+            return OrbitalPalette(
+                backdrop: Color(red: 0.022, green: 0.014, blue: 0.008),
+                primary: Color(red: 1.0, green: 0.76, blue: 0.32),
+                secondary: Color(red: 1.0, green: 0.46, blue: 0.28)
+            )
+        case "emerald":
+            return OrbitalPalette(
+                backdrop: Color(red: 0.006, green: 0.020, blue: 0.022),
+                primary: Color(red: 0.24, green: 0.92, blue: 0.72),
+                secondary: Color(red: 0.22, green: 0.74, blue: 0.98)
+            )
+        default:
+            return OrbitalPalette(
+                backdrop: Color(red: 0.008, green: 0.010, blue: 0.026),
+                primary: fallbackAccent,
+                secondary: Color(red: 0.22, green: 0.74, blue: 0.97)
+            )
+        }
+    }
+}
+
 private struct OrbitalCosmosStage: View {
     let size: CGSize
     let state: OrbitalSplashState
     let accent: Color
+    let secondary: Color
+    let particleDensity: Double
 
     var body: some View {
         Canvas { context, canvasSize in
@@ -418,8 +475,8 @@ private struct OrbitalCosmosStage: View {
             if state.starAlpha > 0.005 {
                 let nebulaCenter = CGPoint(x: w * 0.5, y: h * 0.58)
                 let nebula = Gradient(colors: [
-                    Color(red: 0.24, green: 0.16, blue: 0.58).opacity(0.18 * state.starAlpha),
-                    Color(red: 0.07, green: 0.18, blue: 0.42).opacity(0.10 * state.starAlpha),
+                    accent.opacity(0.24 * state.starAlpha),
+                    secondary.opacity(0.14 * state.starAlpha),
                     .clear
                 ])
                 context.fill(
@@ -442,6 +499,21 @@ private struct OrbitalCosmosStage: View {
                         : (i % 13 == 0 ? Color(red: 0.86, green: 0.78, blue: 1.0) : .white)
                     let rect = CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2)
                     context.fill(Path(ellipseIn: rect), with: .color(starColor.opacity(0.75 * twinkle * state.starAlpha)))
+                }
+
+                // Luminous drifting cosmic dust motes scaled by user particle density
+                let moteCount = Int(18 + particleDensity * 42)
+                for m in 0..<moteCount {
+                    let fm = Double(m)
+                    let mx = (fmod(fm * 0.6180339 + state.time * (0.012 + Double(m % 5) * 0.004), 1.0)) * w
+                    let my = (fmod(fm * 0.3819660 - state.time * (0.018 + Double(m % 4) * 0.005) + 10.0, 1.0)) * h * 0.85
+                    let mr = 1.6 + Double(m % 3) * 0.9
+                    let pulse = 0.4 + 0.6 * sin(state.time * 2.4 + fm)
+                    let col = (m % 2 == 0) ? accent : secondary
+                    context.fill(
+                        Path(ellipseIn: CGRect(x: mx - mr, y: my - mr, width: mr * 2, height: mr * 2)),
+                        with: .color(col.opacity(0.45 * pulse * state.starAlpha * max(0.2, particleDensity)))
+                    )
                 }
             }
 
@@ -672,6 +744,7 @@ private struct CrystalBrandReveal: View {
     let logo: NSImage?
     let state: OrbitalSplashState
     let accent: Color
+    let secondary: Color
     let size: CGSize
 
     var body: some View {
@@ -679,8 +752,8 @@ private struct CrystalBrandReveal: View {
             // Soft liquid-glass aura behind the CRYSTAL emblem
             RadialGradient(
                 stops: [
-                    .init(color: accent.opacity(0.32 * state.logoAlpha), location: 0.0),
-                    .init(color: Color(red: 0.22, green: 0.74, blue: 0.97).opacity(0.16 * state.logoAlpha), location: 0.42),
+                    .init(color: accent.opacity(0.36 * state.logoAlpha), location: 0.0),
+                    .init(color: secondary.opacity(0.18 * state.logoAlpha), location: 0.42),
                     .init(color: .clear, location: 0.76)
                 ],
                 center: .center,

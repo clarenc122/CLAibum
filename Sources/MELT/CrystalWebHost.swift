@@ -4,6 +4,7 @@ import WebKit
 import Combine
 import CryptoKit
 import CoreAudio
+import UniformTypeIdentifiers
 
 // MARK: - CoreAudio Output Device Enumeration
 
@@ -167,6 +168,120 @@ private final class ArtworkSchemeBox: @unchecked Sendable {
     }
 }
 
+// MARK: - Custom Background Image Storage
+
+enum CustomBackgroundStore {
+    static var fileURL: URL? {
+        guard let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let dir = appSupport.appendingPathComponent("CLAibum", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("custom-bg.img")
+    }
+
+    static var exists: Bool {
+        guard let url = fileURL else { return false }
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
+    static func loadData() -> Data? {
+        guard let url = fileURL else { return nil }
+        return try? Data(contentsOf: url)
+    }
+
+    static func loadImage() -> NSImage? {
+        guard let data = loadData() else { return nil }
+        return NSImage(data: data)
+    }
+
+    static func save(from sourceURL: URL) -> Bool {
+        guard let dest = fileURL,
+              let data = try? Data(contentsOf: sourceURL),
+              !data.isEmpty else { return false }
+        do {
+            try data.write(to: dest, options: .atomic)
+            let nextVer = UserDefaults.standard.integer(forKey: "crystal.customBgVersion") + 1
+            UserDefaults.standard.set(nextVer, forKey: "crystal.customBgVersion")
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    static func clear() {
+        if let url = fileURL {
+            try? FileManager.default.removeItem(at: url)
+        }
+        let nextVer = UserDefaults.standard.integer(forKey: "crystal.customBgVersion") + 1
+        UserDefaults.standard.set(nextVer, forKey: "crystal.customBgVersion")
+    }
+}
+
+// MARK: - Legacy macOS (13–16) Auto Performance Simplification
+
+enum LegacyMacPerf {
+    static let modeKey = "crystal.legacyPerfMode"
+
+    static var osVersion: OperatingSystemVersion {
+        ProcessInfo.processInfo.operatingSystemVersion
+    }
+
+    static var majorVersion: Int {
+        osVersion.majorVersion
+    }
+
+    static var versionLabel: String {
+        let v = osVersion
+        if v.patchVersion > 0 {
+            return "macOS \(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
+        }
+        return "macOS \(v.majorVersion).\(v.minorVersion)"
+    }
+
+    /// Only macOS 13, 14, 15, and 16 trigger automatic effect simplification.
+    static var isLegacyMacOS: Bool {
+        majorVersion >= 13 && majorVersion <= 16
+    }
+
+    static var mode: String {
+        let raw = UserDefaults.standard.string(forKey: modeKey) ?? "auto"
+        return (raw == "simplified" || raw == "full") ? raw : "auto"
+    }
+
+    static var isSimplifiedActive: Bool {
+        switch mode {
+        case "simplified": return true
+        case "full": return false
+        default: return isLegacyMacOS
+        }
+    }
+
+    /// Applies the recommended effect defaults for the current macOS version.
+    @discardableResult
+    static func applyAutoProfile() -> Bool {
+        let defaults = UserDefaults.standard
+        defaults.set("auto", forKey: modeKey)
+        let simplify = isLegacyMacOS
+        if simplify {
+            defaults.set("off", forKey: "crystal.particleStyle")
+            defaults.set(false, forKey: "crystal.particleAudioReactive")
+            defaults.set(4, forKey: "crystal.bgBlur")
+            defaults.set(false, forKey: "vinyl3DShowRings")
+            defaults.set(false, forKey: "vinyl3DParticles")
+            defaults.set("lite", forKey: "ignitionMode")
+        } else {
+            defaults.set("starlight", forKey: "crystal.particleStyle")
+            defaults.set(true, forKey: "crystal.particleAudioReactive")
+            defaults.set(12, forKey: "crystal.bgBlur")
+            defaults.set(true, forKey: "vinyl3DShowRings")
+            defaults.set(true, forKey: "vinyl3DParticles")
+            defaults.set("full", forKey: "ignitionMode")
+        }
+        return simplify
+    }
+}
+
 final class CrystalSchemeHandler: NSObject, WKURLSchemeHandler, @unchecked Sendable {
     var lookupLocalArtwork: (@MainActor (String) -> Data?)?
     var lookupRemoteArtworkURL: (@MainActor (String) -> URL?)?
@@ -184,6 +299,16 @@ final class CrystalSchemeHandler: NSObject, WKURLSchemeHandler, @unchecked Senda
 
         if url.path == "/artwork" {
             handleArtwork(url: url, task: urlSchemeTask, taskKey: taskKey)
+            return
+        }
+
+        if url.path == "/custom-bg" {
+            if let data = CustomBackgroundStore.loadData(), !data.isEmpty {
+                let mime = ArtworkSchemeBox.sniffImageMime(data)
+                respond(task: urlSchemeTask, url: url, data: data, mime: mime, noCache: true)
+            } else {
+                finishWithError(urlSchemeTask, code: 404)
+            }
             return
         }
 
@@ -319,12 +444,12 @@ final class CrystalSchemeHandler: NSObject, WKURLSchemeHandler, @unchecked Senda
         box.setActiveTask(taskKey, task: fetchTask)
     }
 
-    private func respond(task: any WKURLSchemeTask, url: URL, data: Data, mime: String) {
+    private func respond(task: any WKURLSchemeTask, url: URL, data: Data, mime: String, noCache: Bool = false) {
         let headers: [String: String] = [
             "Content-Type": mime,
             "Content-Length": "\(data.count)",
             "Access-Control-Allow-Origin": "*",
-            "Cache-Control": "public, max-age=3600",
+            "Cache-Control": noCache ? "no-cache, no-store, must-revalidate" : "public, max-age=3600",
         ]
         guard let response = HTTPURLResponse(
             url: url,
@@ -402,6 +527,8 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
     private var observersStarted = false
     private var didAutoCheckUpdates = false
     private var updateTask: Task<Void, Never>?
+    private var updateInstallTask: Task<Void, Never>?
+    private var autoUpdateLoopTask: Task<Void, Never>?
     private static let artworkIDAllowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
 
     private static func artworkURLString(for id: String) -> String? {
@@ -505,15 +632,16 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
 
         if !didAutoCheckUpdates {
             didAutoCheckUpdates = true
-            let autoUpdates = (UserDefaults.standard.object(forKey: "crystal.autoCheckUpdates") as? Bool) ?? true
-            if autoUpdates {
-                Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: .seconds(4))
-                    guard !Task.isCancelled, let self else { return }
+            autoUpdateLoopTask?.cancel()
+            autoUpdateLoopTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(4))
+                while !Task.isCancelled {
+                    guard let self else { return }
                     let stillEnabled = (UserDefaults.standard.object(forKey: "crystal.autoCheckUpdates") as? Bool) ?? true
-                    if stillEnabled {
+                    if stillEnabled && self.updateInstallTask == nil {
                         self.performUpdateCheck(manual: false)
                     }
+                    try? await Task.sleep(for: .seconds(7200))
                 }
             }
         }
@@ -653,12 +781,61 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
 
         case "setSetting":
             if let key = body["key"] as? String, let val = body["value"] {
-                if ["ignitionEnabled", "ignitionSound"].contains(key) {
+                if [
+                    "ignitionEnabled", "ignitionSound", "ignitionMode", "ignitionSpeed",
+                    "ignitionTheme", "ignitionSpotlight", "ignitionParticles", "ignitionVolume",
+                    "ignitionGlass", "spaceVinylScale"
+                ].contains(key) {
                     UserDefaults.standard.set(val, forKey: key)
-                } else if ["dynamicAura", "exclusiveMode", "preloadLossless", "showGrid", "themeAccentKey", "autoCheckUpdates", "updateChannel"].contains(key) {
+                } else if key == "vinyl3DScale" {
+                    UserDefaults.standard.set(val, forKey: "spaceVinylScale")
+                } else if [
+                    "vinyl3DStyle", "vinyl3DSpinSpeed", "vinyl3DParticles",
+                    "vinyl3DShowRings", "vinyl3DGlow"
+                ].contains(key) {
+                    UserDefaults.standard.set(val, forKey: key)
+                } else if key == "showMenuBarStatus", let visible = val as? Bool {
+                    CrystalDesktopCenter.shared.setMenuBarVisible(visible)
+                } else if key == "skipInterval", let sec = (val as? NSNumber)?.doubleValue {
+                    CrystalDesktopCenter.shared.setSkipInterval(sec)
+                } else if [
+                    "dynamicAura", "exclusiveMode", "preloadLossless", "showGrid",
+                    "themeAccentKey", "autoCheckUpdates", "updateChannel",
+                    "autoPauseOnDisconnect", "autoPauseOnSleep",
+                    "trackpadSwipeEnabled", "pinchToTheater",
+                    "bgPreset", "bgBlur", "bgDim",
+                    "particleStyle", "particleDensity", "particleSpeed", "particleAudioReactive",
+                    "legacyPerfMode"
+                ].contains(key) {
                     UserDefaults.standard.set(val, forKey: "crystal.\(key)")
+                    if key == "legacyPerfMode" {
+                        pushLibrarySync()
+                    }
                 }
             }
+
+        case "pickBackgroundImage":
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = true
+            panel.canChooseDirectories = false
+            panel.allowsMultipleSelection = false
+            panel.allowedContentTypes = [.png, .jpeg, .webP, .heic, .tiff]
+            panel.message = tr("选择一张高清图片作为 CLAibum 自定义背景", "Choose an image as your custom CLAibum backdrop")
+            if panel.runModal() == .OK, let url = panel.url {
+                if CustomBackgroundStore.save(from: url) {
+                    UserDefaults.standard.set("custom", forKey: "crystal.bgPreset")
+                    pushLibrarySync()
+                    pushNotice(tr("已应用自定义背景图片", "Custom background applied"))
+                } else {
+                    pushNotice(tr("无法读取所选图片，请重试", "Could not read selected image"))
+                }
+            }
+
+        case "clearBackgroundImage":
+            CustomBackgroundStore.clear()
+            UserDefaults.standard.set("none", forKey: "crystal.bgPreset")
+            pushLibrarySync()
+            pushNotice(tr("已恢复默认空间背景", "Restored default spatial backdrop"))
 
         case "setLanguage":
             if let lang = body["language"] as? String, lang == "zh" || lang == "en" {
@@ -667,7 +844,13 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
             }
 
         case "replayIgnition":
-            MeltIgnitionRunner.shared.begin(mode: .full, speed: .standard)
+            let rawMode = UserDefaults.standard.string(forKey: "ignitionMode") ?? "full"
+            let rawSpeed = UserDefaults.standard.string(forKey: "ignitionSpeed") ?? "standard"
+            var mode = MeltIgnitionMode(rawValue: rawMode) ?? .full
+            if mode == .direct { mode = .full }
+            if LegacyMacPerf.isSimplifiedActive && mode == .full { mode = .lite }
+            let speed = MeltIgnitionSpeed(rawValue: rawSpeed) ?? .standard
+            MeltIgnitionRunner.shared.begin(mode: mode, speed: speed)
 
         case "refreshAudioDevices":
             pushLibrarySync()
@@ -675,6 +858,12 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
 
         case "checkForUpdates":
             performUpdateCheck(manual: true)
+
+        case "installUpdate":
+            if let raw = body["downloadUrl"] as? String, !raw.isEmpty {
+                let ver = (body["version"] as? String) ?? ""
+                installUpdate(from: raw, version: ver)
+            }
 
         case "openExternalURL":
             if let raw = body["url"] as? String,
@@ -689,14 +878,35 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
                 "crystal.dynamicAura", "crystal.exclusiveMode", "crystal.preloadLossless",
                 "crystal.showGrid", "crystal.themeAccentKey", "crystal.autoCheckUpdates",
                 "crystal.updateChannel", "audioOutputDeviceUID", "crossfadeSeconds",
-                "ignitionEnabled", "ignitionSound"
+                "ignitionEnabled", "ignitionSound",
+                "crystal.autoPauseOnDisconnect", "crystal.autoPauseOnSleep",
+                "crystal.showMenuBarStatus", "crystal.trackpadSwipeEnabled",
+                "crystal.pinchToTheater", "crystal.skipInterval",
+                "crystal.legacyPerfMode"
             ] {
                 defaults.removeObject(forKey: k)
             }
             player.outputDeviceUID = nil
             player.crossfadeSeconds = 0
+            CrystalDesktopCenter.shared.setMenuBarVisible(true)
+            CrystalDesktopCenter.shared.setSkipInterval(15)
             pushLibrarySync()
             pushNotice(tr("已恢复默认设置", "Settings restored to defaults"))
+
+        case "runLegacyPerfScript":
+            let simplified = LegacyMacPerf.applyAutoProfile()
+            pushLibrarySync()
+            if simplified {
+                pushNotice(tr(
+                    "检测到 \(LegacyMacPerf.versionLabel)（13–16），已自动应用老机简化特效",
+                    "Detected \(LegacyMacPerf.versionLabel) (13–16): applied simplified effects"
+                ))
+            } else {
+                pushNotice(tr(
+                    "检测到 \(LegacyMacPerf.versionLabel)，无需简化，已保持完整特效",
+                    "Detected \(LegacyMacPerf.versionLabel): keeping full visual effects"
+                ))
+            }
 
         case "setServiceAutoSync":
             let rawID = (body["providerId"] as? String) ?? ""
@@ -900,7 +1110,10 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
     }
 
     func pushAppearance() {
-        pushUpdateState(["darkMode": currentAppearanceIsDark(), "appearanceMode": appearanceModeValue()])
+        guard jsReady, let webView,
+              let data = try? JSONSerialization.data(withJSONObject: ["darkMode": currentAppearanceIsDark(), "appearanceMode": appearanceModeValue()]),
+              let json = String(data: data, encoding: .utf8) else { return }
+        webView.evaluateJavaScript("window.__crystalSync && window.__crystalSync(\(json))", completionHandler: nil)
     }
 
     private func pushUpdateState(_ payload: [String: Any]) {
@@ -969,6 +1182,29 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
                     }
                     let latest = tag.trimmingCharacters(in: CharacterSet(charactersIn: "vV "))
                     let htmlURL = (obj["html_url"] as? String) ?? ""
+                    let rawNotes = ((obj["body"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let releaseNotes = rawNotes.count > 1200 ? String(rawNotes.prefix(1200)) + "…" : rawNotes
+                    let assets = (obj["assets"] as? [[String: Any]]) ?? []
+                    #if arch(arm64)
+                    let archToken = "arm64"
+                    #else
+                    let archToken = "x86_64"
+                    #endif
+                    func findAssetURL(_ predicate: (String) -> Bool) -> String? {
+                        for asset in assets {
+                            guard let name = (asset["name"] as? String)?.lowercased(),
+                                  let urlStr = asset["browser_download_url"] as? String,
+                                  !urlStr.isEmpty else { continue }
+                            if predicate(name) { return urlStr }
+                        }
+                        return nil
+                    }
+                    let downloadURL =
+                        findAssetURL { $0.hasSuffix(".zip") && $0.contains(archToken) }
+                        ?? findAssetURL { $0.hasSuffix(".zip") && $0.contains("claibum") }
+                        ?? findAssetURL { $0.hasSuffix(".dmg") && $0.contains(archToken) }
+                        ?? findAssetURL { $0.hasSuffix(".dmg") }
+                        ?? ""
                     if Self.isVersion(latest, newerThan: shortVersion) {
                         self.pushUpdateState([
                             "status": "available",
@@ -976,6 +1212,8 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
                             "latestVersion": latest,
                             "build": buildNum,
                             "releaseUrl": htmlURL,
+                            "downloadUrl": downloadURL,
+                            "releaseNotes": releaseNotes,
                             "lastChecked": stamp,
                             "message": tr("发现新版本 v\(latest)", "Update available: v\(latest)"),
                         ])
@@ -1027,6 +1265,211 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
         }
     }
 
+    func installUpdate(from rawURL: String, version: String) {
+        guard updateInstallTask == nil else { return }
+        guard let url = URL(string: rawURL),
+              url.scheme == "https",
+              let host = url.host?.lowercased(),
+              (host == "github.com" || host.hasSuffix(".github.com") || host.hasSuffix(".githubusercontent.com")) else {
+            pushUpdateState([
+                "status": "error",
+                "latestVersion": version,
+                "message": tr("更新下载地址无效", "Invalid update download URL"),
+            ])
+            return
+        }
+
+        let shortVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.0"
+        let buildNum = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "2"
+        let targetAppPath = Bundle.main.bundlePath
+
+        pushUpdateState([
+            "status": "downloading",
+            "currentVersion": shortVersion,
+            "latestVersion": version,
+            "build": buildNum,
+            "downloadUrl": rawURL,
+            "progress": 1,
+            "message": tr("正在连接更新服务器…", "Connecting to update server…"),
+        ])
+
+        updateInstallTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.updateInstallTask = nil }
+
+            let fm = FileManager.default
+            let workDir = URL(fileURLWithPath: "/tmp/claibum-update-\(UUID().uuidString)", isDirectory: true)
+            let isZip = url.path.lowercased().hasSuffix(".zip")
+            let archiveURL = workDir.appendingPathComponent(isZip ? "update.zip" : "update.dmg")
+
+            do {
+                try fm.createDirectory(at: workDir, withIntermediateDirectories: true)
+                var req = URLRequest(url: url, timeoutInterval: 300)
+                req.setValue("CLAibum/\(shortVersion)", forHTTPHeaderField: "User-Agent")
+                let (asyncBytes, response) = try await URLSession.shared.bytes(for: req)
+                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                    throw NSError(domain: "CLAibumUpdate", code: 1, userInfo: [NSLocalizedDescriptionKey: tr("下载更新失败（服务器返回异常）", "Download failed (invalid HTTP status)")])
+                }
+                let expectedBytes = http.expectedContentLength
+                fm.createFile(atPath: archiveURL.path, contents: nil)
+                let handle = try FileHandle(forWritingTo: archiveURL)
+                defer { try? handle.close() }
+
+                var buffer = Data()
+                buffer.reserveCapacity(65536)
+                var downloaded: Int64 = 0
+                var lastReportedPct = -1
+                var lastReportTime = Date.distantPast
+
+                for try await byte in asyncBytes {
+                    if Task.isCancelled { return }
+                    buffer.append(byte)
+                    if buffer.count >= 65536 {
+                        handle.write(buffer)
+                        downloaded += Int64(buffer.count)
+                        buffer.removeAll(keepingCapacity: true)
+
+                        let now = Date()
+                        let pct = expectedBytes > 0 ? min(99, max(1, Int((Double(downloaded) / Double(expectedBytes)) * 100.0))) : min(95, max(5, Int(downloaded / 524288) * 5))
+                        if pct != lastReportedPct && now.timeIntervalSince(lastReportTime) >= 0.18 {
+                            lastReportedPct = pct
+                            lastReportTime = now
+                            let mb = String(format: "%.1f MB", Double(downloaded) / 1048576.0)
+                            self.pushUpdateState([
+                                "status": "downloading",
+                                "currentVersion": shortVersion,
+                                "latestVersion": version,
+                                "build": buildNum,
+                                "downloadUrl": rawURL,
+                                "progress": pct,
+                                "message": tr("正在下载更新 \(pct)% (\(mb))", "Downloading update \(pct)% (\(mb))"),
+                            ])
+                        }
+                    }
+                }
+                if !buffer.isEmpty {
+                    handle.write(buffer)
+                    downloaded += Int64(buffer.count)
+                    buffer.removeAll()
+                }
+                try handle.close()
+
+                self.pushUpdateState([
+                    "status": "installing",
+                    "currentVersion": shortVersion,
+                    "latestVersion": version,
+                    "build": buildNum,
+                    "downloadUrl": rawURL,
+                    "progress": 100,
+                    "message": tr("正在解压并校验安装包…", "Extracting and verifying update…"),
+                ])
+
+                let stageDir = workDir.appendingPathComponent("stage", isDirectory: true)
+                try fm.createDirectory(at: stageDir, withIntermediateDirectories: true)
+                let stagedAppPath: String = try await Task.detached(priority: .userInitiated) {
+                    func runTool(_ path: String, _ args: [String]) throws {
+                        let proc = Process()
+                        proc.executableURL = URL(fileURLWithPath: path)
+                        proc.arguments = args
+                        proc.standardOutput = Pipe()
+                        proc.standardError = Pipe()
+                        try proc.run()
+                        proc.waitUntilExit()
+                        guard proc.terminationStatus == 0 else {
+                            throw NSError(domain: "CLAibumUpdate", code: Int(proc.terminationStatus), userInfo: [NSLocalizedDescriptionKey: "Command failed: \(path)"])
+                        }
+                    }
+
+                    if isZip {
+                        try runTool("/usr/bin/ditto", ["-x", "-k", archiveURL.path, stageDir.path])
+                    } else {
+                        let mountDir = workDir.appendingPathComponent("mnt", isDirectory: true)
+                        try FileManager.default.createDirectory(at: mountDir, withIntermediateDirectories: true)
+                        try runTool("/usr/bin/hdiutil", ["attach", "-nobrowse", "-readonly", "-mountpoint", mountDir.path, archiveURL.path])
+                        defer { try? runTool("/usr/bin/hdiutil", ["detach", "-force", mountDir.path]) }
+                        let items = try FileManager.default.contentsOfDirectory(atPath: mountDir.path)
+                        guard let appName = items.first(where: { $0.hasSuffix(".app") }) else {
+                            throw NSError(domain: "CLAibumUpdate", code: 2, userInfo: [NSLocalizedDescriptionKey: "No .app bundle found in DMG"])
+                        }
+                        try runTool("/usr/bin/ditto", [mountDir.appendingPathComponent(appName).path, stageDir.appendingPathComponent(appName).path])
+                    }
+
+                    let stageItems = try FileManager.default.contentsOfDirectory(atPath: stageDir.path)
+                    guard let appName = stageItems.first(where: { $0.hasSuffix(".app") }) else {
+                        throw NSError(domain: "CLAibumUpdate", code: 3, userInfo: [NSLocalizedDescriptionKey: "No .app bundle found in update archive"])
+                    }
+                    let appURL = stageDir.appendingPathComponent(appName)
+                    let execExists = FileManager.default.isExecutableFile(atPath: appURL.appendingPathComponent("Contents/MacOS/MELT").path)
+                    let plistExists = FileManager.default.fileExists(atPath: appURL.appendingPathComponent("Contents/Info.plist").path)
+                    guard execExists && plistExists else {
+                        throw NSError(domain: "CLAibumUpdate", code: 4, userInfo: [NSLocalizedDescriptionKey: "Update bundle verification failed"])
+                    }
+                    return appURL.path
+                }.value
+
+                self.pushUpdateState([
+                    "status": "installing",
+                    "currentVersion": shortVersion,
+                    "latestVersion": version,
+                    "build": buildNum,
+                    "downloadUrl": rawURL,
+                    "progress": 100,
+                    "message": tr("校验通过，正在安装并重启 CLAibum…", "Verified. Installing and relaunching CLAibum…"),
+                ])
+
+                let pid = ProcessInfo.processInfo.processIdentifier
+                let scriptURL = URL(fileURLWithPath: "/tmp/claibum-self-update-\(UUID().uuidString).sh")
+                let safeTarget = targetAppPath.replacingOccurrences(of: "'", with: "'\\''")
+                let safeStaged = stagedAppPath.replacingOccurrences(of: "'", with: "'\\''")
+                let safeWork = workDir.path.replacingOccurrences(of: "'", with: "'\\''")
+                let safeScript = scriptURL.path.replacingOccurrences(of: "'", with: "'\\''")
+                let script = """
+#!/bin/zsh
+PID=\(pid)
+TARGET_APP='\(safeTarget)'
+STAGED_APP='\(safeStaged)'
+WORK_DIR='\(safeWork)'
+SELF_SCRIPT='\(safeScript)'
+for i in {1..120}; do
+  kill -0 "$PID" 2>/dev/null || break
+  sleep 0.25
+done
+PARENT_DIR="$(dirname "$TARGET_APP")"
+if [ -w "$PARENT_DIR" ]; then
+  rm -rf "$TARGET_APP" && /usr/bin/ditto "$STAGED_APP" "$TARGET_APP"
+else
+  /usr/bin/osascript -e "do shell script \"rm -rf '$TARGET_APP' && /usr/bin/ditto '$STAGED_APP' '$TARGET_APP'\" with administrator privileges"
+fi
+/usr/bin/xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
+rm -rf "$WORK_DIR" "$SELF_SCRIPT"
+/usr/bin/open -n "$TARGET_APP"
+"""
+                try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+                try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+
+                let launcher = Process()
+                launcher.executableURL = URL(fileURLWithPath: "/bin/zsh")
+                launcher.arguments = ["-c", "nohup '\(safeScript)' >/dev/null 2>&1 &"]
+                try launcher.run()
+                launcher.waitUntilExit()
+
+                try? await Task.sleep(for: .milliseconds(250))
+                NSApp.terminate(nil)
+            } catch {
+                try? fm.removeItem(at: workDir)
+                self.pushUpdateState([
+                    "status": "error",
+                    "currentVersion": shortVersion,
+                    "latestVersion": version,
+                    "build": buildNum,
+                    "downloadUrl": rawURL,
+                    "message": tr("自动更新失败：\(error.localizedDescription)", "Auto-update failed: \(error.localizedDescription)"),
+                ])
+                self.pushNotice(tr("自动更新失败，请点击前往 GitHub 下载", "Auto-update failed. Please download from GitHub."))
+            }
+        }
+    }
+
     func pushVoiceState(force: Bool = false) {
         guard jsReady, let webView else { return }
         let level = voice.listening ? min(1, max(0, voice.level)) : 0
@@ -1064,6 +1507,11 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
 
     private func playTrack(id: String) {
         if let local = localTrackCache[id] {
+            if !apple.active, !online.active, player.current?.id == local.id {
+                if !player.playing { player.resume() }
+                pushPlaybackTick(force: true)
+                return
+            }
             apple.stopPlayback()
             online.stopForLocal()
             player.play(local, in: latestTracks)
@@ -1073,8 +1521,18 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
         if let entry = onlineSongCache[id] {
             let queue = currentOnlineQueue.isEmpty ? entry.account.importedSongs : currentOnlineQueue
             if entry.account.providerID == "apple" {
+                if apple.active, apple.currentSong?.id == entry.song.id {
+                    if !apple.playing { apple.toggle() }
+                    pushPlaybackTick(force: true)
+                    return
+                }
                 apple.play(entry.song, queue: queue, localPlayer: player)
             } else {
+                if online.active, online.current?.id == entry.song.id {
+                    if !online.playing { online.toggle() }
+                    pushPlaybackTick(force: true)
+                    return
+                }
                 apple.stopPlayback()
                 online.play(entry.song, account: entry.account, local: player, queue: queue)
             }
@@ -1247,6 +1705,34 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
     func navigateSection(step: Int) {
         let cmd = step > 0 ? "navNext" : "navPrev"
         sendCommand(cmd)
+    }
+
+    /// Handles Mac media key fallback when no playback engine has started yet.
+    func triggerNativeTransport(_ action: String) {
+        switch action {
+        case "togglePlay":
+            if let first = currentOnlineQueue.first {
+                playTrack(id: first.id)
+            } else if let firstLocal = latestTracks.first {
+                playTrack(id: firstLocal.id)
+            }
+        case "next":
+            if currentOnlineQueue.count > 1 {
+                playTrack(id: currentOnlineQueue[1].id)
+            } else if let first = currentOnlineQueue.first {
+                playTrack(id: first.id)
+            } else if let firstLocal = latestTracks.first {
+                playTrack(id: firstLocal.id)
+            }
+        case "prev":
+            if let first = currentOnlineQueue.first {
+                playTrack(id: first.id)
+            } else if let firstLocal = latestTracks.first {
+                playTrack(id: firstLocal.id)
+            }
+        default:
+            break
+        }
     }
 
     func pushLibrarySync() {
@@ -1496,6 +1982,38 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
             "lastUpdateCheck": UserDefaults.standard.string(forKey: "crystal.lastUpdateCheck") ?? "",
             "ignitionEnabled": (UserDefaults.standard.object(forKey: "ignitionEnabled") as? Bool) ?? true,
             "ignitionSound": (UserDefaults.standard.object(forKey: "ignitionSound") as? Bool) ?? true,
+            "ignitionMode": UserDefaults.standard.string(forKey: "ignitionMode") ?? "full",
+            "ignitionSpeed": UserDefaults.standard.string(forKey: "ignitionSpeed") ?? "standard",
+            "ignitionTheme": UserDefaults.standard.string(forKey: "ignitionTheme") ?? "orbital",
+            "ignitionSpotlight": (UserDefaults.standard.object(forKey: "ignitionSpotlight") as? Double) ?? 1.0,
+            "ignitionParticles": (UserDefaults.standard.object(forKey: "ignitionParticles") as? Double) ?? 0.65,
+            "ignitionVolume": (UserDefaults.standard.object(forKey: "ignitionVolume") as? Double) ?? 0.72,
+            "vinyl3DStyle": UserDefaults.standard.string(forKey: "vinyl3DStyle") ?? "arcane",
+            "vinyl3DScale": (UserDefaults.standard.object(forKey: "spaceVinylScale") as? Double) ?? 1.0,
+            "vinyl3DSpinSpeed": (UserDefaults.standard.object(forKey: "vinyl3DSpinSpeed") as? Double) ?? 1.0,
+            "vinyl3DParticles": (UserDefaults.standard.object(forKey: "vinyl3DParticles") as? Bool) ?? true,
+            "vinyl3DShowRings": (UserDefaults.standard.object(forKey: "vinyl3DShowRings") as? Bool) ?? true,
+            "vinyl3DGlow": (UserDefaults.standard.object(forKey: "vinyl3DGlow") as? Double) ?? 1.0,
+            "hasCustomBg": CustomBackgroundStore.exists,
+            "customBgVersion": UserDefaults.standard.integer(forKey: "crystal.customBgVersion"),
+            "bgPreset": UserDefaults.standard.string(forKey: "crystal.bgPreset") ?? (CustomBackgroundStore.exists ? "custom" : "none"),
+            "bgBlur": (UserDefaults.standard.object(forKey: "crystal.bgBlur") as? Double) ?? (LegacyMacPerf.isSimplifiedActive ? 4 : 18),
+            "bgDim": (UserDefaults.standard.object(forKey: "crystal.bgDim") as? Double) ?? 55,
+            "particleStyle": UserDefaults.standard.string(forKey: "crystal.particleStyle") ?? (LegacyMacPerf.isSimplifiedActive ? "off" : "starlight"),
+            "particleDensity": (UserDefaults.standard.object(forKey: "crystal.particleDensity") as? Double) ?? 1.0,
+            "particleSpeed": (UserDefaults.standard.object(forKey: "crystal.particleSpeed") as? Double) ?? 1.0,
+            "particleAudioReactive": (UserDefaults.standard.object(forKey: "crystal.particleAudioReactive") as? Bool) ?? !LegacyMacPerf.isSimplifiedActive,
+            "macOSMajorVersion": LegacyMacPerf.majorVersion,
+            "macOSVersionLabel": LegacyMacPerf.versionLabel,
+            "isLegacyMacOS": LegacyMacPerf.isLegacyMacOS,
+            "legacyPerfMode": LegacyMacPerf.mode,
+            "legacyPerfActive": LegacyMacPerf.isSimplifiedActive,
+            "autoPauseOnDisconnect": (UserDefaults.standard.object(forKey: "crystal.autoPauseOnDisconnect") as? Bool) ?? true,
+            "autoPauseOnSleep": (UserDefaults.standard.object(forKey: "crystal.autoPauseOnSleep") as? Bool) ?? true,
+            "showMenuBarStatus": (UserDefaults.standard.object(forKey: "crystal.showMenuBarStatus") as? Bool) ?? true,
+            "trackpadSwipeEnabled": (UserDefaults.standard.object(forKey: "crystal.trackpadSwipeEnabled") as? Bool) ?? true,
+            "pinchToTheater": (UserDefaults.standard.object(forKey: "crystal.pinchToTheater") as? Bool) ?? true,
+            "skipInterval": (UserDefaults.standard.double(forKey: "crystal.skipInterval") >= 5 ? UserDefaults.standard.double(forKey: "crystal.skipInterval") : 15),
         ]
         if let statusMsg {
             payload["statusMessage"] = statusMsg
@@ -1683,19 +2201,20 @@ struct CrystalWebHostRoot: View {
 
     @ViewBuilder
     private var mainStage: some View {
-        let showOnlineSource = online.showSource && !bridge.showVinyl3D
+        let showOnlineSource = online.showSource
         ZStack(alignment: .bottom) {
             // Hidden or expandable WebKit playback surface for QQ Music / NetEase real audio.
-            // Keep behind CrystalWebView with desktop bounds when hidden so it never intercepts
-            // clicks/drags on the bottom seek bar while keeping QQ Music's desktop player active.
-            if let webView = online.webView {
+            // IMPORTANT: Keep real non-zero geometry (960x600) without 0x0 clipping even when
+            // hidden behind the opaque stage, so macOS WebKit never throttles JS/React hydration
+            // or media decoding inside the background deck.
+            if online.webView != nil || online.preloadWebView != nil {
                 VStack(spacing: 0) {
                     if showOnlineSource {
                         HStack {
-                            Text("平台播放页（登录后即可继续播放）")
+                            Text(tr("平台播放页（登录或确认后即可继续播放）", "Platform Player (Sign in or start playback here)"))
                                 .font(.system(size: 12, weight: .semibold))
                             Spacer()
-                            Button("收起") { online.showSource = false }
+                            Button(tr("收起", "Hide")) { online.showSource = false }
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.small)
                         }
@@ -1703,20 +2222,21 @@ struct CrystalWebHostRoot: View {
                         .padding(.vertical, 8)
                         .background(.ultraThinMaterial)
                     }
-                    OnlineSurface(webView: webView, interactive: showOnlineSource)
-                        .frame(width: showOnlineSource ? nil : 960, height: showOnlineSource ? 320 : 600)
-                        .opacity(showOnlineSource ? 1 : 0.01)
+                    OnlineDeckSurface(
+                        activeWebView: online.webView,
+                        preloadWebView: online.preloadWebView,
+                        interactive: showOnlineSource
+                    )
+                        .frame(width: showOnlineSource ? nil : 960, height: showOnlineSource ? 380 : 600)
+                        .opacity(showOnlineSource ? 1 : 0.02)
                         .allowsHitTesting(showOnlineSource)
+                        .accessibilityHidden(!showOnlineSource)
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .padding(showOnlineSource ? 18 : 0)
-                .frame(
-                    width: showOnlineSource ? nil : 0,
-                    height: showOnlineSource ? nil : 0,
-                    alignment: .topLeading
-                )
-                .clipped()
-                .zIndex(showOnlineSource ? 12 : -1)
+                .shadow(color: showOnlineSource ? .black.opacity(0.45) : .clear, radius: 24, y: 10)
+                .allowsHitTesting(showOnlineSource)
+                .zIndex(showOnlineSource ? 35 : -1)
             }
 
             GeometryReader { proxy in
@@ -1731,6 +2251,20 @@ struct CrystalWebHostRoot: View {
                 ZStack {
                     Color(red: 0.031, green: 0.035, blue: 0.071)
                         .ignoresSafeArea()
+                    if let bgImg = CustomBackgroundStore.loadImage() {
+                        let bgBlur = (UserDefaults.standard.object(forKey: "crystal.bgBlur") as? Double) ?? 18.0
+                        let bgDim = (UserDefaults.standard.object(forKey: "crystal.bgDim") as? Double) ?? 55.0
+                        GeometryReader { bgGeo in
+                            Image(nsImage: bgImg)
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                                .frame(width: bgGeo.size.width, height: bgGeo.size.height)
+                                .clipped()
+                                .blur(radius: bgBlur * 0.65)
+                                .overlay(Color.black.opacity(min(0.88, max(0.20, bgDim / 100.0))))
+                        }
+                        .ignoresSafeArea()
+                    }
                     RadialGradient(
                         colors: [
                             Color(red: 0.42, green: 0.30, blue: 0.90).opacity(0.28),
@@ -1784,6 +2318,24 @@ private struct CrystalHostSyncModifier: ViewModifier {
                 }
                 CrystalDesktopCenter.shared.toggleImmersive = { [weak weakBridge] in
                     weakBridge?.sendCommand("immersive")
+                }
+                CrystalDesktopCenter.shared.setImmersive = { [weak weakBridge] enter in
+                    weakBridge?.sendCommand(enter ? "enterImmersive" : "exitImmersive")
+                }
+                CrystalDesktopCenter.shared.onBridgeTransport = { [weak weakBridge] action in
+                    weakBridge?.triggerNativeTransport(action)
+                }
+                CrystalDesktopCenter.shared.onPlaybackStateChanged = { [weak weakBridge] in
+                    weakBridge?.pushPlaybackTick(force: true)
+                }
+                CrystalDesktopCenter.shared.onAudioDevicesChanged = { [weak weakBridge] notice in
+                    weakBridge?.pushLibrarySync()
+                    if let notice, !notice.isEmpty {
+                        weakBridge?.pushNotice(notice)
+                    }
+                }
+                CrystalDesktopCenter.shared.isVinyl3DActive = { [weak weakBridge] in
+                    weakBridge?.showVinyl3D ?? false
                 }
                 weakBridge.onOpenService = onOpenService
                 weakBridge.onOpenApple = onOpenApple

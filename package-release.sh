@@ -33,28 +33,29 @@ trap cleanup_dmg EXIT
 ditto "$APP_NAME.app" "$STAGE_DIR/$APP_NAME.app"
 ln -s /Applications "$STAGE_DIR/Applications"
 
+VERSIONED_ZIP="$OUT_DIR/${APP_NAME}-v${VERSION}-macos-${ARCH}.zip"
+LATEST_ZIP="$OUT_DIR/${APP_NAME}-macos-${ARCH}.zip"
+print "Creating ZIP archive for fast in-app auto-updates..."
+ditto -c -k --sequesterRsrc --keepParent "$APP_NAME.app" "$VERSIONED_ZIP"
+cp -f "$VERSIONED_ZIP" "$LATEST_ZIP"
+
 VERSIONED_DMG="$OUT_DIR/${APP_NAME}-v${VERSION}-macos-${ARCH}.dmg"
 LATEST_DMG="$OUT_DIR/${APP_NAME}-macos-${ARCH}.dmg"
 
 print "Creating writable disk image for custom installer layout..."
-hdiutil create \
+if hdiutil create \
   -volname "$APP_NAME $VERSION" \
   -srcfolder "$STAGE_DIR" \
   -ov \
   -format UDRW \
-  "$RW_DMG"
+  "$RW_DMG"; then
+  MOUNT_POINT="$(hdiutil attach -readwrite -noverify -noautoopen "$RW_DMG" | sed -n 's|.*\(/Volumes/.*\)|\1|p' | tail -1)"
+  if [[ -n "$MOUNT_POINT" && -d "$MOUNT_POINT" ]]; then
+    mkdir -p "$MOUNT_POINT/.background"
+    cp "Resources/dmg-background-light.png" "$MOUNT_POINT/.background/background.png"
 
-MOUNT_POINT="$(hdiutil attach -readwrite -noverify -noautoopen "$RW_DMG" | sed -n 's|.*\(/Volumes/.*\)|\1|p' | tail -1)"
-if [[ -z "$MOUNT_POINT" || ! -d "$MOUNT_POINT" ]]; then
-  print -u2 "Could not mount writable disk image."
-  exit 1
-fi
-
-mkdir -p "$MOUNT_POINT/.background"
-cp "Resources/dmg-background-light.png" "$MOUNT_POINT/.background/background.png"
-
-print "Applying Finder layout..."
-if ! osascript <<APPLESCRIPT
+    print "Applying Finder layout..."
+    if ! osascript <<APPLESCRIPT
 tell application "Finder"
   tell disk "$APP_NAME $VERSION"
     open
@@ -77,46 +78,51 @@ tell application "Finder"
   end tell
 end tell
 APPLESCRIPT
-then
-  print -u2 "Warning: Finder layout failed; continuing with a plain window."
+    then
+      print -u2 "Warning: Finder layout failed; continuing with a plain window."
+    fi
+
+    sleep 1
+    cp "Resources/AppIcon.icns" "$MOUNT_POINT/.VolumeIcon.icns"
+    if command -v SetFile >/dev/null 2>&1; then
+      SetFile -a C "$MOUNT_POINT" || true
+    fi
+
+    sync
+    hdiutil detach "$MOUNT_POINT" >/dev/null
+    MOUNT_POINT=""
+
+    print "Compressing disk image..."
+    hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$VERSIONED_DMG"
+
+    if [[ "$SIGN_IDENTITY" != "-" ]]; then
+      print "Signing disk image with Developer ID..."
+      codesign --force --timestamp --sign "$SIGN_IDENTITY" "$VERSIONED_DMG"
+    fi
+
+    if [[ -n "${APPLE_ID:-}" && -n "${APPLE_TEAM_ID:-}" && -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]]; then
+      print "Submitting DMG for Apple notarization..."
+      xcrun notarytool submit "$VERSIONED_DMG" \
+        --apple-id "$APPLE_ID" \
+        --team-id "$APPLE_TEAM_ID" \
+        --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+        --wait
+      xcrun stapler staple "$VERSIONED_DMG"
+      xcrun stapler validate "$VERSIONED_DMG"
+    fi
+
+    cp -f "$VERSIONED_DMG" "$LATEST_DMG"
+  else
+    print -u2 "Warning: Could not mount writable disk image; continuing with ZIP artifacts."
+  fi
+else
+  print -u2 "Warning: hdiutil unavailable in current environment; continuing with ZIP artifacts."
 fi
-
-# Set the mounted-volume icon after Finder has closed the window; Finder otherwise
-# consumes and removes .VolumeIcon.icns before the layout is written to disk.
-sleep 1
-cp "Resources/AppIcon.icns" "$MOUNT_POINT/.VolumeIcon.icns"
-if command -v SetFile >/dev/null 2>&1; then
-  SetFile -a C "$MOUNT_POINT" || true
-fi
-
-sync
-hdiutil detach "$MOUNT_POINT" >/dev/null
-MOUNT_POINT=""
-
-print "Compressing disk image..."
-hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$VERSIONED_DMG"
-
-if [[ "$SIGN_IDENTITY" != "-" ]]; then
-  print "Signing disk image with Developer ID..."
-  codesign --force --timestamp --sign "$SIGN_IDENTITY" "$VERSIONED_DMG"
-fi
-
-if [[ -n "${APPLE_ID:-}" && -n "${APPLE_TEAM_ID:-}" && -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]]; then
-  print "Submitting DMG for Apple notarization..."
-  xcrun notarytool submit "$VERSIONED_DMG" \
-    --apple-id "$APPLE_ID" \
-    --team-id "$APPLE_TEAM_ID" \
-    --password "$APPLE_APP_SPECIFIC_PASSWORD" \
-    --wait
-  xcrun stapler staple "$VERSIONED_DMG"
-  xcrun stapler validate "$VERSIONED_DMG"
-fi
-
-cp -f "$VERSIONED_DMG" "$LATEST_DMG"
 
 (
   cd "$OUT_DIR"
-  shasum -a 256 "$(basename "$VERSIONED_DMG")" "$(basename "$LATEST_DMG")" > SHA256SUMS.txt
+  FILES=(*.dmg(N) *.zip(N))
+  shasum -a 256 "${FILES[@]}" > SHA256SUMS.txt
 )
 
 print "Release artifacts ready in $OUT_DIR:"

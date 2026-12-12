@@ -2,7 +2,6 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { ArrowReloadHorizontalIcon, SparklesIcon } from '@hugeicons/core-free-icons'
 import { memo } from 'react'
 
-import { FeatureGuide } from '@/components/FeatureGuide'
 import { RefractionGrid } from '@/components/RefractionGrid'
 import { GlassButton, GlassCard } from '@/components/liquid-glass'
 import { Switch } from '@/components/liquid-glass/controls/Switch'
@@ -32,7 +31,7 @@ export const ServicesView = memo(function ServicesView({
   onToggleConnection,
   onRefreshService,
   onToggleAutoSync,
-  onOpenGuide,
+  onOpenGuide: _onOpenGuide,
   accent,
   showGrid,
 }: ServicesViewProps) {
@@ -40,27 +39,32 @@ export const ServicesView = memo(function ServicesView({
     <section className="relative flex min-h-0 flex-col gap-6 overflow-auto px-8 pt-2 pb-6">
       {showGrid && <RefractionGrid className="absolute top-0 left-1/2 -z-10 -translate-x-1/2" />}
 
-      {/* Concentric outer wrapper (32px = 28px GlassCard + 4px padding) */}
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+      {/* Flagship Service Cards */}
+      <div data-tour="tour-svc-cards" className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {services.map((svc) => (
-          <div key={svc.id} className="relative isolate rounded-[32px] p-1">
+          <div key={svc.id} className="group relative isolate rounded-[30px] p-1 transition-transform duration-200 hover:-translate-y-0.5">
             <div
               aria-hidden
-              className="pointer-events-none absolute inset-0 -z-10 rounded-[32px]"
+              className="pointer-events-none absolute inset-0 -z-10 rounded-[30px] opacity-85 transition-opacity duration-300 group-hover:opacity-100"
               style={{ background: svc.auraGradient }}
             />
-            <GlassCard className="flex flex-col justify-between gap-4 p-5">
+            <GlassCard className="flex flex-col justify-between gap-4 border border-white/14 p-5 shadow-[0_16px_40px_rgba(0,0,0,0.28)]">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2.5">
-                    <h3 className="truncate text-[16px] font-bold">{svc.name}</h3>
+                    <span
+                      className={`size-2 shrink-0 rounded-full ${
+                        svc.connected ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]' : 'bg-white/25'
+                      }`}
+                    />
+                    <h3 className="truncate text-[16px] font-bold tracking-tight">{svc.name}</h3>
                     <span
                       className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-white/20 px-2.5 py-0.5 text-[11px] font-semibold tracking-wide shadow-sm ${svc.badgeClass}`}
                     >
                       {svc.badge}
                     </span>
                   </div>
-                  <p className="mt-1 truncate text-[13px] opacity-70">{svc.subtitle}</p>
+                  <p className="mt-1.5 truncate text-[12.5px] opacity-70">{svc.subtitle}</p>
                 </div>
 
                 <Switch
@@ -73,8 +77,8 @@ export const ServicesView = memo(function ServicesView({
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-3 pt-1">
-                <span className="text-[12px] font-medium opacity-65">{svc.tracksCount}</span>
+              <div className="flex items-center justify-between gap-3 border-t border-white/[0.08] pt-3">
+                <span className="text-[12px] font-medium opacity-65 tabular-nums">{svc.tracksCount}</span>
 
                 <div className="flex items-center gap-2">
                   {svc.connected && (
@@ -105,11 +109,11 @@ export const ServicesView = memo(function ServicesView({
         ))}
       </div>
 
-      {/* Expandable Service & Decoding Strategy GlassAccordion (variant="tiles") */}
-      <div className="relative isolate rounded-[32px] p-2">
+      {/* Expandable Service & Decoding Strategy GlassAccordion */}
+      <div data-tour="tour-svc-accordions" className="relative isolate rounded-[30px] p-2">
         <div
           aria-hidden
-          className="pointer-events-none absolute inset-0 -z-10 rounded-[32px]"
+          className="pointer-events-none absolute inset-0 -z-10 rounded-[30px]"
           style={{
             background: `radial-gradient(ellipse at 30% 45%, ${accent.primaryAura}, transparent 60%), radial-gradient(ellipse at 78% 60%, ${accent.secondaryAura}, transparent 62%)`,
           }}
@@ -156,39 +160,6 @@ export const ServicesView = memo(function ServicesView({
           </GlassAccordionItem>
         </GlassAccordion>
       </div>
-
-      <FeatureGuide
-        lang={lang}
-        title={t(lang, '什么是「音乐服务与多平台同步」？', 'What is Music Services Sync?')}
-        summary={t(
-          lang,
-          '统一连接 QQ 音乐、网易云音乐、Apple Music 与本地曲库，一键拉取个人歌单。',
-          'Connect QQ Music, NetEase Cloud Music, Apple Music, and local folders in one unified sync center.',
-        )}
-        whatItIs={t(
-          lang,
-          '音乐服务页负责管理各大平台账号授权状态，并在本机安全同步您的个人歌单、红心收藏与高清专辑封面。',
-          'Music Services manages platform sign-in sessions and syncs your personal playlists, tracks, and high-res covers locally.',
-        )}
-        steps={
-          lang === 'en'
-            ? [
-                'Click "Connect" on a service card to sign in via its official web window or authorize local access.',
-                'Enable the top-right switch on connected cards to auto-refresh playlists on launch.',
-                'Click "Sync" anytime after adding new favorites online to pull updates into Home & Library.',
-              ]
-            : [
-                '在对应平台卡片点击「立即接入」，于弹出的官方登录窗口完成账号授权或选择本地文件夹。',
-                '打开卡片右上角的开关，可在每次启动应用时自动对齐最新云端歌单。',
-                '新增喜欢歌曲后，点击「同步」即可立即刷新主页轮盘与资料库曲目列表。',
-              ]
-        }
-        tips={[
-          t(lang, '仅本机保存会话，绝不上传密码', 'Local Session Only'),
-          t(lang, '支持多平台歌单秒切', 'Multi-Platform Switching'),
-        ]}
-        onOpenFullGuide={onOpenGuide}
-      />
     </section>
   )
 })

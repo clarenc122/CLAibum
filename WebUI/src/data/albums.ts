@@ -4,11 +4,12 @@ export type PlaylistOption = {
   count: number
 }
 
-export type ThemeAccentKey = 'violet' | 'sapphire' | 'aurora'
+export type ThemeAccentKey = 'violet' | 'sapphire' | 'aurora' | 'rose' | 'amber' | 'emerald'
 
 export type ThemeAccent = {
   key: ThemeAccentKey
   label: string
+  labelEn: string
   hex: string
   buttonBgClass: string
   badgeBgClass: string
@@ -21,6 +22,7 @@ export const THEME_ACCENTS: Record<ThemeAccentKey, ThemeAccent> = {
   violet: {
     key: 'violet',
     label: '紫晶靛蓝',
+    labelEn: 'Violet',
     hex: '#8b5cf6',
     buttonBgClass: 'bg-violet-600 text-white',
     badgeBgClass: 'bg-violet-600 text-white',
@@ -31,6 +33,7 @@ export const THEME_ACCENTS: Record<ThemeAccentKey, ThemeAccent> = {
   sapphire: {
     key: 'sapphire',
     label: '曜石钴蓝',
+    labelEn: 'Sapphire',
     hex: '#0ea5e9',
     buttonBgClass: 'bg-sky-600 text-white',
     badgeBgClass: 'bg-sky-600 text-white',
@@ -41,12 +44,46 @@ export const THEME_ACCENTS: Record<ThemeAccentKey, ThemeAccent> = {
   aurora: {
     key: 'aurora',
     label: '极光青紫',
+    labelEn: 'Aurora',
     hex: '#a855f7',
     buttonBgClass: 'bg-purple-600 text-white',
     badgeBgClass: 'bg-teal-600 text-white',
     primaryAura: 'rgba(168, 85, 247, 0.46)',
     secondaryAura: 'rgba(45, 212, 191, 0.34)',
     horizonAura: 'rgba(139, 92, 246, 0.34)',
+  },
+  rose: {
+    key: 'rose',
+    label: '星云玫红',
+    labelEn: 'Rose',
+    hex: '#f43f5e',
+    buttonBgClass: 'bg-rose-600 text-white',
+    badgeBgClass: 'bg-rose-600 text-white',
+    primaryAura: 'rgba(244, 63, 94, 0.42)',
+    secondaryAura: 'rgba(168, 85, 247, 0.30)',
+    horizonAura: 'rgba(225, 29, 72, 0.32)',
+  },
+  amber: {
+    key: 'amber',
+    label: '日落琥珀',
+    labelEn: 'Amber',
+    hex: '#f59e0b',
+    buttonBgClass: 'bg-amber-600 text-white',
+    badgeBgClass: 'bg-amber-600 text-white',
+    primaryAura: 'rgba(245, 158, 11, 0.40)',
+    secondaryAura: 'rgba(244, 63, 94, 0.26)',
+    horizonAura: 'rgba(217, 119, 6, 0.30)',
+  },
+  emerald: {
+    key: 'emerald',
+    label: '森林翡翠',
+    labelEn: 'Emerald',
+    hex: '#10b981',
+    buttonBgClass: 'bg-emerald-600 text-white',
+    badgeBgClass: 'bg-emerald-600 text-white',
+    primaryAura: 'rgba(16, 185, 129, 0.42)',
+    secondaryAura: 'rgba(14, 165, 233, 0.28)',
+    horizonAura: 'rgba(5, 150, 105, 0.32)',
   },
 }
 

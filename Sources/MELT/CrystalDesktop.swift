@@ -1,4 +1,5 @@
 import AppKit
+import CoreAudio
 import MediaPlayer
 import SwiftUI
 
@@ -14,9 +15,99 @@ private func nowPlayingArtwork(_ image: NSImage) -> MPMediaItemArtwork {
     }
 }
 
+/// CoreAudio device helpers for hot-plug detection, headphone unplug detection,
+/// and human-readable output device names.
+private enum MacAudioMonitorHelper {
+    static func defaultOutputDeviceID() -> AudioDeviceID {
+        var id = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &id) == noErr else {
+            return AudioDeviceID(kAudioObjectUnknown)
+        }
+        return id
+    }
+
+    static func stringProperty(deviceID: AudioDeviceID, selector: AudioObjectPropertySelector) -> String? {
+        guard deviceID != kAudioObjectUnknown else { return nil }
+        var addr = AudioObjectPropertyAddress(
+            mSelector: selector,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var cfStr: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, &cfStr) == noErr else { return nil }
+        return cfStr?.takeRetainedValue() as String?
+    }
+
+    static func transportType(deviceID: AudioDeviceID) -> UInt32 {
+        guard deviceID != kAudioObjectUnknown else { return 0 }
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var transport: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, &transport) == noErr else { return 0 }
+        return transport
+    }
+
+    static func allOutputDeviceUIDs() -> Set<String> {
+        var devAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var dataSize: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &devAddr, 0, nil, &dataSize) == noErr,
+              dataSize > 0 else { return [] }
+        let count = Int(dataSize) / MemoryLayout<AudioDeviceID>.size
+        var ids = [AudioDeviceID](repeating: 0, count: count)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &devAddr, 0, nil, &dataSize, &ids) == noErr else {
+            return []
+        }
+        var uids = Set<String>()
+        for id in ids {
+            var streamAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyStreams,
+                mScope: kAudioObjectPropertyScopeOutput,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            var streamSize: UInt32 = 0
+            guard AudioObjectGetPropertyDataSize(id, &streamAddr, 0, nil, &streamSize) == noErr,
+                  streamSize > 0 else { continue }
+            if let uid = stringProperty(deviceID: id, selector: kAudioDevicePropertyDeviceUID), !uid.isEmpty {
+                uids.insert(uid)
+            }
+        }
+        return uids
+    }
+
+    static func isExternalHeadphoneLike(deviceID: AudioDeviceID, name: String) -> Bool {
+        let t = transportType(deviceID: deviceID)
+        if t == kAudioDeviceTransportTypeBluetooth || t == kAudioDeviceTransportTypeBluetoothLE || t == kAudioDeviceTransportTypeUSB {
+            return true
+        }
+        let lower = name.lowercased()
+        return lower.contains("airpods") || lower.contains("headphone") || lower.contains("ear") || lower.contains("耳机") || lower.contains("beats")
+    }
+
+    static func isBuiltInSpeaker(deviceID: AudioDeviceID, name: String) -> Bool {
+        let t = transportType(deviceID: deviceID)
+        let lower = name.lowercased()
+        return t == kAudioDeviceTransportTypeBuiltIn && (lower.contains("speaker") || lower.contains("扬声器"))
+    }
+}
+
 /// One place where the native desktop shell — menu bar live activity, media
-/// keys and trackpad paging — talks to whichever playback engine owns the
-/// sound right now. The WebUI remains the face; this is the Mac body around it.
+/// keys, CoreAudio device hot-plug, volume controls, and trackpad gestures —
+/// talks to whichever playback engine owns the sound right now.
 @MainActor
 final class CrystalDesktopCenter: NSObject {
     static let shared = CrystalDesktopCenter()
@@ -29,63 +120,126 @@ final class CrystalDesktopCenter: NSObject {
     var navigate: ((Int) -> Void)?
     /// Set by the WebUI host: steps the Cover Flow album by ±1 (home only).
     var stepAlbum: ((Int) -> Void)?
-    /// Set by the WebUI host: streams a horizontal trackpad delta to the home
-    /// Cover Flow so it follows the fingers, then settles once the gesture ends.
+    /// Set by the WebUI host: streams a horizontal trackpad delta to the WebUI
+    /// (Home Cover Flow scrub, Theater/Vinyl track switch, or page flip).
     var albumScroll: ((CGFloat, Bool) -> Void)?
     /// Set by the app shell.
     var toggleImmersive: (() -> Void)?
+    /// Set by the WebUI host: explicitly enter or exit immersive theater (pinch gesture).
+    var setImmersive: ((Bool) -> Void)?
+    /// Set by the WebUI host: handles transport fallback when no engine has started yet.
+    var onBridgeTransport: ((String) -> Void)?
+    /// Set by the WebUI host: push immediate playback tick after native media key / volume change.
+    var onPlaybackStateChanged: (() -> Void)?
+    /// Set by the WebUI host: notify UI when macOS audio output devices change.
+    var onAudioDevicesChanged: ((String?) -> Void)?
+    /// Set by the WebUI host: returns true when 3D Vinyl Room is covering the window.
+    var isVinyl3DActive: (() -> Bool)?
 
     // MARK: Menu bar
 
     private var statusItem: NSStatusItem?
     private var lastMenuSignature = ""
-
-    // Floating live-activity capsule pinned under the menu bar.
-    private var activityPanel: NSPanel?
-    private var activityTitle: NSTextField?
-    private var activityTime: NSTextField?
-    private var activityPlay: NSButton?
+    private var lastNonZeroVolume: Double = 0.74
 
     // MARK: Input monitors
 
     private var scrollMonitor: Any?
+    private var magnifyMonitor: Any?
     private var keyMonitor: Any?
     private var scrollEndWork: DispatchWorkItem?
     private var scrollGestureActive = false
     private var scrollGestureCommitted = false
     private var lastPageFlip = Date.distantPast
+    private var magnifyAccum: CGFloat = 0
+    private var lastMagnifyTrigger = Date.distantPast
+
+    // MARK: Audio & Workspace observers
+
+    private var audioListenersInstalled = false
+    private var lastDefaultDeviceID: AudioDeviceID = AudioDeviceID(kAudioObjectUnknown)
+    private var lastDefaultDeviceName: String = ""
+    private var sleepObserver: NSObjectProtocol?
+    private var wakeObserver: NSObjectProtocol?
 
     func attach(player: Player) {
         self.player = player
         installMenuBarIfNeeded()
         installMediaKeysIfNeeded()
         installInputMonitorsIfNeeded()
+        installAudioDeviceListenersIfNeeded()
+        installSleepWakeObserversIfNeeded()
         startClock()
+    }
+
+    /// Called by Player.publish() so CrystalDesktopCenter remains the single
+    /// authoritative MPNowPlayingInfoCenter publisher (keeping cover art intact).
+    func notifyPlaybackUpdated() {
+        refresh(force: true)
     }
 
     // MARK: - Transport
 
     private var appleActive: Bool { apple.active }
     private var onlineActive: Bool { online.active }
+    private var anyEngineHasTrack: Bool {
+        appleActive || onlineActive || player?.current != nil || !(player?.queue.isEmpty ?? true)
+    }
 
-    private var now: (engine: String, title: String, artist: String, playing: Bool, progress: Double, duration: Double, artworkData: Data?, artworkURL: URL?) {
+    private var now: (engine: String, title: String, artist: String, album: String, playing: Bool, progress: Double, duration: Double, artworkData: Data?, artworkURL: URL?) {
         if appleActive, let song = apple.currentSong {
-            return ("apple", song.title, song.artist, apple.playing, apple.progress, apple.duration, nil, nil)
+            return ("apple", song.title, song.artist, song.album, apple.playing, apple.progress, apple.duration, apple.artworkData(for: song.id), nil)
         }
         if onlineActive, let song = online.current {
-            return ("online", song.title, song.artist, online.playing, online.progress, online.duration,
+            return ("online", song.title, song.artist, song.album, online.playing, online.progress, online.duration,
                     nil, online.artwork[song.id])
         }
         let track = player?.current
         return ("local", track?.title ?? tr("尚未播放", "Nothing playing"),
-                track?.artist ?? "CRYSTAL", player?.playing ?? false,
+                track?.artist ?? "CLAibum", track?.album ?? "CLAibum",
+                player?.playing ?? false,
                 player?.progress ?? 0, player?.duration ?? 0, track?.artwork, nil)
     }
 
+    var currentVolume: Double {
+        if appleActive { return apple.volume }
+        if onlineActive { return online.volume }
+        return player?.volume ?? 0.8
+    }
+
+    func setVolume(_ value: Double) {
+        let clamped = min(1.0, max(0.0, value))
+        if clamped > 0.01 { lastNonZeroVolume = clamped }
+        player?.volume = clamped
+        online.setVolume(clamped)
+        apple.setVolume(clamped)
+        onPlaybackStateChanged?()
+        refresh(force: true)
+    }
+
+    func adjustVolume(delta: Double) {
+        setVolume(currentVolume + delta)
+    }
+
+    func toggleMute() {
+        if currentVolume > 0.01 {
+            lastNonZeroVolume = currentVolume
+            setVolume(0)
+        } else {
+            setVolume(max(0.15, lastNonZeroVolume))
+        }
+    }
+
     func play() {
+        if !anyEngineHasTrack {
+            onBridgeTransport?("togglePlay")
+            refresh(force: true)
+            return
+        }
         if appleActive { if !apple.playing { apple.toggle() } }
         else if onlineActive { if !online.playing { online.toggle() } }
         else { player?.resume() }
+        onPlaybackStateChanged?()
         refresh(force: true)
     }
 
@@ -93,29 +247,48 @@ final class CrystalDesktopCenter: NSObject {
         if appleActive { apple.pause() }
         else if onlineActive { online.pause() }
         else { player?.pause() }
+        onPlaybackStateChanged?()
         refresh(force: true)
     }
 
     func playPause() {
+        if !anyEngineHasTrack {
+            onBridgeTransport?("togglePlay")
+            refresh(force: true)
+            return
+        }
         if appleActive { apple.toggle() }
         else if onlineActive { online.toggle() }
         else { player?.toggle() }
+        onPlaybackStateChanged?()
         refresh(force: true)
     }
 
     func next() {
+        if !anyEngineHasTrack {
+            onBridgeTransport?("next")
+            refresh(force: true)
+            return
+        }
         guard let player else { return }
         if appleActive { apple.skip(1, localPlayer: player) }
         else if onlineActive { online.skip(1, local: player) }
         else { player.next() }
+        onPlaybackStateChanged?()
         refresh(force: true)
     }
 
     func previous() {
+        if !anyEngineHasTrack {
+            onBridgeTransport?("prev")
+            refresh(force: true)
+            return
+        }
         guard let player else { return }
         if appleActive { apple.skip(-1, localPlayer: player) }
         else if onlineActive { online.skip(-1, local: player) }
         else { player.previous() }
+        onPlaybackStateChanged?()
         refresh(force: true)
     }
 
@@ -123,7 +296,14 @@ final class CrystalDesktopCenter: NSObject {
         if appleActive { apple.seek(seconds) }
         else if onlineActive { online.seek(seconds) }
         else { player?.seek(seconds) }
+        onPlaybackStateChanged?()
         refresh(force: true)
+    }
+
+    func skipBy(_ deltaSeconds: Double) {
+        let info = now
+        let target = max(0, min(info.duration > 0 ? info.duration : info.progress + deltaSeconds, info.progress + deltaSeconds))
+        seek(to: target)
     }
 
     func flipPage(_ step: Int) {
@@ -132,9 +312,91 @@ final class CrystalDesktopCenter: NSObject {
         navigate?(step)
     }
 
+    // MARK: - CoreAudio Hot-Plug & Sleep/Wake
+
+    private func installAudioDeviceListenersIfNeeded() {
+        guard !audioListenersInstalled else { return }
+        audioListenersInstalled = true
+
+        let defaultID = MacAudioMonitorHelper.defaultOutputDeviceID()
+        lastDefaultDeviceID = defaultID
+        lastDefaultDeviceName = MacAudioMonitorHelper.stringProperty(deviceID: defaultID, selector: kAudioObjectPropertyName) ?? ""
+
+        let systemObject = AudioObjectID(kAudioObjectSystemObject)
+        var defaultAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        AudioObjectAddPropertyListenerBlock(systemObject, &defaultAddr, DispatchQueue.main) { [weak self] _, _ in
+            Task { @MainActor in self?.handleAudioHardwareChange(defaultChanged: true) }
+        }
+
+        var devicesAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        AudioObjectAddPropertyListenerBlock(systemObject, &devicesAddr, DispatchQueue.main) { [weak self] _, _ in
+            Task { @MainActor in self?.handleAudioHardwareChange(defaultChanged: false) }
+        }
+    }
+
+    private func handleAudioHardwareChange(defaultChanged: Bool) {
+        let newDefaultID = MacAudioMonitorHelper.defaultOutputDeviceID()
+        let newDefaultName = MacAudioMonitorHelper.stringProperty(deviceID: newDefaultID, selector: kAudioObjectPropertyName) ?? ""
+
+        // If the user explicitly pinned an output device that was just unplugged,
+        // fall back cleanly to the macOS system default output so audio never goes silent.
+        if let pinnedUID = player?.outputDeviceUID, !pinnedUID.isEmpty {
+            let liveUIDs = MacAudioMonitorHelper.allOutputDeviceUIDs()
+            if !liveUIDs.contains(pinnedUID) {
+                UserDefaults.standard.set("", forKey: "audioOutputDeviceUID")
+                player?.outputDeviceUID = nil
+            }
+        }
+
+        var notice: String? = nil
+        if defaultChanged, newDefaultID != lastDefaultDeviceID, newDefaultID != kAudioObjectUnknown {
+            let wasHeadphones = MacAudioMonitorHelper.isExternalHeadphoneLike(deviceID: lastDefaultDeviceID, name: lastDefaultDeviceName)
+            let nowBuiltInSpeaker = MacAudioMonitorHelper.isBuiltInSpeaker(deviceID: newDefaultID, name: newDefaultName)
+            let pauseOnDisconnect = (UserDefaults.standard.object(forKey: "crystal.autoPauseOnDisconnect") as? Bool) ?? true
+            if pauseOnDisconnect && wasHeadphones && nowBuiltInSpeaker && now.playing {
+                pause()
+                notice = tr("耳机已断开，已自动暂停播放", "Headphones disconnected — playback paused")
+            } else if !newDefaultName.isEmpty {
+                notice = tr("音频输出已切换至 \(newDefaultName)", "Audio output switched to \(newDefaultName)")
+            }
+            lastDefaultDeviceID = newDefaultID
+            lastDefaultDeviceName = newDefaultName
+        }
+
+        onAudioDevicesChanged?(notice)
+    }
+
+    private func installSleepWakeObserversIfNeeded() {
+        guard sleepObserver == nil else { return }
+        let ws = NSWorkspace.shared.notificationCenter
+        sleepObserver = ws.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                let pauseOnSleep = (UserDefaults.standard.object(forKey: "crystal.autoPauseOnSleep") as? Bool) ?? true
+                guard pauseOnSleep, let self, self.now.playing else { return }
+                self.pause()
+            }
+        }
+        wakeObserver = ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                self?.onAudioDevicesChanged?(nil)
+                self?.refresh(force: true)
+            }
+        }
+    }
+
     // MARK: - Menu bar live activity
 
     private func installMenuBarIfNeeded() {
+        let visible = (UserDefaults.standard.object(forKey: "crystal.showMenuBarStatus") as? Bool) ?? true
+        guard visible else { return }
         guard statusItem == nil else { return }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
@@ -142,14 +404,32 @@ final class CrystalDesktopCenter: NSObject {
             button.imagePosition = .imageLeft
             button.imageScaling = .scaleProportionallyDown
             button.font = .systemFont(ofSize: 11, weight: .medium)
-            button.toolTip = tr("CRYSTAL 实时播放", "CRYSTAL now playing")
+            button.toolTip = tr("CLAibum 实时播放", "CLAibum now playing")
         }
-        NSLog("CRYSTAL status installed length=%d", Int(item.length))
         let menu = NSMenu()
         menu.delegate = self
         menu.autoenablesItems = false
         item.menu = menu
         statusItem = item
+    }
+
+    func setMenuBarVisible(_ visible: Bool) {
+        UserDefaults.standard.set(visible, forKey: "crystal.showMenuBarStatus")
+        if visible {
+            installMenuBarIfNeeded()
+            refresh(force: true)
+        } else if let item = statusItem {
+            NSStatusBar.system.removeStatusItem(item)
+            statusItem = nil
+        }
+    }
+
+    func setSkipInterval(_ seconds: Double) {
+        let clamped = max(5, min(60, seconds))
+        UserDefaults.standard.set(clamped, forKey: "crystal.skipInterval")
+        let center = MPRemoteCommandCenter.shared()
+        center.skipForwardCommand.preferredIntervals = [NSNumber(value: clamped)]
+        center.skipBackwardCommand.preferredIntervals = [NSNumber(value: clamped)]
     }
 
     private func statusAttributed(_ text: String) -> NSAttributedString {
@@ -175,82 +455,7 @@ final class CrystalDesktopCenter: NSObject {
             copy?.size = NSSize(width: 14, height: 14)
             return copy
         }
-        return NSImage(systemSymbolName: "waveform", accessibilityDescription: "CRYSTAL")
-    }
-
-    private func installActivityPanelIfNeeded() {
-        guard activityPanel == nil, let screen = NSScreen.main else { return }
-        let width: CGFloat = 340
-        let height: CGFloat = 46
-        let frame = NSRect(
-            x: screen.visibleFrame.maxX - width - 14,
-            y: screen.visibleFrame.maxY - height - 8,
-            width: width,
-            height: height
-        )
-        let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
-                            backing: .buffered, defer: false)
-        panel.isFloatingPanel = true
-        panel.level = .statusBar
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-        panel.backgroundColor = .clear
-        panel.isOpaque = false
-        panel.hasShadow = true
-        panel.hidesOnDeactivate = false
-
-        let glass = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
-        glass.wantsLayer = true
-        glass.layer?.backgroundColor = NSColor(red: 0.06, green: 0.045, blue: 0.12, alpha: 0.94).cgColor
-        glass.layer?.cornerRadius = height / 2
-        glass.layer?.masksToBounds = true
-        glass.layer?.borderWidth = 1
-        glass.layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
-
-        let icon = NSImageView(frame: NSRect(x: 14, y: 11, width: 24, height: 24))
-        icon.image = statusIcon()
-        icon.imageScaling = .scaleProportionallyUpOrDown
-        glass.addSubview(icon)
-
-        let title = NSTextField(labelWithString: tr("尚未播放", "Nothing playing"))
-        title.frame = NSRect(x: 46, y: 22, width: 176, height: 17)
-        title.font = .systemFont(ofSize: 12, weight: .semibold)
-        title.textColor = .white
-        title.lineBreakMode = .byTruncatingTail
-        glass.addSubview(title)
-        activityTitle = title
-
-        let time = NSTextField(labelWithString: "0:00 / 0:00")
-        time.frame = NSRect(x: 46, y: 7, width: 176, height: 14)
-        time.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
-        time.textColor = NSColor.white.withAlphaComponent(0.62)
-        glass.addSubview(time)
-        activityTime = time
-
-        func button(_ symbol: String, _ x: CGFloat, _ action: Selector) -> NSButton {
-            let b = NSButton(frame: NSRect(x: x, y: 11, width: 24, height: 24))
-            b.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-            b.isBordered = false
-            b.contentTintColor = .white
-            b.target = self
-            b.action = action
-            glass.addSubview(b)
-            return b
-        }
-        _ = button("backward.fill", 230, #selector(menuPrevious))
-        activityPlay = button("pause.fill", 262, #selector(menuToggle))
-        _ = button("forward.fill", 294, #selector(menuNext))
-
-        panel.contentView = glass
-        panel.orderFrontRegardless()
-        activityPanel = panel
-    }
-
-    private func refreshActivityPanel(_ info: (engine: String, title: String, artist: String, playing: Bool, progress: Double, duration: Double, artwork: Data?)) {
-        let elapsed = clockText(info.progress)
-        let total = clockText(info.duration)
-        activityTitle?.stringValue = info.title
-        activityTime?.stringValue = "\(elapsed) / \(total)  ·  \(info.artist)"
-        activityPlay?.image = NSImage(systemSymbolName: info.playing ? "pause.fill" : "play.fill", accessibilityDescription: nil)
+        return NSImage(systemSymbolName: "waveform", accessibilityDescription: "CLAibum")
     }
 
     private func startClock() {
@@ -264,8 +469,7 @@ final class CrystalDesktopCenter: NSObject {
     }
     private var clock: Timer?
 
-    // Remote cover handoff for the system Now Playing module. The module shows a
-    // generic speaker unless MPNowPlayingInfoCenter receives real artwork.
+    // Remote cover handoff for the system Now Playing module.
     private var nowPlayingArtworkURL: URL?
     private var nowPlayingArtworkTask: Task<Void, Never>?
 
@@ -276,41 +480,36 @@ final class CrystalDesktopCenter: NSObject {
     }
 
     private func refresh(force: Bool = false) {
-        guard let item = statusItem, let button = item.button else { return }
         let info = now
         let elapsed = clockText(info.progress)
         let total = clockText(info.duration)
-        let mark = info.playing ? "▶︎" : "❚❚"
-        let shortTitle = info.title.count > 18 ? String(info.title.prefix(18)) + "…" : info.title
-        button.image = nil
-        button.attributedTitle = statusAttributed("\(mark) \(shortTitle) · \(elapsed)")
-        button.toolTip = "\(info.title) — \(info.artist) · \(elapsed) / \(total)"
-
-        if force, let window = button.window {
-            NSLog("CRYSTAL status frame=%@ visible=%d title=%@", NSStringFromRect(window.frame), window.isVisible ? 1 : 0, button.title)
+        if let item = statusItem, let button = item.button {
+            let mark = info.playing ? "▶︎" : "❚❚"
+            let shortTitle = info.title.count > 18 ? String(info.title.prefix(18)) + "…" : info.title
+            button.image = nil
+            button.attributedTitle = statusAttributed("\(mark) \(shortTitle) · \(elapsed)")
+            button.toolTip = "\(info.title) — \(info.artist) · \(elapsed) / \(total)"
         }
+
         let signature = "\(info.engine)|\(info.title)|\(info.artist)|\(info.playing)|\(elapsed)"
         if force || signature != lastMenuSignature {
             lastMenuSignature = signature
             updateNowPlayingInfo(info)
         }
-        if let menu = item.menu, menu.numberOfItems > 0, !force {
-            // Titles are refreshed lazily when the menu opens.
-        }
     }
 
-    private func updateNowPlayingInfo(_ info: (engine: String, title: String, artist: String, playing: Bool, progress: Double, duration: Double, artworkData: Data?, artworkURL: URL?)) {
+    private func updateNowPlayingInfo(_ info: (engine: String, title: String, artist: String, album: String, playing: Bool, progress: Double, duration: Double, artworkData: Data?, artworkURL: URL?)) {
         var payload: [String: Any] = [
             MPMediaItemPropertyTitle: info.title,
             MPMediaItemPropertyArtist: info.artist,
-            MPMediaItemPropertyAlbumTitle: "CLAibum",
+            MPMediaItemPropertyAlbumTitle: info.album.isEmpty ? "CLAibum" : info.album,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: info.progress,
             MPNowPlayingInfoPropertyPlaybackRate: info.playing ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
         ]
         if info.duration > 0 { payload[MPMediaItemPropertyPlaybackDuration] = info.duration }
 
-        // The system module needs an image, not a URL. Local tracks already carry
-        // embedded data; streaming covers are downloaded through the shared cache.
         if info.artworkURL != nowPlayingArtworkURL {
             nowPlayingArtworkURL = info.artworkURL
             nowPlayingArtworkTask?.cancel()
@@ -354,13 +553,16 @@ final class CrystalDesktopCenter: NSObject {
     @objc private func menuToggle() { playPause() }
     @objc private func menuNext() { next() }
     @objc private func menuPrevious() { previous() }
+    @objc private func menuVolumeUp() { adjustVolume(delta: 0.08) }
+    @objc private func menuVolumeDown() { adjustVolume(delta: -0.08) }
+    @objc private func menuToggleMute() { toggleMute() }
     @objc private func menuShowApp() {
         NSApp.activate(ignoringOtherApps: true)
         NSApp.windows.first(where: { $0.canBecomeMain })?.makeKeyAndOrderFront(nil)
     }
     @objc private func menuQuit() { NSApp.terminate(nil) }
 
-    // MARK: - Media keys
+    // MARK: - Media keys (macOS F7/F8/F9, AirPods, Bluetooth, Touch Bar, Control Center)
 
     private var mediaKeysReady = false
 
@@ -368,54 +570,90 @@ final class CrystalDesktopCenter: NSObject {
         guard !mediaKeysReady else { return }
         mediaKeysReady = true
         let center = MPRemoteCommandCenter.shared()
+
+        center.playCommand.isEnabled = true
         center.playCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.play() }
             return .success
         }
+
+        center.pauseCommand.isEnabled = true
         center.pauseCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.pause() }
             return .success
         }
+
+        center.stopCommand.isEnabled = true
+        center.stopCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.pause() }
+            return .success
+        }
+
+        center.togglePlayPauseCommand.isEnabled = true
         center.togglePlayPauseCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.playPause() }
             return .success
         }
+
+        center.nextTrackCommand.isEnabled = true
         center.nextTrackCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.next() }
             return .success
         }
+
+        center.previousTrackCommand.isEnabled = true
         center.previousTrackCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.previous() }
             return .success
         }
+
+        center.changePlaybackPositionCommand.isEnabled = true
         center.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let position = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
             Task { @MainActor in self?.seek(to: position.positionTime) }
             return .success
         }
+
+        let savedSkip = UserDefaults.standard.double(forKey: "crystal.skipInterval")
+        let initialSkip = savedSkip >= 5 ? savedSkip : 15
+
+        center.skipForwardCommand.isEnabled = true
+        center.skipForwardCommand.preferredIntervals = [NSNumber(value: initialSkip)]
+        center.skipForwardCommand.addTarget { [weak self] event in
+            let stored = UserDefaults.standard.double(forKey: "crystal.skipInterval")
+            let fallback = stored >= 5 ? stored : 15
+            let interval = (event as? MPSkipIntervalCommandEvent)?.interval ?? fallback
+            Task { @MainActor in self?.skipBy(interval) }
+            return .success
+        }
+
+        center.skipBackwardCommand.isEnabled = true
+        center.skipBackwardCommand.preferredIntervals = [NSNumber(value: initialSkip)]
+        center.skipBackwardCommand.addTarget { [weak self] event in
+            let stored = UserDefaults.standard.double(forKey: "crystal.skipInterval")
+            let fallback = stored >= 5 ? stored : 15
+            let interval = (event as? MPSkipIntervalCommandEvent)?.interval ?? fallback
+            Task { @MainActor in self?.skipBy(-interval) }
+            return .success
+        }
     }
 
-    // MARK: - Trackpad & keys
+    // MARK: - Trackpad gestures & macOS keyboard shortcuts
 
     private func installInputMonitorsIfNeeded() {
         guard scrollMonitor == nil else { return }
 
         scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-            if ProcessInfo.processInfo.environment["MELT_TRACE_SCROLL"] != nil {
-                let line = "dx=\(event.scrollingDeltaX) dy=\(event.scrollingDeltaY) precise=\(event.hasPreciseScrollingDeltas) phase=\(event.phase.rawValue) momentum=\(event.momentumPhase.rawValue)\n"
-                if let data = line.data(using: .utf8) {
-                    let url = URL(fileURLWithPath: "/tmp/claibum_scroll.log")
-                    if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(data); try? h.close() }
-                    else { try? data.write(to: url) }
-                }
-            }
             guard let self, event.hasPreciseScrollingDeltas else { return event }
+            let swipeEnabled = (UserDefaults.standard.object(forKey: "crystal.trackpadSwipeEnabled") as? Bool) ?? true
+            guard swipeEnabled else { return event }
+            // Let 3D Vinyl Room and modal sheets own their own trackpad scroll gestures.
+            if self.isVinyl3DActive?() == true { return event }
+            if let win = event.window, win.isSheet || !win.canBecomeMain { return event }
+
             let blocked = !event.modifierFlags.intersection([.command, .option, .control]).isEmpty
             if blocked { return event }
 
-            // Trackpad gestures arrive in phases. Commit on finger-up instead of
-            // waiting out the momentum tail, otherwise the switch feels delayed
-            // by most of a second after the hand has already left the trackpad.
             let isEnd = event.phase == .ended || event.phase == .cancelled
             if isEnd, self.scrollGestureActive {
                 if !self.scrollGestureCommitted {
@@ -428,14 +666,11 @@ final class CrystalDesktopCenter: NSObject {
                 return nil
             }
 
-            // Inertia is consumed but never stepped: it would otherwise queue
-            // extra albums after the release that was already committed.
-            if !event.momentumPhase.isEmpty { return nil }
+            if !event.momentumPhase.isEmpty {
+                return self.scrollGestureCommitted ? nil : event
+            }
 
-            let horizontal = abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY)
-            // Consume horizontal trackpad motion so the web view never rubber-bands sideways
-            // (that sideways bounce is what produced the grey horizontal scrollbar and the
-            // strip of clipped UI at the edge of the window).
+            let horizontal = abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) * 1.15
             if horizontal {
                 if event.phase == .began || event.phase == .mayBegin ||
                     (event.phase == .changed && !self.scrollGestureActive) {
@@ -447,8 +682,6 @@ final class CrystalDesktopCenter: NSObject {
                 let delta = event.scrollingDeltaX
                 if delta != 0 { self.albumScroll?(delta, false) }
 
-                // Devices (or synthetic events) that never deliver `.ended` still
-                // settle quickly: 90ms after the last horizontal delta.
                 self.scrollEndWork?.cancel()
                 let end = DispatchWorkItem { [weak self] in
                     guard let self, self.scrollGestureActive, !self.scrollGestureCommitted else { return }
@@ -463,29 +696,57 @@ final class CrystalDesktopCenter: NSObject {
             return event
         }
 
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .systemDefined]) { [weak self] event in
+        // Trackpad pinch-to-zoom: pinch out enters Immersive Theater, pinch in exits it.
+        magnifyMonitor = NSEvent.addLocalMonitorForEvents(matching: .magnify) { [weak self] event in
             guard let self else { return event }
-            if event.type == .systemDefined, event.subtype.rawValue == 8 {
-                let keyCode = Int((event.data1 & 0xFFFF0000) >> 16)
-                let keyState = (event.data1 & 0x0000FF00) >> 8
-                if keyState == 0x0A {
-                    switch keyCode {
-                    case 16: Task { @MainActor in self.playPause() }; return nil
-                    case 17: Task { @MainActor in self.next() }; return nil
-                    case 18: Task { @MainActor in self.previous() }; return nil
-                    default: break
-                    }
-                }
+            let pinchEnabled = (UserDefaults.standard.object(forKey: "crystal.pinchToTheater") as? Bool) ?? true
+            guard pinchEnabled else { return event }
+            if self.isVinyl3DActive?() == true { return event }
+            if let win = event.window, win.isSheet || !win.canBecomeMain { return event }
+
+            if event.phase == .began {
+                self.magnifyAccum = 0
             }
-            if event.type == .keyDown,
-               event.modifierFlags.contains(.command),
-               let responder = NSApp.keyWindow?.firstResponder,
-               !(responder is NSTextView) {
+            self.magnifyAccum += event.magnification
+            if event.phase == .ended || event.phase == .cancelled {
+                self.magnifyAccum = 0
+                return event
+            }
+            guard Date().timeIntervalSince(self.lastMagnifyTrigger) > 0.55 else { return event }
+            if self.magnifyAccum > 0.16 {
+                self.lastMagnifyTrigger = Date()
+                self.magnifyAccum = 0
+                self.setImmersive?(true)
+                return nil
+            } else if self.magnifyAccum < -0.16 {
+                self.lastMagnifyTrigger = Date()
+                self.magnifyAccum = 0
+                self.setImmersive?(false)
+                return nil
+            }
+            return event
+        }
+
+        // Standard macOS keyboard shortcuts (Media keys are handled cleanly by
+        // MPRemoteCommandCenter without duplicate .systemDefined double-firing).
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+            guard let self else { return event }
+            guard let responder = NSApp.keyWindow?.firstResponder,
+                  !(responder is NSTextView) else { return event }
+
+            let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if mods == [.command] {
                 switch event.keyCode {
-                case 30: Task { @MainActor in self.flipPage(1) }; return nil   // ⌘]
-                case 33: Task { @MainActor in self.flipPage(-1) }; return nil  // ⌘[
+                case 30: Task { @MainActor in self.flipPage(1) }; return nil        // ⌘]
+                case 33: Task { @MainActor in self.flipPage(-1) }; return nil       // ⌘[
+                case 126: Task { @MainActor in self.adjustVolume(delta: 0.08) }; return nil  // ⌘↑
+                case 125: Task { @MainActor in self.adjustVolume(delta: -0.08) }; return nil // ⌘↓
                 default: break
                 }
+            } else if mods == [.command, .option], event.keyCode == 125 {
+                // ⌥⌘↓ (Apple Music standard mute/unmute shortcut on macOS)
+                Task { @MainActor in self.toggleMute() }
+                return nil
             }
             return event
         }
@@ -497,6 +758,9 @@ extension CrystalDesktopCenter: NSMenuDelegate {
         let info = now
         let elapsed = clockText(info.progress)
         let total = clockText(info.duration)
+        let volPct = Int((currentVolume * 100).rounded())
+        let deviceName = MeltAudioDeviceReader.defaultOutputDeviceName()
+
         menu.removeAllItems()
         menu.addItem(menuTitle(info.title, bold: true))
         menu.addItem(menuTitle("\(info.artist) · \(elapsed) / \(total)"))
@@ -517,10 +781,22 @@ extension CrystalDesktopCenter: NSMenuDelegate {
         menu.addItem(next)
 
         menu.addItem(.separator())
-        let show = NSMenuItem(title: tr("打开 CRYSTAL", "Open CRYSTAL"), action: #selector(menuShowApp), keyEquivalent: "")
+        menu.addItem(menuTitle(tr("输出：\(deviceName)", "Output: \(deviceName)")))
+        let volUp = NSMenuItem(title: tr("调大音量 (\(volPct)%)", "Volume Up (\(volPct)%)"), action: #selector(menuVolumeUp), keyEquivalent: "")
+        volUp.target = self
+        menu.addItem(volUp)
+        let volDown = NSMenuItem(title: tr("调小音量", "Volume Down"), action: #selector(menuVolumeDown), keyEquivalent: "")
+        volDown.target = self
+        menu.addItem(volDown)
+        let muteItem = NSMenuItem(title: volPct == 0 ? tr("取消静音", "Unmute") : tr("静音", "Mute"), action: #selector(menuToggleMute), keyEquivalent: "")
+        muteItem.target = self
+        menu.addItem(muteItem)
+
+        menu.addItem(.separator())
+        let show = NSMenuItem(title: tr("打开 CLAibum", "Open CLAibum"), action: #selector(menuShowApp), keyEquivalent: "")
         show.target = self
         menu.addItem(show)
-        let quit = NSMenuItem(title: tr("退出 CRYSTAL", "Quit CRYSTAL"), action: #selector(menuQuit), keyEquivalent: "q")
+        let quit = NSMenuItem(title: tr("退出 CLAibum", "Quit CLAibum"), action: #selector(menuQuit), keyEquivalent: "q")
         quit.target = self
         menu.addItem(quit)
     }

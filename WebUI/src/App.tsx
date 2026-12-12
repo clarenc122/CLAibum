@@ -38,9 +38,15 @@ import {
   type CSSProperties,
 } from 'react'
 
+import { AmbientParticles, type ParticleStyle } from '@/components/AmbientParticles'
 import { AlbumArtwork, CoverFlow } from '@/components/CoverFlow'
-import { FeatureGuide } from '@/components/FeatureGuide'
 import { RefractionGrid } from '@/components/RefractionGrid'
+import {
+  SpotlightTour,
+  isTourCompleted,
+  resetAllTours,
+  type TourScope,
+} from '@/components/SpotlightTour'
 import {
   GlassActionButton,
   GlassButtonGroup,
@@ -85,7 +91,29 @@ import {
 import { GuideView } from '@/views/GuideView'
 import { LibraryView } from '@/views/LibraryView'
 import { ServicesView } from '@/views/ServicesView'
-import { SettingsView } from '@/views/SettingsView'
+import {
+  SettingsView,
+  type BgPresetId,
+  type CoverSpacingMode,
+  type CoverTiltMode,
+  type DefaultHomeViewMode,
+  type IgnitionModeId,
+  type IgnitionSpeedId,
+  type IgnitionThemeId,
+  type LegacyPerfMode,
+  type SettingsCategoryId,
+  type StartupPageKey,
+  type UiScaleMode,
+  type Vinyl3DStyleId,
+} from '@/views/SettingsView'
+
+const BG_PRESET_GRADIENTS: Record<Exclude<BgPresetId, 'none' | 'custom'>, string> = {
+  nebula: 'radial-gradient(circle at 20% 20%, #3b0764 0%, #1e1b4b 45%, #070814 100%)',
+  aurora: 'radial-gradient(circle at 25% 15%, #065f46 0%, #0e7490 40%, #1e1b4b 78%, #070914 100%)',
+  sakura: 'radial-gradient(circle at 75% 20%, #831843 0%, #4c0519 42%, #1e1b4b 82%, #090814 100%)',
+  obsidian: 'radial-gradient(circle at 50% 10%, #451a03 0%, #18181b 48%, #09090b 100%)',
+  sunset: 'radial-gradient(circle at 80% 18%, #9a3412 0%, #831843 45%, #1e1b4b 85%, #090814 100%)',
+}
 import { TheaterView } from '@/views/TheaterView'
 import { VinylView } from '@/views/VinylView'
 
@@ -167,6 +195,12 @@ function getInitialView(): { nav: NavKey; immersive: boolean } {
   const param = new URLSearchParams(window.location.search).get('view') as ViewKey | null
   if (param === 'theater') return { nav: 'home', immersive: true }
   if (param && param in PAGE_TITLES) return { nav: param as NavKey, immersive: false }
+  try {
+    const saved = localStorage.getItem('crystal.startupPage') as StartupPageKey | null
+    if (saved === 'home' || saved === 'library' || saved === 'vinyl' || saved === 'services') {
+      return { nav: saved, immersive: false }
+    }
+  } catch { /* ignore */ }
   return { nav: 'home', immersive: false }
 }
 
@@ -674,12 +708,57 @@ export function App() {
   const isMinimum = layoutMode === 'minimum'
   const [nav, setNav] = useState<NavKey>(initial.nav)
   const [immersive, setImmersive] = useState(initial.immersive)
+  const [activeTour, setActiveTour] = useState<TourScope | null>(null)
+
+  // Auto-trigger interactive spotlight tour on first visit to each page; once completed or skipped it disappears permanently
+  useEffect(() => {
+    const scope: TourScope | null = immersive
+      ? 'theater'
+      : nav === 'home' || nav === 'library' || nav === 'vinyl' || nav === 'services'
+        ? nav
+        : null
+    if (!scope || isTourCompleted(scope)) {
+      setActiveTour(null)
+      return
+    }
+    const timer = window.setTimeout(() => {
+      setActiveTour(scope)
+    }, 380)
+    return () => window.clearTimeout(timer)
+  }, [nav, immersive])
+
+  const handleStartTour = useCallback((scope: TourScope) => {
+    setActiveTour(null)
+    if (scope === 'theater') {
+      setImmersive(true)
+    } else {
+      setImmersive(false)
+      setNav(scope)
+    }
+    window.setTimeout(() => {
+      setActiveTour(scope)
+    }, 320)
+  }, [])
+
+  const handleReplayTours = useCallback(() => {
+    resetAllTours()
+    setImmersive(false)
+    setNav('home')
+    window.setTimeout(() => {
+      setActiveTour('home')
+    }, 360)
+  }, [])
   const [playlists, setPlaylists] = useState<PlaylistOption[]>(PLAYLIST_OPTIONS)
   const [playlist, setPlaylist] = useState<string | null>('local')
   const [albums, setAlbums] = useState<AlbumTrack[]>(ALBUMS)
   const [activeIndex, setActiveIndex] = useState(0)
   const [services, setServices] = useState<MusicServiceItem[]>(INITIAL_SERVICES)
-  const [viewMode, setViewMode] = useState<'coverflow' | 'grid'>('coverflow')
+  const [defaultHomeView, setDefaultHomeView] = useState<DefaultHomeViewMode>(() => {
+    try { return localStorage.getItem('crystal.defaultHomeView') === 'grid' ? 'grid' : 'coverflow' } catch { return 'coverflow' }
+  })
+  const [viewMode, setViewMode] = useState<'coverflow' | 'grid'>(() => {
+    try { return localStorage.getItem('crystal.defaultHomeView') === 'grid' ? 'grid' : 'coverflow' } catch { return 'coverflow' }
+  })
   const [gridIndices, setGridIndices] = useState<number[]>([])
   const [language, setLanguage] = useState<AppLanguage>(() => {
     try { return localStorage.getItem('crystal.language') === 'en' ? 'en' : 'zh' } catch { return 'zh' }
@@ -694,9 +773,73 @@ export function App() {
   const [themeAccentKey, setThemeAccentKey] = useState<ThemeAccentKey>(() => {
     try {
       const k = localStorage.getItem('crystal.themeAccentKey')
-      if (k === 'violet' || k === 'sapphire' || k === 'aurora') return k
+      if (k === 'violet' || k === 'sapphire' || k === 'aurora' || k === 'rose' || k === 'amber' || k === 'emerald') return k
     } catch { /* ignore */ }
     return 'violet'
+  })
+  const [auraIntensity, setAuraIntensity] = useState(() => {
+    try {
+      const n = Number(localStorage.getItem('crystal.auraIntensity'))
+      return Number.isFinite(n) && localStorage.getItem('crystal.auraIntensity') !== null ? n : 85
+    } catch { return 85 }
+  })
+  const [uiScale, setUiScale] = useState<UiScaleMode>(() => {
+    try {
+      const v = localStorage.getItem('crystal.uiScale')
+      if (v === 'compact' || v === 'standard' || v === 'large') return v
+    } catch { /* ignore */ }
+    return 'standard'
+  })
+  const [coverSpacing, setCoverSpacing] = useState<CoverSpacingMode>(() => {
+    try {
+      const v = localStorage.getItem('crystal.coverSpacing')
+      if (v === 'compact' || v === 'medium' || v === 'wide') return v
+    } catch { /* ignore */ }
+    return 'medium'
+  })
+  const [coverTilt, setCoverTilt] = useState<CoverTiltMode>(() => {
+    try {
+      const v = localStorage.getItem('crystal.coverTilt')
+      if (v === 'subtle' || v === 'classic' || v === 'dramatic') return v
+    } catch { /* ignore */ }
+    return 'classic'
+  })
+  const [startupPage, setStartupPage] = useState<StartupPageKey>(() => {
+    try {
+      const v = localStorage.getItem('crystal.startupPage')
+      if (v === 'home' || v === 'library' || v === 'vinyl' || v === 'services') return v
+    } catch { /* ignore */ }
+    return 'home'
+  })
+  const [skipInterval, setSkipInterval] = useState(() => {
+    try {
+      const n = Number(localStorage.getItem('crystal.skipInterval'))
+      return Number.isFinite(n) && n >= 5 ? n : 15
+    } catch { return 15 }
+  })
+  const [autoPauseOnDisconnect, setAutoPauseOnDisconnect] = useState(() => {
+    try { return localStorage.getItem('crystal.autoPauseOnDisconnect') !== 'false' } catch { return true }
+  })
+  const [autoPauseOnSleep, setAutoPauseOnSleep] = useState(() => {
+    try { return localStorage.getItem('crystal.autoPauseOnSleep') !== 'false' } catch { return true }
+  })
+  const [showMenuBarStatus, setShowMenuBarStatus] = useState(() => {
+    try { return localStorage.getItem('crystal.showMenuBarStatus') !== 'false' } catch { return true }
+  })
+  const [trackpadSwipeEnabled, setTrackpadSwipeEnabled] = useState(() => {
+    try { return localStorage.getItem('crystal.trackpadSwipeEnabled') !== 'false' } catch { return true }
+  })
+  const [swipeSensitivity, setSwipeSensitivity] = useState(() => {
+    try {
+      const n = Number(localStorage.getItem('crystal.swipeSensitivity'))
+      return Number.isFinite(n) && n >= 0.5 && n <= 2.5 ? n : 1.5
+    } catch { return 1.5 }
+  })
+  const [invertSwipeDirection, setInvertSwipeDirection] = useState(() => {
+    try { return localStorage.getItem('crystal.invertSwipeDirection') === 'true' } catch { return false }
+  })
+  const [pinchToTheater, setPinchToTheater] = useState(() => {
+    try { return localStorage.getItem('crystal.pinchToTheater') !== 'false' } catch { return true }
   })
   const [playing, setPlaying] = useState(false)
   const [shuffle, setShuffle] = useState(false)
@@ -747,6 +890,132 @@ export function App() {
     status: 'idle',
     message: '准备就绪',
   })
+  const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(null)
+  const [settingsInitialCategory, setSettingsInitialCategory] = useState<SettingsCategoryId | undefined>(undefined)
+  const [hasCustomBg, setHasCustomBg] = useState(false)
+  const [customBgVersion, setCustomBgVersion] = useState(0)
+  const [bgPreset, setBgPreset] = useState<BgPresetId>(() => {
+    try {
+      const v = localStorage.getItem('crystal.bgPreset') as BgPresetId | null
+      if (v && ['none', 'custom', 'nebula', 'aurora', 'sakura', 'obsidian', 'sunset'].includes(v)) return v
+    } catch { /* ignore */ }
+    return 'none'
+  })
+  const [bgBlur, setBgBlur] = useState(() => {
+    try {
+      const n = Number(localStorage.getItem('crystal.bgBlur'))
+      return Number.isFinite(n) && localStorage.getItem('crystal.bgBlur') !== null ? n : 12
+    } catch { return 12 }
+  })
+  const [bgDim, setBgDim] = useState(() => {
+    try {
+      const n = Number(localStorage.getItem('crystal.bgDim'))
+      return Number.isFinite(n) && localStorage.getItem('crystal.bgDim') !== null ? n : 46
+    } catch { return 46 }
+  })
+  const [particleStyle, setParticleStyle] = useState<ParticleStyle>(() => {
+    try {
+      const v = localStorage.getItem('crystal.particleStyle') as ParticleStyle | null
+      if (v && ['off', 'starlight', 'sakura', 'prism', 'aurora', 'sparks'].includes(v)) return v
+    } catch { /* ignore */ }
+    return 'starlight'
+  })
+  const [particleDensity, setParticleDensity] = useState(() => {
+    try {
+      const n = Number(localStorage.getItem('crystal.particleDensity'))
+      return Number.isFinite(n) && n >= 10 ? n : 55
+    } catch { return 55 }
+  })
+  const [particleSpeed, setParticleSpeed] = useState(() => {
+    try {
+      const n = Number(localStorage.getItem('crystal.particleSpeed'))
+      return Number.isFinite(n) && n >= 0.3 ? n : 1.0
+    } catch { return 1.0 }
+  })
+  const [particleAudioReactive, setParticleAudioReactive] = useState(() => {
+    try { return localStorage.getItem('crystal.particleAudioReactive') !== 'false' } catch { return true }
+  })
+  const [vinyl3DStyle, setVinyl3DStyle] = useState<Vinyl3DStyleId>(() => {
+    try {
+      const v = localStorage.getItem('crystal.vinyl3DStyle') as Vinyl3DStyleId | null
+      if (v && ['arcane', 'cyber', 'sakura', 'solar', 'classic'].includes(v)) return v
+    } catch { /* ignore */ }
+    return 'arcane'
+  })
+  const [vinyl3DScale, setVinyl3DScale] = useState(() => {
+    try {
+      const n = Number(localStorage.getItem('crystal.vinyl3DScale'))
+      return Number.isFinite(n) && n >= 0.85 ? n : 1.0
+    } catch { return 1.0 }
+  })
+  const [vinyl3DSpinSpeed, setVinyl3DSpinSpeed] = useState(() => {
+    try {
+      const n = Number(localStorage.getItem('crystal.vinyl3DSpinSpeed'))
+      return Number.isFinite(n) && n >= 0.4 ? n : 1.0
+    } catch { return 1.0 }
+  })
+  const [vinyl3DParticles, setVinyl3DParticles] = useState(() => {
+    try { return localStorage.getItem('crystal.vinyl3DParticles') !== 'false' } catch { return true }
+  })
+  const [vinyl3DShowRings, setVinyl3DShowRings] = useState(() => {
+    try { return localStorage.getItem('crystal.vinyl3DShowRings') !== 'false' } catch { return true }
+  })
+  const [vinyl3DGlow, setVinyl3DGlow] = useState(() => {
+    try {
+      const n = Number(localStorage.getItem('crystal.vinyl3DGlow'))
+      return Number.isFinite(n) && n >= 0.4 ? n : 1.0
+    } catch { return 1.0 }
+  })
+  const [ignitionMode, setIgnitionMode] = useState<IgnitionModeId>(() => {
+    try {
+      const v = localStorage.getItem('crystal.ignitionMode') as IgnitionModeId | null
+      if (v && ['full', 'lite', 'logoOnly', 'direct'].includes(v)) return v
+    } catch { /* ignore */ }
+    return 'full'
+  })
+  const [ignitionSpeed, setIgnitionSpeed] = useState<IgnitionSpeedId>(() => {
+    try {
+      const v = localStorage.getItem('crystal.ignitionSpeed') as IgnitionSpeedId | null
+      if (v && ['fast', 'standard', 'cinematic'].includes(v)) return v
+    } catch { /* ignore */ }
+    return 'standard'
+  })
+  const [ignitionTheme, setIgnitionTheme] = useState<IgnitionThemeId>(() => {
+    try {
+      const v = localStorage.getItem('crystal.ignitionTheme') as IgnitionThemeId | null
+      if (v && ['orbital', 'amethyst', 'sakura', 'solar', 'emerald'].includes(v)) return v
+    } catch { /* ignore */ }
+    return 'orbital'
+  })
+  const [ignitionSpotlight, setIgnitionSpotlight] = useState(() => {
+    try {
+      const n = Number(localStorage.getItem('crystal.ignitionSpotlight'))
+      return Number.isFinite(n) && localStorage.getItem('crystal.ignitionSpotlight') !== null ? n : 85
+    } catch { return 85 }
+  })
+  const [ignitionParticles, setIgnitionParticles] = useState(() => {
+    try {
+      const n = Number(localStorage.getItem('crystal.ignitionParticles'))
+      return Number.isFinite(n) && localStorage.getItem('crystal.ignitionParticles') !== null ? n : 80
+    } catch { return 80 }
+  })
+  const [ignitionVolume, setIgnitionVolume] = useState(() => {
+    try {
+      const n = Number(localStorage.getItem('crystal.ignitionVolume'))
+      return Number.isFinite(n) && localStorage.getItem('crystal.ignitionVolume') !== null ? n : 75
+    } catch { return 75 }
+  })
+  const [legacyPerfMode, setLegacyPerfMode] = useState<LegacyPerfMode>(() => {
+    try {
+      const v = localStorage.getItem('crystal.legacyPerfMode')
+      if (v === 'simplified' || v === 'full') return v
+    } catch { /* ignore */ }
+    return 'auto'
+  })
+  const [macOSVersionLabel, setMacOSVersionLabel] = useState('macOS')
+  const [isLegacyMacOS, setIsLegacyMacOS] = useState(false)
+  const effectiveSimplified =
+    legacyPerfMode === 'simplified' || (legacyPerfMode === 'auto' && isLegacyMacOS)
 
   const lastSyncedTrackIdRef = useRef<string | undefined>(undefined)
   const lastStatusToastRef = useRef<string | null>(null)
@@ -759,12 +1028,22 @@ export function App() {
   albumsRef.current = albums
   const navRef = useRef(nav)
   navRef.current = nav
+  const immersiveRef = useRef(immersive)
+  immersiveRef.current = immersive
   const gridIndicesRef = useRef(gridIndices)
   gridIndicesRef.current = gridIndices
   const viewModeRef = useRef(viewMode)
   viewModeRef.current = viewMode
   const layoutModeRef = useRef(layoutMode)
   layoutModeRef.current = layoutMode
+  const handleNextRef = useRef<() => void>(() => {})
+  const handlePrevRef = useRef<() => void>(() => {})
+  const swipeSensitivityRef = useRef(swipeSensitivity)
+  swipeSensitivityRef.current = swipeSensitivity
+  const invertSwipeRef = useRef(invertSwipeDirection)
+  invertSwipeRef.current = invertSwipeDirection
+  const lastVolumeRef = useRef(74)
+  if (volume > 0) lastVolumeRef.current = volume
 
   const safeIndex = Math.min(Math.max(0, activeIndex), Math.max(0, albums.length - 1))
   const currentAlbum =
@@ -776,6 +1055,15 @@ export function App() {
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode)
   }, [darkMode])
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('perf-simplified', effectiveSimplified)
+  }, [effectiveSimplified])
+
+  useEffect(() => {
+    const px = uiScale === 'compact' ? '15px' : uiScale === 'large' ? '17px' : '16px'
+    document.documentElement.style.fontSize = px
+  }, [uiScale])
 
   useEffect(() => {
     if (appearanceMode !== 'system') return
@@ -793,17 +1081,60 @@ export function App() {
   // Subscribe to native macOS WKWebView state snapshots, lightweight ticks, & menu commands
   useEffect(() => {
     const handleAlbumScroll = (payload: { delta?: number; ended?: boolean }) => {
-      if (navRef.current !== 'home' || albumsRef.current.length === 0) return
       const gesture = albumScrollRef.current
       const now = performance.now()
+      const inImmersive = immersiveRef.current
+      const currentNav = navRef.current
 
-      // One album every ~147 px of trackpad movement. The hand remains the
-      // source of truth, but the cover flow runs about 1.5x to reduce fatigue.
-      const FLOW_SPEED_MULTIPLIER = 1.5
+      // Theater & Vinyl Studio: two-finger horizontal swipe switches tracks
+      if (inImmersive || currentNav === 'vinyl') {
+        if (!payload.ended) {
+          const delta = Number(payload.delta) || 0
+          if (!delta) return
+          if (now - gesture.lastAt > 260) gesture.total = 0
+          gesture.lastAt = now
+          gesture.total += delta
+          return
+        }
+        const total = gesture.total
+        gesture.total = 0
+        gesture.lastAt = now
+        if (Math.abs(total) >= 48) {
+          if (total < 0) handleNextRef.current()
+          else handlePrevRef.current()
+        }
+        return
+      }
+
+      // Non-home views (Library, Services, Guide, Settings): two-finger swipe flips tabs
+      if (currentNav !== 'home') {
+        if (!payload.ended) {
+          const delta = Number(payload.delta) || 0
+          if (!delta) return
+          if (now - gesture.lastAt > 260) gesture.total = 0
+          gesture.lastAt = now
+          gesture.total += delta
+          return
+        }
+        const total = gesture.total
+        gesture.total = 0
+        gesture.lastAt = now
+        if (Math.abs(total) >= 56) {
+          const dir = total < 0 ? 1 : -1
+          setNav((cur) => NAV_ORDER[(NAV_ORDER.indexOf(cur) + dir + NAV_ORDER.length) % NAV_ORDER.length])
+        }
+        return
+      }
+
+      if (albumsRef.current.length === 0) return
+
+      // User-customizable trackpad sensitivity & swipe direction
+      const FLOW_SPEED_MULTIPLIER = Math.max(0.5, Math.min(2.5, swipeSensitivityRef.current))
       const COVER_STEP_PX = 220 / FLOW_SPEED_MULTIPLIER
+      const sign = invertSwipeRef.current ? -1 : 1
 
       if (!payload.ended) {
-        const delta = Number(payload.delta) || 0
+        const delta = (Number(payload.delta) || 0) * sign
         if (!delta) return
         if (now - gesture.lastAt > 220) gesture.total = 0
         gesture.lastAt = now
@@ -889,8 +1220,11 @@ export function App() {
             setAlbums(mapped)
             if (payload.activeTrackId) {
               const foundIdx = mapped.findIndex((t) => t.id === payload.activeTrackId)
-              if (foundIdx >= 0 && lastSyncedTrackIdRef.current !== payload.activeTrackId) {
-                setActiveIndex(foundIdx)
+              if (foundIdx >= 0) {
+                if (lastSyncedTrackIdRef.current !== payload.activeTrackId) {
+                  setActiveIndex(foundIdx)
+                }
+                lastSyncedTrackIdRef.current = payload.activeTrackId
               }
             } else {
               setActiveIndex((prev) => Math.min(prev, mapped.length - 1))
@@ -902,12 +1236,12 @@ export function App() {
         } else if (payload.activeTrackId && lastSyncedTrackIdRef.current !== payload.activeTrackId) {
           // Paint the new song's zeroed clock before any later field can arrive,
           // so the progress bar never shows the previous track's position.
-          setProgressSnapshot({ progressSec: 0, durationOverrideSec: null })
           const foundIdx = albumsRef.current.findIndex((t) => t.id === payload.activeTrackId)
-          if (foundIdx >= 0) setActiveIndex(foundIdx)
-        }
-        if (payload.activeTrackId) {
-          lastSyncedTrackIdRef.current = payload.activeTrackId
+          if (foundIdx >= 0) {
+            setProgressSnapshot({ progressSec: 0, durationOverrideSec: null })
+            setActiveIndex(foundIdx)
+            lastSyncedTrackIdRef.current = payload.activeTrackId
+          }
         }
         if (payload.playing !== undefined) setPlaying(payload.playing)
         if (payload.progressSec !== undefined || payload.durationSec !== undefined) {
@@ -949,6 +1283,39 @@ export function App() {
         if (payload.lastUpdateCheck !== undefined) setLastUpdateCheck(payload.lastUpdateCheck)
         if (payload.ignitionEnabled !== undefined) setIgnitionEnabled(payload.ignitionEnabled)
         if (payload.ignitionSound !== undefined) setIgnitionSound(payload.ignitionSound)
+        if (payload.hasCustomBg !== undefined) setHasCustomBg(payload.hasCustomBg)
+        if (payload.customBgVersion !== undefined) setCustomBgVersion(payload.customBgVersion)
+        if (payload.bgPreset !== undefined) setBgPreset(payload.bgPreset as BgPresetId)
+        if (payload.bgBlur !== undefined) setBgBlur(payload.bgBlur)
+        if (payload.bgDim !== undefined) setBgDim(payload.bgDim)
+        if (payload.particleStyle !== undefined) setParticleStyle(payload.particleStyle as ParticleStyle)
+        if (payload.particleDensity !== undefined) setParticleDensity(payload.particleDensity)
+        if (payload.particleSpeed !== undefined) setParticleSpeed(payload.particleSpeed)
+        if (payload.particleAudioReactive !== undefined) setParticleAudioReactive(payload.particleAudioReactive)
+        if (payload.vinyl3DStyle !== undefined) setVinyl3DStyle(payload.vinyl3DStyle as Vinyl3DStyleId)
+        if (payload.vinyl3DScale !== undefined) setVinyl3DScale(payload.vinyl3DScale)
+        if (payload.vinyl3DSpinSpeed !== undefined) setVinyl3DSpinSpeed(payload.vinyl3DSpinSpeed)
+        if (payload.vinyl3DParticles !== undefined) setVinyl3DParticles(payload.vinyl3DParticles)
+        if (payload.vinyl3DShowRings !== undefined) setVinyl3DShowRings(payload.vinyl3DShowRings)
+        if (payload.vinyl3DGlow !== undefined) setVinyl3DGlow(payload.vinyl3DGlow)
+        if (payload.ignitionMode !== undefined) setIgnitionMode(payload.ignitionMode as IgnitionModeId)
+        if (payload.ignitionSpeed !== undefined) setIgnitionSpeed(payload.ignitionSpeed as IgnitionSpeedId)
+        if (payload.ignitionTheme !== undefined) setIgnitionTheme(payload.ignitionTheme as IgnitionThemeId)
+        if (payload.ignitionSpotlight !== undefined) setIgnitionSpotlight(payload.ignitionSpotlight)
+        if (payload.ignitionParticles !== undefined) setIgnitionParticles(payload.ignitionParticles)
+        if (payload.ignitionVolume !== undefined) setIgnitionVolume(payload.ignitionVolume)
+        if (payload.legacyPerfMode === 'auto' || payload.legacyPerfMode === 'simplified' || payload.legacyPerfMode === 'full') {
+          setLegacyPerfMode(payload.legacyPerfMode)
+          try { localStorage.setItem('crystal.legacyPerfMode', payload.legacyPerfMode) } catch { /* ignore */ }
+        }
+        if (payload.macOSVersionLabel) setMacOSVersionLabel(payload.macOSVersionLabel)
+        if (payload.isLegacyMacOS !== undefined) setIsLegacyMacOS(payload.isLegacyMacOS)
+        if (payload.autoPauseOnDisconnect !== undefined) setAutoPauseOnDisconnect(payload.autoPauseOnDisconnect)
+        if (payload.autoPauseOnSleep !== undefined) setAutoPauseOnSleep(payload.autoPauseOnSleep)
+        if (payload.showMenuBarStatus !== undefined) setShowMenuBarStatus(payload.showMenuBarStatus)
+        if (payload.trackpadSwipeEnabled !== undefined) setTrackpadSwipeEnabled(payload.trackpadSwipeEnabled)
+        if (payload.pinchToTheater !== undefined) setPinchToTheater(payload.pinchToTheater)
+        if (payload.skipInterval !== undefined && payload.skipInterval >= 5) setSkipInterval(payload.skipInterval)
         if (payload.lyricIndex !== undefined) setLyricIndex(payload.lyricIndex)
         if (payload.lyrics && payload.lyrics.length > 0 && payload.activeTrackId) {
           const lines = payload.lyrics.map((line, i) => ({
@@ -993,9 +1360,14 @@ export function App() {
           setPlaying((prev) => (prev === tick.playing ? prev : Boolean(tick.playing)))
         }
         if (tick.activeTrackId && lastSyncedTrackIdRef.current !== tick.activeTrackId) {
-          lastSyncedTrackIdRef.current = tick.activeTrackId
           const foundIdx = albumsRef.current.findIndex((t) => t.id === tick.activeTrackId)
-          if (foundIdx >= 0) setActiveIndex(foundIdx)
+          if (foundIdx >= 0) {
+            lastSyncedTrackIdRef.current = tick.activeTrackId
+            setActiveIndex(foundIdx)
+            if (tick.progressSec === undefined) {
+              setProgressSnapshot({ progressSec: 0, durationOverrideSec: null })
+            }
+          }
         }
         if (tick.activeTrackId && tick.activeArtworkUrl) {
           const tid = tick.activeTrackId
@@ -1029,6 +1401,8 @@ export function App() {
       },
       (cmd) => {
         if (cmd === 'immersive') setImmersive((v) => !v)
+        if (cmd === 'enterImmersive') setImmersive(true)
+        if (cmd === 'exitImmersive') setImmersive(false)
         if (cmd === 'togglePlay') setPlaying((v) => !v)
         if (cmd === 'openSettings') {
           setImmersive(false)
@@ -1081,6 +1455,7 @@ export function App() {
         setVoiceSnapshot(vState)
       },
       (uState) => {
+        if (!uState || !uState.status) return
         setUpdateState(uState)
         if (uState.lastChecked) setLastUpdateCheck(uState.lastChecked)
       },
@@ -1280,6 +1655,9 @@ export function App() {
     }
   }, [albums, safeIndex, hasRealSource, shuffle, selectAlbum])
 
+  handleNextRef.current = handleNext
+  handlePrevRef.current = handlePrev
+
   const handleImportMusic = useMemo(
     () => (isNativeHost ? () => postNative({ type: 'importMusic' }) : undefined),
     [],
@@ -1331,6 +1709,21 @@ export function App() {
     }
   }, [language])
 
+  const handleInstallUpdate = useCallback(
+    (downloadUrl: string, version?: string) => {
+      if (isNativeHost && downloadUrl) {
+        postNative({ type: 'installUpdate', downloadUrl, version })
+      } else {
+        const fallback = downloadUrl || updateState.releaseUrl
+        if (fallback) {
+          if (isNativeHost) postNative({ type: 'openExternalURL', url: fallback })
+          else window.open(fallback, '_blank', 'noopener,noreferrer')
+        }
+      }
+    },
+    [updateState.releaseUrl],
+  )
+
   const handleToggleAutoSync = useCallback((id: string, checked: boolean) => {
     setServices((prev) =>
       prev.map((svc) => (svc.id === id ? { ...svc, autoSync: checked } : svc)),
@@ -1380,15 +1773,22 @@ export function App() {
   )
 
   const handlePlayAction = async () => {
+    const willPause = playing
+    if (willPause) {
+      handleTogglePlay()
+      await new Promise((r) => setTimeout(r, 260))
+      setPlayCount((n) => n + 1)
+      return
+    }
     if (isNativeHost) {
       if (!hasRealSource) {
         postNative({ type: 'loadDemo', autoPlay: true })
       } else {
-        postNative({ type: 'playTrack', trackId: currentAlbum.id })
+        postNative({ type: 'togglePlay', trackId: currentAlbum.id })
       }
-      await new Promise((r) => setTimeout(r, 420))
+      await new Promise((r) => setTimeout(r, 340))
     } else {
-      await new Promise((r) => setTimeout(r, 450))
+      await new Promise((r) => setTimeout(r, 340))
       setPlaying(true)
     }
     setPlayCount((n) => n + 1)
@@ -1418,8 +1818,53 @@ export function App() {
             } as CSSProperties)
       }
     >
+      {/* Custom Wallpaper / Curated Spatial Backdrop Layer */}
+      {((bgPreset === 'custom' && hasCustomBg) || (bgPreset !== 'none' && bgPreset !== 'custom')) && (
+        <div aria-hidden className="pointer-events-none absolute inset-0 z-0 overflow-hidden">
+          {bgPreset === 'custom' && hasCustomBg ? (
+            <img
+              src={`crystal-ui://app/custom-bg?v=${customBgVersion}`}
+              alt=""
+              className="h-full w-full scale-105 object-cover transition-all duration-500"
+              style={{ filter: `blur(${effectiveSimplified ? Math.min(bgBlur, 6) : bgBlur}px)` }}
+            />
+          ) : (
+            <div
+              className="h-full w-full scale-105 transition-all duration-700"
+              style={{
+                background: BG_PRESET_GRADIENTS[bgPreset as Exclude<BgPresetId, 'none' | 'custom'>],
+                filter: bgBlur > 0 ? `blur(${effectiveSimplified ? Math.min(4, Math.round(bgBlur * 0.35)) : Math.round(bgBlur * 0.5)}px)` : undefined,
+              }}
+            />
+          )}
+          <div
+            className="absolute inset-0 transition-colors duration-300"
+            style={{
+              backgroundColor: darkMode
+                ? `rgba(5, 7, 15, ${Math.min(0.88, Math.max(0.1, bgDim / 100))})`
+                : `rgba(247, 248, 251, ${Math.min(0.86, Math.max(0.25, bgDim / 100))})`,
+            }}
+          />
+        </div>
+      )}
+
+      {/* 60fps Spatial Ambient Particles Engine */}
+      <AmbientParticles
+        style={effectiveSimplified ? 'off' : particleStyle}
+        density={particleDensity}
+        speed={particleSpeed}
+        audioReactive={effectiveSimplified ? false : particleAudioReactive}
+        playing={playing}
+        accentHex={accent.hex}
+        darkMode={darkMode}
+      />
+
       {/* Real DOM multi-layer lighting backdrop matching CRYSTAL's violet-indigo logo & active album */}
-      <div aria-hidden className={`pointer-events-none absolute inset-0 overflow-hidden ${darkMode ? '' : 'hidden'}`}>
+      <div
+        aria-hidden
+        style={{ opacity: Math.max(0, Math.min(1, auraIntensity / 100)) }}
+        className={`pointer-events-none absolute inset-0 overflow-hidden transition-opacity duration-300 ${darkMode && !effectiveSimplified ? '' : 'hidden'}`}
+      >
         <div
           className="absolute -top-44 right-12 h-[540px] w-[760px] rounded-full transition-all duration-700"
           style={{
@@ -1449,16 +1894,16 @@ export function App() {
         />
       </div>
 
-      {/* Left Sidebar: Plain panel per liquid-glass skill rules (glass belongs on controls) */}
+      {/* Left Sidebar: Flagship Spatial-Glass Navigation Rail */}
       {!immersive && (
         <aside
           onMouseDown={handleDragRegionMouseDown}
-          className={`relative z-10 flex min-h-0 flex-col justify-between overflow-hidden border-r pt-4 pb-5 ${
-            isCompact ? 'px-2' : 'px-3'
+          className={`relative z-10 flex min-h-0 flex-col justify-between overflow-hidden border-r pt-4 pb-5 backdrop-blur-2xl ${
+            isCompact ? 'px-2' : 'px-3.5'
           } ${
             darkMode
-              ? 'border-white/8 bg-[#0b0d17]/88 text-white'
-              : 'border-black/8 bg-white/75 text-neutral-900'
+              ? 'border-white/[0.09] bg-[#0a0c18]/72 text-white shadow-[inset_-1px_0_0_rgba(255,255,255,0.04)]'
+              : 'border-black/[0.08] bg-white/70 text-neutral-900 shadow-[inset_-1px_0_0_rgba(255,255,255,0.65)]'
           }`}
           style={
             adaptive.animateLayout
@@ -1484,22 +1929,30 @@ export function App() {
               }`}
               title={isCompact ? 'CLAibum' : undefined}
             >
-              <img
-                src="./crystal-logo.png"
-                alt="CLAibum Logo"
-                className={`shrink-0 rounded-[10px] object-contain transition-[width,height] duration-300 ${
-                  isMinimum ? 'size-8' : 'size-9'
-                }`}
-              />
+              <div
+                className="relative shrink-0 rounded-[12px] p-[1.5px]"
+                style={{
+                  background: `linear-gradient(135deg, ${accent.hex}aa, rgba(56,189,248,0.55))`,
+                  boxShadow: `0 6px 20px ${accent.hex}35`,
+                }}
+              >
+                <img
+                  src="./crystal-logo.png"
+                  alt="CLAibum Logo"
+                  className={`block shrink-0 rounded-[10.5px] object-contain transition-[width,height] duration-300 ${
+                    isMinimum ? 'size-8' : 'size-9'
+                  }`}
+                />
+              </div>
               {adaptive.showsBrandName && (
                 <div className="flex min-w-0 flex-col overflow-hidden">
-                  <span className="truncate text-[14px] font-bold tracking-[0.16em]">CLAibum</span>
-                  <span className="truncate text-[10px] tracking-[0.12em] opacity-45">LIQUID AUDIO</span>
+                  <span className="truncate text-[14.5px] font-bold tracking-[0.16em]">CLAibum</span>
+                  <span className="truncate text-[9.5px] font-semibold tracking-[0.18em] opacity-45">SPATIAL AUDIO</span>
                 </div>
               )}
             </div>
 
-            {/* Concentric nav pill radii (14px + 12px sidebar padding = 26px outer macOS window curvature) */}
+            {/* Flagship Luminous Nav Pills */}
             <nav aria-label={t(language, '主导航', 'Main Navigation')} className="flex flex-col gap-1">
               {NAV_ITEMS.map((item) => {
                 const active = nav === item.key
@@ -1508,14 +1961,26 @@ export function App() {
                     key={item.key}
                     type="button"
                     onClick={() => setNav(item.key)}
-                    className={`relative flex w-full ${adaptive.compactControls ? 'h-9' : 'h-10'} cursor-pointer items-center rounded-[14px] text-[14px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
-                      isCompact ? 'justify-center px-0' : 'gap-3 px-5'
+                    style={
+                      active
+                        ? {
+                            background: darkMode
+                              ? `linear-gradient(90deg, ${accent.hex}2e 0%, ${accent.hex}12 100%)`
+                              : `linear-gradient(90deg, ${accent.hex}22 0%, ${accent.hex}0a 100%)`,
+                            boxShadow: darkMode
+                              ? `inset 0 1px 0 rgba(255,255,255,0.12), 0 4px 14px ${accent.hex}22`
+                              : `inset 0 1px 0 rgba(255,255,255,0.85)`,
+                          }
+                        : undefined
+                    }
+                    className={`relative flex w-full ${adaptive.compactControls ? 'h-9' : 'h-10'} cursor-pointer items-center rounded-[14px] text-[13.5px] font-medium transition-all duration-200 outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
+                      isCompact ? 'justify-center px-0' : 'gap-3 px-4'
                     } ${
                       active
                         ? darkMode
-                          ? 'bg-violet-500/18 text-white'
-                          : 'bg-violet-600/12 text-violet-950'
-                        : 'opacity-65 hover:bg-current/6 hover:opacity-100'
+                          ? 'text-white'
+                          : 'text-neutral-950'
+                        : 'opacity-65 hover:bg-current/[0.06] hover:opacity-100'
                     }`}
                     title={isCompact ? (language === 'en' ? item.en : item.zh) : undefined}
                     aria-label={language === 'en' ? item.en : item.zh}
@@ -1523,8 +1988,8 @@ export function App() {
                     {active && (
                       <span
                         aria-hidden
-                        className="absolute top-2.5 bottom-2.5 left-0 w-1 rounded-r-full"
-                        style={{ backgroundColor: accent.hex }}
+                        className="absolute top-2 bottom-2 left-0 w-[3.5px] rounded-r-full"
+                        style={{ backgroundColor: accent.hex, boxShadow: `0 0 10px ${accent.hex}` }}
                       />
                     )}
                     <HugeiconsIcon icon={item.icon} className="size-4 shrink-0" />
@@ -1533,49 +1998,107 @@ export function App() {
                 )
               })}
             </nav>
+
+            {/* Compact Now-Playing Equalizer Pill (Expanded Sidebar) */}
+            {!isCompact && (
+              <div
+                onClick={() => setNav('vinyl')}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setNav('vinyl') }}
+                className={`mt-5 flex cursor-pointer items-center gap-2.5 rounded-[14px] border p-2 transition-all hover:scale-[1.01] ${
+                  darkMode
+                    ? 'border-white/[0.08] bg-white/[0.04] hover:border-white/15 hover:bg-white/[0.07]'
+                    : 'border-black/[0.07] bg-black/[0.03] hover:bg-black/[0.05]'
+                }`}
+              >
+                <div className="relative size-8 shrink-0 overflow-hidden rounded-[9px] border border-white/15">
+                  {currentAlbum.artworkUrl ? (
+                    <AlbumArtwork kind={currentAlbum.artworkKind} title={currentAlbum.title} artworkUrl={currentAlbum.artworkUrl} />
+                  ) : (
+                    <img src="./crystal-logo.png" alt="" className="size-full object-cover" />
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[11.5px] font-semibold leading-tight">{currentAlbum.title}</p>
+                  <p className="mt-0.5 truncate text-[10px] opacity-55">{currentAlbum.artist}</p>
+                </div>
+                <div className="flex h-3.5 shrink-0 items-end gap-[2px] pr-0.5" aria-hidden>
+                  <span className={`w-[2.5px] rounded-full ${playing ? 'eq-bar-1' : 'h-1.5 opacity-40'}`} style={{ backgroundColor: accent.hex }} />
+                  <span className={`w-[2.5px] rounded-full ${playing ? 'eq-bar-2' : 'h-2.5 opacity-40'}`} style={{ backgroundColor: accent.hex }} />
+                  <span className={`w-[2.5px] rounded-full ${playing ? 'eq-bar-3' : 'h-1 opacity-40'}`} style={{ backgroundColor: accent.hex }} />
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-col gap-1">
+            {/* Quick Shortcut to Visual Studio Customization */}
             <button
               type="button"
-              onClick={handleOpenVinyl3D}
-              className={`flex w-full h-10 cursor-pointer items-center rounded-[14px] text-[13px] opacity-65 transition-colors hover:bg-current/6 hover:opacity-100 ${
+              onClick={() => {
+                setSettingsInitialCategory('studio')
+                setNav('settings')
+              }}
+              className={`relative flex h-10 w-full cursor-pointer items-center rounded-[14px] text-[13px] font-medium transition-all ${
                 isCompact ? 'justify-center px-0' : 'justify-between px-3'
+              } ${
+                darkMode
+                  ? 'bg-gradient-to-r from-fuchsia-500/18 via-violet-500/16 to-cyan-500/14 text-white border border-white/[0.10] hover:border-white/20'
+                  : 'bg-gradient-to-r from-fuchsia-500/12 via-violet-500/12 to-cyan-500/10 text-neutral-900 border border-black/[0.08] hover:border-black/15'
               }`}
-              title={isCompact ? t(language, '3D 专辑空间', '3D Room') : undefined}
-              aria-label={t(language, '3D 专辑空间', '3D Room')}
+              title={isCompact ? t(language, '个性工坊', 'Visual Studio') : undefined}
+              aria-label={t(language, '个性工坊', 'Visual Studio')}
             >
-              <span className={`flex items-center ${isCompact ? 'gap-0' : 'gap-3'}`}>
-                <HugeiconsIcon icon={Album02Icon} className="size-4 shrink-0" />
-                {!isCompact && <span>{t(language, '3D 专辑空间', '3D Room')}</span>}
+              <span className={`flex items-center ${isCompact ? 'gap-0' : 'gap-2.5'}`}>
+                <HugeiconsIcon icon={SparklesIcon} className="size-4 shrink-0 text-fuchsia-400" />
+                {!isCompact && <span>{t(language, '个性工坊', 'Visual Studio')}</span>}
               </span>
+              {!isCompact && <span className="rounded-full bg-white/10 px-1.5 py-0.5 text-[9.5px] font-semibold tracking-wider opacity-75">NEW</span>}
             </button>
-            <button
-              type="button"
-              onClick={() => setImmersive(true)}
-              className={`flex w-full h-10 cursor-pointer items-center rounded-[14px] text-[13px] opacity-65 transition-colors hover:bg-current/6 hover:opacity-100 ${
-                isCompact ? 'justify-center px-0' : 'justify-between px-3'
-              }`}
-              title={isCompact ? t(language, '沉浸展厅', 'Theater') : undefined}
-              aria-label={t(language, '沉浸展厅', 'Theater')}
-            >
-              <span className={`flex items-center ${isCompact ? 'gap-0' : 'gap-3'}`}>
-                <HugeiconsIcon icon={MaximizeScreenIcon} className="size-4 shrink-0" />
-                {!isCompact && <span>{t(language, '沉浸展厅', 'Theater')}</span>}
-              </span>
-              {!isCompact && <span className="text-[11px] opacity-45">⌘⇧F</span>}
-            </button>
+
+            <div data-tour="tour-3d-room" className="flex flex-col gap-1">
+              <button
+                type="button"
+                onClick={handleOpenVinyl3D}
+                className={`flex h-9 w-full cursor-pointer items-center rounded-[14px] text-[13px] opacity-70 transition-colors hover:bg-current/6 hover:opacity-100 ${
+                  isCompact ? 'justify-center px-0' : 'justify-between px-3'
+                }`}
+                title={isCompact ? t(language, '3D 专辑空间', '3D Room') : undefined}
+                aria-label={t(language, '3D 专辑空间', '3D Room')}
+              >
+                <span className={`flex items-center ${isCompact ? 'gap-0' : 'gap-3'}`}>
+                  <HugeiconsIcon icon={Album02Icon} className="size-4 shrink-0" />
+                  {!isCompact && <span>{t(language, '3D 专辑空间', '3D Room')}</span>}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setImmersive(true)}
+                className={`flex h-9 w-full cursor-pointer items-center rounded-[14px] text-[13px] opacity-70 transition-colors hover:bg-current/6 hover:opacity-100 ${
+                  isCompact ? 'justify-center px-0' : 'justify-between px-3'
+                }`}
+                title={isCompact ? t(language, '沉浸展厅', 'Theater') : undefined}
+                aria-label={t(language, '沉浸展厅', 'Theater')}
+              >
+                <span className={`flex items-center ${isCompact ? 'gap-0' : 'gap-3'}`}>
+                  <HugeiconsIcon icon={MaximizeScreenIcon} className="size-4 shrink-0" />
+                  {!isCompact && <span>{t(language, '沉浸展厅', 'Theater')}</span>}
+                </span>
+                {!isCompact && <span className="text-[11px] opacity-45">⌘⇧F</span>}
+              </button>
+            </div>
             <button
               type="button"
               onClick={() => setNav('guide')}
-              className={`relative flex w-full h-10 cursor-pointer items-center rounded-[14px] text-[13px] transition-colors ${
+              className={`relative flex h-9 w-full cursor-pointer items-center rounded-[14px] text-[13px] transition-colors ${
                 isCompact ? 'justify-center px-0' : 'justify-between px-3'
               } ${
                 nav === 'guide'
                   ? darkMode
                     ? 'bg-violet-500/18 text-white opacity-100'
                     : 'bg-violet-600/12 text-violet-950 opacity-100'
-                  : 'opacity-65 hover:bg-current/6 hover:opacity-100'
+                  : 'opacity-70 hover:bg-current/6 hover:opacity-100'
               }`}
               title={isCompact ? t(language, '使用教程', 'User Guide') : undefined}
               aria-label={t(language, '使用教程', 'User Guide')}
@@ -1583,7 +2106,7 @@ export function App() {
               {nav === 'guide' && (
                 <span
                   aria-hidden
-                  className="absolute top-2.5 bottom-2.5 left-0 w-1 rounded-r-full"
+                  className="absolute top-2 bottom-2 left-0 w-1 rounded-r-full"
                   style={{ backgroundColor: accent.hex }}
                 />
               )}
@@ -1595,15 +2118,18 @@ export function App() {
             </button>
             <button
               type="button"
-              onClick={() => setNav('settings')}
-              className={`relative flex w-full h-10 cursor-pointer items-center rounded-[14px] text-[13px] transition-colors ${
+              onClick={() => {
+                setSettingsInitialCategory('appearance')
+                setNav('settings')
+              }}
+              className={`relative flex h-9 w-full cursor-pointer items-center rounded-[14px] text-[13px] transition-colors ${
                 isCompact ? 'justify-center px-0' : 'justify-between px-3'
               } ${
                 nav === 'settings'
                   ? darkMode
                     ? 'bg-violet-500/18 text-white opacity-100'
                     : 'bg-violet-600/12 text-violet-950 opacity-100'
-                  : 'opacity-65 hover:bg-current/6 hover:opacity-100'
+                  : 'opacity-70 hover:bg-current/6 hover:opacity-100'
               }`}
               title={isCompact ? t(language, '设置', 'Settings') : undefined}
               aria-label={t(language, '设置', 'Settings')}
@@ -1611,7 +2137,7 @@ export function App() {
               {nav === 'settings' && (
                 <span
                   aria-hidden
-                  className="absolute top-2.5 bottom-2.5 left-0 w-1 rounded-r-full"
+                  className="absolute top-2 bottom-2 left-0 w-1 rounded-r-full"
                   style={{ backgroundColor: accent.hex }}
                 />
               )}
@@ -1626,8 +2152,8 @@ export function App() {
       )}
 
       {/* Main Content Area */}
-      <main className={`relative z-10 grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] ${darkMode ? '' : 'bg-[#f7f8fb]'}`}>
-        {!immersive && showGrid && (
+      <main className={`relative z-10 grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] ${darkMode || bgPreset !== 'none' ? '' : 'bg-[#f7f8fb]'}`}>
+        {!immersive && showGrid && !effectiveSimplified && (
           <RefractionGrid className="absolute top-2 left-1/2 -z-10 -translate-x-1/2" />
         )}
 
@@ -1643,24 +2169,26 @@ export function App() {
               <h1 className={`shrink-0 font-bold tracking-tight ${isMinimum ? 'text-[18px]' : isCompact ? 'text-[21px]' : 'text-[24px]'}`}>
                 {language === 'en' ? PAGE_TITLES[nav].en : PAGE_TITLES[nav].zh}
               </h1>
-              <GlassSelect
-                label={<span className="sr-only">{t(language, '音源歌单', 'Source Playlist')}</span>}
-                placeholder={t(language, '选择音源歌单', 'Select playlist')}
-                value={playlist}
-                onValueChange={(next) => {
-                  setPlaylist(next)
-                  if (isNativeHost && next) {
-                    postNative({ type: 'selectPlaylist', playlistId: next })
-                  }
-                  const found = playlists.find((p) => p.value === next)
-                  if (found) toast(`${t(language, '已切换歌单：', 'Playlist: ')}${found.label}`)
-                }}
-                options={playlists.map((p) => ({ value: p.value, label: compactPlaylistLabel(p.label) }))}
-                className={`${isMinimum ? 'w-[168px]' : isCompact ? 'w-[176px]' : 'w-60'} shrink-0 !gap-0`}
-              />
+              <div data-tour="tour-playlist" className="shrink-0">
+                <GlassSelect
+                  label={<span className="sr-only">{t(language, '音源歌单', 'Source Playlist')}</span>}
+                  placeholder={t(language, '选择音源歌单', 'Select playlist')}
+                  value={playlist}
+                  onValueChange={(next) => {
+                    setPlaylist(next)
+                    if (isNativeHost && next) {
+                      postNative({ type: 'selectPlaylist', playlistId: next })
+                    }
+                    const found = playlists.find((p) => p.value === next)
+                    if (found) toast(`${t(language, '已切换歌单：', 'Playlist: ')}${found.label}`)
+                  }}
+                  options={playlists.map((p) => ({ value: p.value, label: compactPlaylistLabel(p.label) }))}
+                  className={`${isMinimum ? 'w-[168px]' : isCompact ? 'w-[176px]' : 'w-60'} shrink-0 !gap-0`}
+                />
+              </div>
             </div>
 
-            <div className="flex shrink-0 items-center gap-2">
+            <div data-tour="tour-search" className="flex shrink-0 items-center gap-2">
               <TopSearchOrVoice
                 lang={language}
                 darkMode={darkMode}
@@ -1749,27 +2277,31 @@ export function App() {
           />
         ) : nav === 'home' ? (
           <section className={`relative flex min-h-0 w-full max-w-full flex-1 flex-col items-center justify-center ${isMinimum ? 'gap-1 px-2' : isCompact ? 'gap-1 px-4' : 'px-6'}`}>
-            {showGrid && (
+            {showGrid && !effectiveSimplified && (
               <RefractionGrid className="absolute bottom-4 left-1/2 -z-10 -translate-x-1/2" />
             )}
 
-            <CoverFlow
-              albums={albums.length > 0 ? albums : [currentAlbum]}
-              activeIndex={albums.length > 0 ? safeIndex : 0}
-              flowFraction={flowFraction}
-              flowActive={flowActive}
-              onSelect={handleCoverFlowSelect}
-              viewMode={viewMode}
-              layoutMode={layoutMode}
-              gridAlbums={gridIndices.map((i) => albums[i]).filter((item): item is AlbumTrack => Boolean(item))}
-              activeAlbumId={currentAlbum.id}
-              onSelectGrid={(album) => {
-                const idx = albums.findIndex((item) => item.id === album.id)
-                if (idx >= 0) selectAlbum(idx, true)
-              }}
-            />
+            <div data-tour="tour-coverflow" className="flex min-h-0 w-full flex-1 items-center justify-center">
+              <CoverFlow
+                albums={albums.length > 0 ? albums : [currentAlbum]}
+                activeIndex={albums.length > 0 ? safeIndex : 0}
+                flowFraction={flowFraction}
+                flowActive={flowActive}
+                onSelect={handleCoverFlowSelect}
+                viewMode={viewMode}
+                layoutMode={layoutMode}
+                coverSpacing={coverSpacing}
+                coverTilt={coverTilt}
+                gridAlbums={gridIndices.map((i) => albums[i]).filter((item): item is AlbumTrack => Boolean(item))}
+                activeAlbumId={currentAlbum.id}
+                onSelectGrid={(album) => {
+                  const idx = albums.findIndex((item) => item.id === album.id)
+                  if (idx >= 0) selectAlbum(idx, true)
+                }}
+              />
+            </div>
 
-            <div className={`flex shrink-0 flex-col items-center text-center ${isMinimum ? 'mt-1' : 'mt-3'}`}>
+            <div className={`flex shrink-0 flex-col items-center text-center ${isMinimum ? 'mt-1.5 pb-1' : 'mt-3'}`}>
               <h2 className={`${isMinimum ? 'text-[17px]' : isCompact ? 'text-[20px]' : 'text-[22px]'} max-w-full truncate px-2 font-bold tracking-tight`}>
                 {currentAlbum.title}
               </h2>
@@ -1777,18 +2309,21 @@ export function App() {
                 {currentAlbum.artist} · {currentAlbum.album}
               </p>
 
-              <div className={`flex items-center justify-center ${isMinimum ? 'mt-2 gap-1.5' : 'mt-4 gap-3'}`}>
+              <div data-tour="tour-play-actions" className={`flex items-center justify-center ${isMinimum ? 'mt-2.5 gap-2' : 'mt-4 gap-3'}`}>
                 <GlassActionButton
                   size={isMinimum ? 'md' : 'lg'}
                   material="tinted"
                   className={accent.buttonBgClass}
-                  pendingLabel={t(language, '缓冲中', 'Loading')}
-                  successLabel={t(language, '正在播放', 'Playing')}
-                  resetAfter={2200}
+                  icon={<HugeiconsIcon icon={playing ? PauseIcon : PlayIcon} />}
+                  pendingLabel={playing ? t(language, '暂停中', 'Pausing') : t(language, '缓冲中', 'Loading')}
+                  successLabel={playing ? t(language, '已暂停', 'Paused') : t(language, '正在播放', 'Playing')}
+                  resetAfter={1400}
                   resetKey={`${currentAlbum.id}-${playCount}`}
                   onAction={handlePlayAction}
                 >
-                  {isMinimum ? t(language, '播放', 'Play') : t(language, '播放此曲', 'Play Track')}
+                  {playing
+                    ? (isMinimum ? t(language, '暂停', 'Pause') : t(language, '暂停播放', 'Pause'))
+                    : (isMinimum ? t(language, '播放', 'Play') : t(language, '播放此曲', 'Play Track'))}
                 </GlassActionButton>
 
                 <GlassPopover from="bottom">
@@ -1833,34 +2368,6 @@ export function App() {
                   </GlassPopoverContent>
                 </GlassPopover>
 
-                {!isMinimum && <FeatureGuide
-                  lang={language}
-                  variant="popover"
-                  buttonLabel={t(language, '小教程', 'Guide')}
-                  triggerClassName="px-4"
-                  title={t(language, '什么是「主页轮盘」？', 'What is Home Cover Flow?')}
-                  summary={t(language, '3D 立体专辑选曲与播放主舞台。', '3D album browsing and live playback hub.')}
-                  whatItIs={t(
-                    language,
-                    '主页以 3D Cover Flow 立体方式呈现当前歌单的全部专辑封面，并同步驱动底部播放器进度控制与全界面光晕折射。',
-                    'Home presents your active playlist as an interactive 3D Cover Flow stage connected to the bottom player and ambient glass refraction.',
-                  )}
-                  steps={
-                    language === 'en'
-                      ? [
-                          'Switch playlists from the top-left source dropdown (QQ Music, NetEase, Apple Music, or Local).',
-                          'Click adjacent covers or press ← / → to switch albums; press Play Track or Space to play.',
-                          'Drag the bottom seek bar directly to jump to any timestamp, or use voice search at top-right.',
-                        ]
-                      : [
-                          '点击左上角歌单菜单切换 QQ 音乐、网易云、Apple Music 或本地歌单。',
-                          '点击左右封面或按键盘 ← / → 方向键顺序切歌，点「播放此曲」或按空格即可播控。',
-                          '直接拖动底部进度条可精确跳转秒数；右上角支持语音搜索与列表视角切换。',
-                        ]
-                  }
-                  tips={['Space', '← / →', '⌘K']}
-                  onOpenFullGuide={() => setNav('guide')}
-                />}
 
                 <span className={`${isMinimum ? 'pl-0 text-[10px]' : 'pl-1 text-[12px]'} shrink-0 font-medium tabular-nums opacity-45`}>
                   {currentAlbum.index} / {currentPlaylist.count}
@@ -1913,6 +2420,7 @@ export function App() {
             onNavigate={(target) => setNav(target)}
             onOpenVinyl3D={handleOpenVinyl3D}
             onOpenTheater={() => setImmersive(true)}
+            onStartTour={handleStartTour}
             onReplayIgnition={() => {
               if (isNativeHost) postNative({ type: 'replayIgnition' })
               else toast.info(t(language, '请在原生 CLAibum 应用内预览开屏动画', 'Preview splash inside native CLAibum app'))
@@ -1921,6 +2429,159 @@ export function App() {
         ) : (
           <SettingsView
             lang={language}
+            initialCategory={settingsInitialCategory}
+            hasCustomBg={hasCustomBg}
+            bgPreset={bgPreset}
+            bgBlur={bgBlur}
+            bgDim={bgDim}
+            onPickBgImage={() => {
+              if (isNativeHost) postNative({ type: 'pickBackgroundImage' })
+              else toast.info(t(language, '请在原生 macOS CLAibum 客户端中选择本地图片', 'Pick custom wallpaper in the native macOS app'))
+            }}
+            onClearBgImage={() => {
+              setBgPreset('none')
+              setHasCustomBg(false)
+              try { localStorage.setItem('crystal.bgPreset', 'none') } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'clearBackgroundImage' })
+              toast.info(t(language, '已恢复默认背景', 'Background reset to default'))
+            }}
+            onBgPresetChange={(preset) => {
+              setBgPreset(preset)
+              try { localStorage.setItem('crystal.bgPreset', preset) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'bgPreset', value: preset })
+            }}
+            onBgBlurChange={(px) => {
+              setBgBlur(px)
+              try { localStorage.setItem('crystal.bgBlur', String(px)) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'bgBlur', value: px })
+            }}
+            onBgDimChange={(pct) => {
+              setBgDim(pct)
+              try { localStorage.setItem('crystal.bgDim', String(pct)) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'bgDim', value: pct })
+            }}
+            particleStyle={particleStyle}
+            particleDensity={particleDensity}
+            particleSpeed={particleSpeed}
+            particleAudioReactive={particleAudioReactive}
+            onParticleStyleChange={(style) => {
+              setParticleStyle(style)
+              try { localStorage.setItem('crystal.particleStyle', style) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'particleStyle', value: style })
+            }}
+            onParticleDensityChange={(pct) => {
+              setParticleDensity(pct)
+              try { localStorage.setItem('crystal.particleDensity', String(pct)) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'particleDensity', value: pct })
+            }}
+            onParticleSpeedChange={(spd) => {
+              setParticleSpeed(spd)
+              try { localStorage.setItem('crystal.particleSpeed', String(spd)) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'particleSpeed', value: spd })
+            }}
+            onParticleAudioReactiveChange={(v) => {
+              setParticleAudioReactive(v)
+              try { localStorage.setItem('crystal.particleAudioReactive', String(v)) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'particleAudioReactive', value: v })
+            }}
+            vinyl3DStyle={vinyl3DStyle}
+            vinyl3DScale={vinyl3DScale}
+            vinyl3DSpinSpeed={vinyl3DSpinSpeed}
+            vinyl3DParticles={vinyl3DParticles}
+            vinyl3DShowRings={vinyl3DShowRings}
+            vinyl3DGlow={vinyl3DGlow}
+            onVinyl3DStyleChange={(style) => {
+              setVinyl3DStyle(style)
+              try { localStorage.setItem('crystal.vinyl3DStyle', style) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'vinyl3DStyle', value: style })
+            }}
+            onVinyl3DScaleChange={(scale) => {
+              setVinyl3DScale(scale)
+              try { localStorage.setItem('crystal.vinyl3DScale', String(scale)) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'spaceVinylScale', value: scale })
+            }}
+            onVinyl3DSpinSpeedChange={(spd) => {
+              setVinyl3DSpinSpeed(spd)
+              try { localStorage.setItem('crystal.vinyl3DSpinSpeed', String(spd)) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'vinyl3DSpinSpeed', value: spd })
+            }}
+            onVinyl3DParticlesChange={(v) => {
+              setVinyl3DParticles(v)
+              try { localStorage.setItem('crystal.vinyl3DParticles', String(v)) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'vinyl3DParticles', value: v })
+            }}
+            onVinyl3DShowRingsChange={(v) => {
+              setVinyl3DShowRings(v)
+              try { localStorage.setItem('crystal.vinyl3DShowRings', String(v)) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'vinyl3DShowRings', value: v })
+            }}
+            onVinyl3DGlowChange={(glow) => {
+              setVinyl3DGlow(glow)
+              try { localStorage.setItem('crystal.vinyl3DGlow', String(glow)) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'vinyl3DGlow', value: glow })
+            }}
+            onOpenVinyl3D={handleOpenVinyl3D}
+            ignitionMode={ignitionMode}
+            ignitionSpeed={ignitionSpeed}
+            ignitionTheme={ignitionTheme}
+            ignitionSpotlight={ignitionSpotlight}
+            ignitionParticles={ignitionParticles}
+            ignitionVolume={ignitionVolume}
+            onIgnitionModeChange={(mode) => {
+              setIgnitionMode(mode)
+              try { localStorage.setItem('crystal.ignitionMode', mode) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'ignitionMode', value: mode })
+            }}
+            onIgnitionSpeedChange={(spd) => {
+              setIgnitionSpeed(spd)
+              try { localStorage.setItem('crystal.ignitionSpeed', spd) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'ignitionSpeed', value: spd })
+            }}
+            onIgnitionThemeChange={(theme) => {
+              setIgnitionTheme(theme)
+              try { localStorage.setItem('crystal.ignitionTheme', theme) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'ignitionTheme', value: theme })
+            }}
+            onIgnitionSpotlightChange={(pct) => {
+              setIgnitionSpotlight(pct)
+              try { localStorage.setItem('crystal.ignitionSpotlight', String(pct)) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'ignitionSpotlight', value: pct })
+            }}
+            onIgnitionParticlesChange={(pct) => {
+              setIgnitionParticles(pct)
+              try { localStorage.setItem('crystal.ignitionParticles', String(pct)) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'ignitionParticles', value: pct })
+            }}
+            onIgnitionVolumeChange={(pct) => {
+              setIgnitionVolume(pct)
+              try { localStorage.setItem('crystal.ignitionVolume', String(pct)) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'ignitionVolume', value: pct })
+            }}
+            legacyPerfMode={legacyPerfMode}
+            legacyPerfActive={effectiveSimplified}
+            macOSVersionLabel={macOSVersionLabel}
+            isLegacyMacOS={isLegacyMacOS}
+            onLegacyPerfModeChange={(mode) => {
+              setLegacyPerfMode(mode)
+              try { localStorage.setItem('crystal.legacyPerfMode', mode) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'legacyPerfMode', value: mode })
+              toast.info(
+                mode === 'auto'
+                  ? t(language, '已切换为自动检测模式（macOS 13–16 自动简化）', 'Switched to Auto mode (simplifies on macOS 13–16)')
+                  : mode === 'simplified'
+                    ? t(language, '已强制开启老机简化特效模式', 'Simplified effects enabled')
+                    : t(language, '已切换为完整特效模式', 'Full visual effects enabled'),
+              )
+            }}
+            onRunLegacyPerfScript={() => {
+              setLegacyPerfMode('auto')
+              try { localStorage.setItem('crystal.legacyPerfMode', 'auto') } catch { /* ignore */ }
+              if (isNativeHost) {
+                postNative({ type: 'runLegacyPerfScript' })
+              } else {
+                toast.info(t(language, '请在 macOS 原生客户端或终端运行 scripts/optimize-legacy-macos.sh', 'Run in the macOS app or via scripts/optimize-legacy-macos.sh'))
+              }
+            }}
             onLanguageChange={(nextLang) => {
               setLanguage(nextLang)
               try { localStorage.setItem('crystal.language', nextLang) } catch { /* ignore */ }
@@ -1951,6 +2612,38 @@ export function App() {
               try { localStorage.setItem('crystal.themeAccentKey', k) } catch { /* ignore */ }
               if (isNativeHost) postNative({ type: 'setSetting', key: 'themeAccentKey', value: k })
             }}
+            auraIntensity={auraIntensity}
+            onAuraIntensityChange={(pct) => {
+              setAuraIntensity(pct)
+              try { localStorage.setItem('crystal.auraIntensity', String(pct)) } catch { /* ignore */ }
+            }}
+            uiScale={uiScale}
+            onUiScaleChange={(scale) => {
+              setUiScale(scale)
+              try { localStorage.setItem('crystal.uiScale', scale) } catch { /* ignore */ }
+            }}
+            coverSpacing={coverSpacing}
+            onCoverSpacingChange={(spacing) => {
+              setCoverSpacing(spacing)
+              try { localStorage.setItem('crystal.coverSpacing', spacing) } catch { /* ignore */ }
+            }}
+            coverTilt={coverTilt}
+            onCoverTiltChange={(tilt) => {
+              setCoverTilt(tilt)
+              try { localStorage.setItem('crystal.coverTilt', tilt) } catch { /* ignore */ }
+            }}
+            defaultHomeView={defaultHomeView}
+            onDefaultHomeViewChange={(mode) => {
+              setDefaultHomeView(mode)
+              setViewMode(mode)
+              if (mode === 'grid') rollGridSelection()
+              try { localStorage.setItem('crystal.defaultHomeView', mode) } catch { /* ignore */ }
+            }}
+            startupPage={startupPage}
+            onStartupPageChange={(page) => {
+              setStartupPage(page)
+              try { localStorage.setItem('crystal.startupPage', page) } catch { /* ignore */ }
+            }}
             audioDevices={audioDevices}
             selectedAudioDevice={selectedAudioDevice}
             onOutputDeviceChange={(deviceId) => {
@@ -1962,6 +2655,52 @@ export function App() {
               setCrossfade(sec)
               try { localStorage.setItem('crystal.crossfade', String(sec)) } catch { /* ignore */ }
               if (isNativeHost) postNative({ type: 'setCrossfade', seconds: sec })
+            }}
+            skipInterval={skipInterval}
+            onSkipIntervalChange={(sec) => {
+              setSkipInterval(sec)
+              try { localStorage.setItem('crystal.skipInterval', String(sec)) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'skipInterval', value: sec })
+            }}
+            autoPauseOnDisconnect={autoPauseOnDisconnect}
+            onAutoPauseOnDisconnectChange={(v) => {
+              setAutoPauseOnDisconnect(v)
+              try { localStorage.setItem('crystal.autoPauseOnDisconnect', String(v)) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'autoPauseOnDisconnect', value: v })
+            }}
+            autoPauseOnSleep={autoPauseOnSleep}
+            onAutoPauseOnSleepChange={(v) => {
+              setAutoPauseOnSleep(v)
+              try { localStorage.setItem('crystal.autoPauseOnSleep', String(v)) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'autoPauseOnSleep', value: v })
+            }}
+            showMenuBarStatus={showMenuBarStatus}
+            onShowMenuBarStatusChange={(v) => {
+              setShowMenuBarStatus(v)
+              try { localStorage.setItem('crystal.showMenuBarStatus', String(v)) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'showMenuBarStatus', value: v })
+            }}
+            trackpadSwipeEnabled={trackpadSwipeEnabled}
+            onTrackpadSwipeEnabledChange={(v) => {
+              setTrackpadSwipeEnabled(v)
+              try { localStorage.setItem('crystal.trackpadSwipeEnabled', String(v)) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'trackpadSwipeEnabled', value: v })
+            }}
+            swipeSensitivity={swipeSensitivity}
+            onSwipeSensitivityChange={(v) => {
+              setSwipeSensitivity(v)
+              try { localStorage.setItem('crystal.swipeSensitivity', String(v)) } catch { /* ignore */ }
+            }}
+            invertSwipeDirection={invertSwipeDirection}
+            onInvertSwipeDirectionChange={(v) => {
+              setInvertSwipeDirection(v)
+              try { localStorage.setItem('crystal.invertSwipeDirection', String(v)) } catch { /* ignore */ }
+            }}
+            pinchToTheater={pinchToTheater}
+            onPinchToTheaterChange={(v) => {
+              setPinchToTheater(v)
+              try { localStorage.setItem('crystal.pinchToTheater', String(v)) } catch { /* ignore */ }
+              if (isNativeHost) postNative({ type: 'setSetting', key: 'pinchToTheater', value: v })
             }}
             exclusiveMode={exclusiveMode}
             onExclusiveModeChange={(v) => {
@@ -2046,13 +2785,30 @@ export function App() {
               if (isNativeHost) postNative({ type: 'openExternalURL', url })
               else window.open(url, '_blank', 'noopener,noreferrer')
             }}
+            onInstallUpdate={handleInstallUpdate}
             onResetSettings={() => {
               resetAdaptivePreferences()
               setDarkMode(true)
+              setAppearanceMode('system')
               setShowGrid(true)
               setThemeAccentKey('violet')
+              setAuraIntensity(85)
+              setUiScale('standard')
+              setCoverSpacing('medium')
+              setCoverTilt('classic')
+              setDefaultHomeView('coverflow')
+              setViewMode('coverflow')
+              setStartupPage('home')
               setSelectedAudioDevice('')
               setCrossfade(0)
+              setSkipInterval(15)
+              setAutoPauseOnDisconnect(true)
+              setAutoPauseOnSleep(true)
+              setShowMenuBarStatus(true)
+              setTrackpadSwipeEnabled(true)
+              setSwipeSensitivity(1.5)
+              setInvertSwipeDirection(false)
+              setPinchToTheater(true)
               setExclusiveMode(false)
               setDynamicAura(true)
               setPreloadLossless(true)
@@ -2060,78 +2816,114 @@ export function App() {
               setIgnitionSound(true)
               setAutoCheckUpdates(true)
               setUpdateChannel('stable')
+              setBgPreset('none')
+              setBgBlur(12)
+              setBgDim(46)
+              setParticleStyle('starlight')
+              setParticleDensity(55)
+              setParticleSpeed(1.0)
+              setParticleAudioReactive(true)
+              setVinyl3DStyle('arcane')
+              setVinyl3DScale(1.0)
+              setVinyl3DSpinSpeed(1.0)
+              setVinyl3DParticles(true)
+              setVinyl3DShowRings(true)
+              setVinyl3DGlow(1.0)
+              setIgnitionMode('full')
+              setIgnitionSpeed('standard')
+              setIgnitionTheme('orbital')
+              setIgnitionSpotlight(85)
+              setIgnitionParticles(80)
+              setIgnitionVolume(75)
+              setLegacyPerfMode('auto')
               try {
                 for (const key of [
+                  'crystal.legacyPerfMode',
                   'crystal.showGrid', 'crystal.themeAccentKey', 'crystal.crossfade',
                   'crystal.exclusiveMode', 'crystal.dynamicAura', 'crystal.preloadLossless',
                   'crystal.ignitionEnabled', 'crystal.ignitionSound',
                   'crystal.autoCheckUpdates', 'crystal.updateChannel',
+                  'crystal.auraIntensity', 'crystal.uiScale', 'crystal.coverSpacing',
+                  'crystal.coverTilt', 'crystal.defaultHomeView', 'crystal.startupPage',
+                  'crystal.skipInterval', 'crystal.autoPauseOnDisconnect',
+                  'crystal.autoPauseOnSleep', 'crystal.showMenuBarStatus',
+                  'crystal.trackpadSwipeEnabled', 'crystal.swipeSensitivity',
+                  'crystal.invertSwipeDirection', 'crystal.pinchToTheater',
+                  'crystal.bgPreset', 'crystal.bgBlur', 'crystal.bgDim',
+                  'crystal.particleStyle', 'crystal.particleDensity', 'crystal.particleSpeed', 'crystal.particleAudioReactive',
+                  'crystal.vinyl3DStyle', 'crystal.vinyl3DScale', 'crystal.vinyl3DSpinSpeed', 'crystal.vinyl3DParticles', 'crystal.vinyl3DShowRings', 'crystal.vinyl3DGlow',
+                  'crystal.ignitionMode', 'crystal.ignitionSpeed', 'crystal.ignitionTheme', 'crystal.ignitionSpotlight', 'crystal.ignitionParticles', 'crystal.ignitionVolume',
                 ]) {
                   localStorage.removeItem(key)
                 }
               } catch { /* ignore */ }
               if (isNativeHost) {
-                postNative({ type: 'setAppearance', darkMode: true })
+                postNative({ type: 'setAppearanceMode', mode: 'system' })
                 postNative({ type: 'resetSettings' })
               }
             }}
+            onReplayTours={handleReplayTours}
             onOpenGuide={() => setNav('guide')}
             accent={accent}
           />
         )}
 
         {/* Bottom Floating Player Dock (Concentric: 30px outer = 18px inner thumb + 12px horizontal padding) */}
-        <footer className="relative z-10 px-8 pt-2 pb-[46px]">
+        <footer className={`relative z-10 ${isMinimum ? 'px-4 pt-1 pb-4' : 'px-8 pt-2 pb-[46px]'}`}>
           {!immersive && nav === 'home' && (
             <div className="relative z-20 mx-auto mb-2 flex max-w-[1080px] justify-end pr-4">
-              <div
-                className="liquid-spring relative flex h-9 w-[148px] select-none items-center rounded-full border border-white/20 bg-white/[0.08] p-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_10px_26px_rgba(0,0,0,0.38)] backdrop-blur-2xl"
+              <GlassButtonGroup
+                size="md"
+                material="clear"
+                aria-label={t(language, '视图切换', 'View Mode')}
                 title={t(language, '每次切换到网格会随机抽取 15 张专辑', 'Grid mode randomly samples 15 of 484 albums')}
               >
-                <span
-                  className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-full bg-gradient-to-b from-white/35 to-white/[0.12] shadow-[inset_0_1px_0_rgba(255,255,255,0.55),0_4px_14px_rgba(139,92,246,0.35)] transition-transform duration-500 [transition-timing-function:cubic-bezier(.34,1.56,.64,1)]"
-                  style={{ transform: viewMode === 'grid' ? 'translateX(calc(100% + 4px))' : 'translateX(0)' }}
-                />
-                <button
-                  type="button"
+                <GlassButtonGroupItem
+                  aria-pressed={viewMode === 'coverflow'}
                   onClick={() => { setNav('home'); setViewMode('coverflow') }}
-                  className="relative z-10 flex h-full flex-1 items-center justify-center gap-1 rounded-full text-[11px] font-semibold tracking-wide opacity-90"
+                  className={`gap-1.5 px-3 text-[12px] transition-opacity ${
+                    viewMode === 'coverflow' ? 'opacity-100' : 'opacity-50 hover:opacity-85'
+                  }`}
                 >
                   <HugeiconsIcon icon={ListViewIcon} className="size-3.5" />
-                  {t(language, '封面', 'Flow')}
-                </button>
-                <button
-                  type="button"
+                  <span>{t(language, '封面', 'Flow')}</span>
+                </GlassButtonGroupItem>
+                <GlassButtonGroupSeparator />
+                <GlassButtonGroupItem
+                  aria-pressed={viewMode === 'grid'}
                   onClick={() => {
                     setNav('home')
                     rollGridSelection()
                     setViewMode('grid')
                     toast(t(language, '已随机换一批专辑', 'New random albums'), { description: t(language, '来自 484 首曲库 · 每次切换都会换一组', 'Sampled from 484 tracks · reshuffled on every switch') })
                   }}
-                  className="relative z-10 flex h-full flex-1 items-center justify-center gap-1 rounded-full text-[11px] font-semibold tracking-wide opacity-90"
+                  className={`gap-1.5 px-3 text-[12px] transition-opacity ${
+                    viewMode === 'grid' ? 'opacity-100' : 'opacity-50 hover:opacity-85'
+                  }`}
                 >
                   <HugeiconsIcon icon={GridViewIcon} className="size-3.5" />
-                  {t(language, '随机', 'Random')}
-                </button>
-              </div>
+                  <span>{t(language, '随机', 'Random')}</span>
+                </GlassButtonGroupItem>
+              </GlassButtonGroup>
             </div>
           )}
 
-          {showGrid && (
+          {showGrid && !effectiveSimplified && (
             <RefractionGrid className="absolute inset-x-0 bottom-2 -z-10 mx-auto justify-center" />
           )}
 
           <div
+            data-tour="tour-player-dock"
             className={`mx-auto max-w-[1080px] border ${
               isMinimum
                 ? 'flex flex-col gap-1.5 rounded-[22px] px-2.5 py-2'
                 : isCompact
                   ? 'flex items-center justify-between gap-4 rounded-[26px] px-3 py-2'
-                  : 'flex items-center justify-between gap-6 rounded-[30px] px-3 py-2.5'
+                  : 'flex items-center justify-between gap-6 rounded-[30px] px-3.5 py-2.5'
             } ${
               darkMode
-                ? 'border-white/12 bg-[#0e101c]/75 shadow-[0_18px_48px_rgba(0,0,0,0.65)]'
-                : 'border-black/10 bg-white/70 shadow-[0_18px_40px_rgba(15,23,42,0.12)]'
+                ? 'glass-panel-dark'
+                : 'glass-panel-light'
             }`}
           >
             {isMinimum ? (
@@ -2206,8 +2998,36 @@ export function App() {
                 </div>
 
                 <div className={`flex items-center justify-end ${isCompact ? 'shrink-0 gap-2' : 'flex-1 gap-3'}`}>
-                  <div className={`flex items-center ${isCompact ? 'w-24 gap-1.5' : 'w-32 gap-2'}`}>
-                    <HugeiconsIcon icon={VolumeHighIcon} className="size-4 shrink-0 opacity-70" />
+                  <div
+                    className={`flex items-center ${isCompact ? 'w-24 gap-1.5' : 'w-32 gap-2'}`}
+                    onWheel={(e) => {
+                      if (Math.abs(e.deltaY) < 1) return
+                      e.preventDefault()
+                      const step = e.deltaY < 0 ? 4 : -4
+                      const next = Math.min(100, Math.max(0, volume + step))
+                      setVolume(next)
+                      if (isNativeHost) postNative({ type: 'setVolume', value: next / 100 })
+                    }}
+                  >
+                    <button
+                      type="button"
+                      aria-label={volume === 0 ? t(language, '取消静音', 'Unmute') : t(language, '静音', 'Mute')}
+                      title={volume === 0 ? t(language, '点击恢复音量', 'Click to unmute') : t(language, '点击静音 / 滚轮调音量', 'Click to mute / scroll to adjust')}
+                      onClick={() => {
+                        const next = volume > 0 ? 0 : Math.max(20, lastVolumeRef.current || 74)
+                        setVolume(next)
+                        if (isNativeHost) postNative({ type: 'setVolume', value: next / 100 })
+                      }}
+                      className={`relative flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full transition-opacity hover:opacity-100 ${volume === 0 ? 'opacity-35' : 'opacity-70'}`}
+                    >
+                      <HugeiconsIcon icon={VolumeHighIcon} className="size-4" />
+                      {volume === 0 && (
+                        <span
+                          aria-hidden
+                          className="pointer-events-none absolute h-[1.5px] w-4 -rotate-45 rounded-full bg-current"
+                        />
+                      )}
+                    </button>
                     <div className="min-w-0 flex-1">
                       <RangeSlider
                         label=""
@@ -2261,6 +3081,130 @@ export function App() {
           </div>
         </footer>
       </main>
+
+      {activeTour && (
+        <SpotlightTour
+          scope={activeTour}
+          lang={language}
+          darkMode={darkMode}
+          accentHex={accent.hex}
+          onFinish={() => setActiveTour(null)}
+        />
+      )}
+
+      {((updateState.status === 'available' &&
+        dismissedUpdateVersion !== (updateState.latestVersion ?? 'latest')) ||
+        updateState.status === 'downloading' ||
+        updateState.status === 'installing') && (
+        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/45 p-4 backdrop-blur-md">
+          <div
+            className={`w-full max-w-[460px] rounded-[28px] border p-6 shadow-2xl ${
+              darkMode
+                ? 'glass-panel-dark border-white/15 text-white'
+                : 'glass-panel-light border-black/10 text-zinc-900'
+            }`}
+          >
+            <div className="flex items-center gap-3.5">
+              <img
+                src="./crystal-logo.png"
+                alt="CLAibum"
+                className="size-12 shrink-0 rounded-[14px] border border-white/20 object-cover shadow-sm"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-[16px] font-bold tracking-tight">
+                    {updateState.status === 'downloading'
+                      ? t(language, '正在下载新版本', 'Downloading Update')
+                      : updateState.status === 'installing'
+                        ? t(language, '正在安装并重启', 'Installing & Relaunching')
+                        : t(language, '发现 CLAibum 新版本', 'New CLAibum Update Available')}
+                  </h3>
+                  {updateState.latestVersion && (
+                    <span className="rounded-full border border-emerald-400/35 bg-emerald-500/20 px-2 py-0.5 text-[11px] font-semibold text-emerald-300 tabular-nums">
+                      v{appVersion} → v{updateState.latestVersion}
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1 text-[12px] opacity-65">
+                  {updateState.message || t(language, '已推送新版本更新，可一键自动升级', 'A new release is ready to install')}
+                </p>
+              </div>
+            </div>
+
+            {updateState.releaseNotes && (
+              <div
+                className={`mt-4 max-h-[180px] overflow-y-auto rounded-[16px] border px-3.5 py-2.5 text-[12.5px] leading-relaxed whitespace-pre-wrap ${
+                  darkMode
+                    ? 'border-white/10 bg-white/[0.04] text-white/85'
+                    : 'border-black/10 bg-black/[0.03] text-zinc-800'
+                }`}
+              >
+                {updateState.releaseNotes}
+              </div>
+            )}
+
+            {(updateState.status === 'downloading' || updateState.status === 'installing') && (
+              <div className="mt-4 space-y-1.5">
+                <div className="h-2 w-full overflow-hidden rounded-full bg-white/15">
+                  <div
+                    className="h-full rounded-full transition-all duration-200"
+                    style={{
+                      width: `${Math.min(100, Math.max(4, updateState.progress ?? (updateState.status === 'installing' ? 100 : 8)))}%`,
+                      background: accent.hex,
+                    }}
+                  />
+                </div>
+                <div className="flex items-center justify-between text-[11px] opacity-65 tabular-nums">
+                  <span>{updateState.message}</span>
+                  <span>{updateState.progress ?? (updateState.status === 'installing' ? 100 : 0)}%</span>
+                </div>
+              </div>
+            )}
+
+            <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
+              {updateState.status === 'available' && (
+                <button
+                  type="button"
+                  onClick={() => setDismissedUpdateVersion(updateState.latestVersion ?? 'latest')}
+                  className={`rounded-full border px-3.5 py-1.5 text-[12.5px] font-medium transition ${
+                    darkMode
+                      ? 'border-white/15 bg-white/5 text-white/75 hover:bg-white/10'
+                      : 'border-black/10 bg-black/5 text-zinc-700 hover:bg-black/10'
+                  }`}
+                >
+                  {t(language, '稍后提醒', 'Later')}
+                </button>
+              )}
+              {updateState.releaseUrl && updateState.status === 'available' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isNativeHost) postNative({ type: 'openExternalURL', url: updateState.releaseUrl! })
+                    else window.open(updateState.releaseUrl!, '_blank', 'noopener,noreferrer')
+                  }}
+                  className={`rounded-full border px-3.5 py-1.5 text-[12.5px] font-medium transition ${
+                    darkMode
+                      ? 'border-white/15 bg-white/10 text-white hover:bg-white/15'
+                      : 'border-black/15 bg-black/5 text-zinc-800 hover:bg-black/10'
+                  }`}
+                >
+                  {t(language, '前往 GitHub 下载', 'Download on GitHub')}
+                </button>
+              )}
+              {updateState.status === 'available' && updateState.downloadUrl && (
+                <button
+                  type="button"
+                  onClick={() => handleInstallUpdate(updateState.downloadUrl!, updateState.latestVersion)}
+                  className="rounded-full px-4 py-1.5 text-[12.5px] font-semibold text-white shadow-md transition hover:brightness-110"
+                  style={{ background: accent.hex }}
+                >
+                  {t(language, '立即更新并重启', 'Update & Relaunch')}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       <GlassToaster
         title={t(language, 'CLAibum 通知', 'CLAibum')}

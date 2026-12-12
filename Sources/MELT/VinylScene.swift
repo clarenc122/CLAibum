@@ -34,10 +34,10 @@ enum VinylLayout: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .carousel: return tr("环形空间", "Carousel Space")
-        case .randomSpatial: return tr("随机空间", "Random Spatial")
-        case .floatingGallery: return tr("悬浮画廊", "Floating Gallery")
-        case .albumWall: return tr("专辑墙", "Album Wall")
-        case .immersiveRoom: return tr("沉浸房间", "Immersive Room")
+        case .randomSpatial: return tr("星云空间", "Nebula Space")
+        case .floatingGallery: return tr("艺术画廊", "Art Gallery")
+        case .albumWall: return tr("曲面专辑墙", "Curved Wall")
+        case .immersiveRoom: return tr("沉浸环绕", "Immersive Room")
         }
     }
 
@@ -45,7 +45,7 @@ enum VinylLayout: String, CaseIterable, Identifiable {
     var shortTitle: String {
         switch self {
         case .carousel: return tr("环形", "Carousel")
-        case .randomSpatial: return tr("随机", "Random")
+        case .randomSpatial: return tr("星云", "Nebula")
         case .floatingGallery: return tr("画廊", "Gallery")
         case .albumWall: return tr("专辑墙", "Wall")
         case .immersiveRoom: return tr("沉浸", "Room")
@@ -56,9 +56,79 @@ enum VinylLayout: String, CaseIterable, Identifiable {
         switch self {
         case .carousel: return "arrow.triangle.2.circlepath"
         case .randomSpatial: return "sparkles"
-        case .floatingGallery: return "rectangle.stack"
+        case .floatingGallery: return "photo.on.rectangle.angled"
         case .albumWall: return "square.grid.3x3"
         case .immersiveRoom: return "cube"
+        }
+    }
+}
+
+enum Vinyl3DStyle: String, CaseIterable, Identifiable {
+    case arcane
+    case cyber
+    case sakura
+    case solar
+    case classic
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .arcane: return tr("魔法星阵", "Arcane Seal")
+        case .cyber: return tr("赛博棱镜", "Cyber Prism")
+        case .sakura: return tr("樱吹星轨", "Sakura Orbit")
+        case .solar: return tr("鎏金星环", "Solar Halo")
+        case .classic: return tr("曜石黑胶", "Obsidian LP")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .arcane: return "sparkles"
+        case .cyber: return "hexagon.fill"
+        case .sakura: return "camera.macro"
+        case .solar: return "sun.max.fill"
+        case .classic: return "opticaldisc.fill"
+        }
+    }
+
+    var palette: (primary: NSColor, secondary: NSColor, accent: NSColor, backdrop: NSColor) {
+        switch self {
+        case .arcane:
+            return (
+                NSColor(calibratedRed: 0.34, green: 0.90, blue: 1.0, alpha: 1.0),
+                NSColor(calibratedRed: 0.72, green: 0.48, blue: 1.0, alpha: 1.0),
+                NSColor(calibratedRed: 1.0, green: 0.46, blue: 0.84, alpha: 1.0),
+                NSColor(calibratedRed: 0.025, green: 0.030, blue: 0.075, alpha: 0.46)
+            )
+        case .cyber:
+            return (
+                NSColor(calibratedRed: 0.14, green: 0.96, blue: 0.88, alpha: 1.0),
+                NSColor(calibratedRed: 0.24, green: 0.56, blue: 1.0, alpha: 1.0),
+                NSColor(calibratedRed: 0.96, green: 0.22, blue: 0.76, alpha: 1.0),
+                NSColor(calibratedRed: 0.015, green: 0.040, blue: 0.075, alpha: 0.50)
+            )
+        case .sakura:
+            return (
+                NSColor(calibratedRed: 1.0, green: 0.62, blue: 0.84, alpha: 1.0),
+                NSColor(calibratedRed: 0.86, green: 0.48, blue: 1.0, alpha: 1.0),
+                NSColor(calibratedRed: 1.0, green: 0.86, blue: 0.94, alpha: 1.0),
+                NSColor(calibratedRed: 0.065, green: 0.025, blue: 0.060, alpha: 0.46)
+            )
+        case .solar:
+            return (
+                NSColor(calibratedRed: 1.0, green: 0.80, blue: 0.36, alpha: 1.0),
+                NSColor(calibratedRed: 1.0, green: 0.48, blue: 0.26, alpha: 1.0),
+                NSColor(calibratedRed: 0.98, green: 0.94, blue: 0.72, alpha: 1.0),
+                NSColor(calibratedRed: 0.060, green: 0.035, blue: 0.020, alpha: 0.48)
+            )
+        case .classic:
+            return (
+                NSColor(calibratedRed: 0.78, green: 0.84, blue: 0.96, alpha: 1.0),
+                NSColor(calibratedRed: 0.56, green: 0.44, blue: 0.92, alpha: 1.0),
+                NSColor(calibratedRed: 0.36, green: 0.82, blue: 1.0, alpha: 1.0),
+                NSColor(calibratedRed: 0.020, green: 0.022, blue: 0.032, alpha: 0.85)
+            )
         }
     }
 }
@@ -138,6 +208,13 @@ final class VinylSCNView: SCNView {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        if event.phase == .ended || event.phase == .cancelled {
+            wheelAccum = 0
+            return
+        }
+        // Ignore trackpad momentum tail so one two-finger swipe triggers one clean switch.
+        if !event.momentumPhase.isEmpty { return }
+
         let dx = event.scrollingDeltaX
         let dy = event.scrollingDeltaY
 
@@ -147,11 +224,11 @@ final class VinylSCNView: SCNView {
             return
         }
 
-        // A mostly sideways two-finger swipe still turns the carousel; a mostly
-        // vertical two-finger push tips the whole space like a turntable.
-        if abs(dx) > abs(dy) * 1.15, abs(dx) > 0.4 {
+        // Horizontal two-finger swipe switches albums/tracks, with a stricter
+        // threshold so resting fingers or diagonal scrolls never accidentally jump.
+        if abs(dx) > abs(dy) * 1.75, abs(dx) > 0.6 {
             wheelAccum += dx
-            let threshold: CGFloat = event.hasPreciseScrollingDeltas ? 85 : 24
+            let threshold: CGFloat = event.hasPreciseScrollingDeltas ? 115 : 28
             guard abs(wheelAccum) >= threshold else { return }
             onSwipe?(wheelAccum < 0 ? 1 : -1)
             wheelAccum = 0
@@ -182,18 +259,31 @@ final class VinylSceneController: ObservableObject {
     @Published private(set) var layout: VinylLayout = .carousel
     @Published private(set) var albumCount = 0
 
-    private var library: [VinylAlbum] = []
-    private var albums: [VinylAlbum] = []
+    private(set) var library: [VinylAlbum] = []
+    @Published private(set) var albums: [VinylAlbum] = []
     private var windowStart = 0
     private var visibleCount = 11
     private var albumSlots: [String: Int] = [:]
     private var carouselBusy = false
     private var carouselToken = UUID()
     private var albumNodes: [String: SCNNode] = [:]
+    private var galleryDecorNodes: [SCNNode] = []
     private var artworkImages: [String: NSImage] = [:]
+    var onTrackSwipe: ((Int) -> Void)?
+
     private var sleeveNode: SCNNode?
     private var vinylPivot: SCNNode?
     private var glowNode: SCNNode?
+    private var visualizerBars: [SCNNode] = []
+    private var visualizerRingNode: SCNNode?
+    private var magicOuterRing: SCNNode?
+    private var magicStarCrest: SCNNode?
+    private var orbitalRingOuter: SCNNode?
+    private var orbitalRingInner: SCNNode?
+    private var glassPulseCore: SCNNode?
+    private var manaShards: [(node: SCNNode, angle: CGFloat, radius: CGFloat, baseZ: CGFloat, speed: CGFloat, phase: Double)] = []
+    private var visualTime: Double = 0
+    private var smoothedBands: [Double] = Array(repeating: 0.12, count: 36)
     private var keyLight = SCNLight()
     private var accentLight = SCNLight()
     private var cameraNode = SCNNode()
@@ -222,8 +312,8 @@ final class VinylSceneController: ObservableObject {
         view.wantsLayer = true
         view.layer?.isOpaque = false
         view.layer?.backgroundColor = NSColor.clear.cgColor
-        view.antialiasingMode = .multisampling2X
-        view.preferredFramesPerSecond = 30
+        view.antialiasingMode = LegacyMacPerf.isSimplifiedActive ? .none : .multisampling2X
+        view.preferredFramesPerSecond = LegacyMacPerf.isSimplifiedActive ? 24 : 30
         view.allowsCameraControl = false
         view.autoenablesDefaultLighting = false
         view.rendersContinuously = false
@@ -240,8 +330,11 @@ final class VinylSceneController: ObservableObject {
         view.onRotate = { [weak self] rotation in self?.handleRotateGesture(rotation) }
         view.onSwipe = { [weak self] direction in
             guard let self else { return }
-            if self.layout == .carousel { self.stepCarousel(direction) }
-            else { self.stepSpace(direction) }
+            if self.phase.isPlaybackStage {
+                self.onTrackSwipe?(direction)
+            } else {
+                self.shuffleRandomBatch(direction: direction)
+            }
         }
         startTimer()
     }
@@ -269,10 +362,34 @@ final class VinylSceneController: ObservableObject {
     }
 
     func setLayout(_ layout: VinylLayout) {
-        guard phase == .discovering else { return }
         self.layout = layout
         if layout != .carousel { windowStart = 0 }
-        rebuildDiscovery()
+        if phase == .discovering {
+            rebuildDiscovery()
+        } else if phase.isPlaybackStage || phase == .sleeveFocused {
+            returnToCollection()
+        }
+    }
+
+    /// Searches currently visible albums first, then the entire loaded library,
+    /// so 3D playback sync NEVER freezes on a stale album when tracks advance.
+    func findAlbum(containingTrackID id: String, providerID: String) -> (album: VinylAlbum, trackIndex: Int, albumIndex: Int)? {
+        func matches(_ album: VinylAlbum) -> Bool {
+            if providerID == "local" { return album.providerID == "local" }
+            if providerID == "apple" { return album.providerID == "apple" }
+            return album.providerID != "local" && album.providerID != "apple"
+        }
+        for (albumIdx, album) in albums.enumerated() where matches(album) {
+            if let trackIdx = album.tracks.firstIndex(where: { $0.id == id }) {
+                return (album, trackIdx, albumIdx)
+            }
+        }
+        for (albumIdx, album) in library.enumerated() where matches(album) {
+            if let trackIdx = album.tracks.firstIndex(where: { $0.id == id }) {
+                return (album, trackIdx, albumIdx)
+            }
+        }
+        return nil
     }
 
     // MARK: Environment
@@ -292,74 +409,45 @@ final class VinylSceneController: ObservableObject {
         cameraNode.look(at: SCNVector3(0, 0, 0), up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, -1))
         scene.rootNode.addChildNode(cameraNode)
 
+        // Balanced, even gallery lighting: no harsh omni hotspots or foggy white
+        // specular glare, and no sleeves falling to muddy black.
         let ambient = SCNLight()
         ambient.type = .ambient
-        ambient.color = NSColor(calibratedWhite: 0.38, alpha: 1)
-        ambient.intensity = 450
+        ambient.color = NSColor(calibratedWhite: 0.56, alpha: 1)
+        ambient.intensity = 420
         let ambientNode = SCNNode()
         ambientNode.light = ambient
         scene.rootNode.addChildNode(ambientNode)
 
-        // A soft counter light behind the stage: without it the reverse side of
-        // every sleeve falls to pure black as soon as the space is turned.
+        keyLight.type = .directional
+        keyLight.color = NSColor(calibratedRed: 0.98, green: 0.98, blue: 1.0, alpha: 1)
+        keyLight.intensity = 340
+        keyLight.castsShadow = false
+        let keyNode = SCNNode()
+        keyNode.light = keyLight
+        keyNode.eulerAngles = SCNVector3(-0.30, 0.20, 0)
+        scene.rootNode.addChildNode(keyNode)
+
+        // Soft rear directional fill so reverse album covers stay crisp when orbited.
         let fill = SCNLight()
         fill.type = .directional
-        fill.color = NSColor(calibratedRed: 0.86, green: 0.90, blue: 1, alpha: 1)
-        fill.intensity = 300
+        fill.color = NSColor(calibratedRed: 0.90, green: 0.93, blue: 1.0, alpha: 1)
+        fill.intensity = 260
         fill.castsShadow = false
         let fillNode = SCNNode()
         fillNode.light = fill
-        fillNode.eulerAngles = SCNVector3(-0.35, -2.55, 0)
+        fillNode.eulerAngles = SCNVector3(-0.28, -2.75, 0)
         scene.rootNode.addChildNode(fillNode)
 
         accentLight.type = .omni
-        accentLight.color = NSColor(calibratedRed: 0.55, green: 0.72, blue: 1, alpha: 1)
-        accentLight.intensity = 130
-        accentLight.attenuationStartDistance = 2
-        accentLight.attenuationEndDistance = 16
+        accentLight.color = NSColor(calibratedRed: 0.62, green: 0.76, blue: 1.0, alpha: 1)
+        accentLight.intensity = 90
+        accentLight.attenuationStartDistance = 4
+        accentLight.attenuationEndDistance = 26
         let accentNode = SCNNode()
         accentNode.light = accentLight
-        accentNode.position = SCNVector3(-4, 3, 5)
+        accentNode.position = SCNVector3(0, 3.2, 6.5)
         scene.rootNode.addChildNode(accentNode)
-
-        // Two rims from behind the set, cool on one side and warm on the other.
-        // They give each sleeve an edge and a sense of volume, which is what
-        // replaced the front headlight: no light is aimed into the artwork any
-        // more, the shape is read from the edges and from depth.
-        let rimLeft = SCNLight()
-        rimLeft.type = .omni
-        rimLeft.color = NSColor(calibratedRed: 0.70, green: 0.80, blue: 1, alpha: 1)
-        rimLeft.intensity = 300
-        rimLeft.attenuationStartDistance = 1
-        rimLeft.attenuationEndDistance = 26
-        let rimLeftNode = SCNNode()
-        rimLeftNode.light = rimLeft
-        rimLeftNode.position = SCNVector3(-6.5, 2.6, -3.2)
-        scene.rootNode.addChildNode(rimLeftNode)
-
-        let rimRight = SCNLight()
-        rimRight.type = .omni
-        rimRight.color = NSColor(calibratedRed: 1, green: 0.87, blue: 0.76, alpha: 1)
-        rimRight.intensity = 220
-        rimRight.attenuationStartDistance = 1
-        rimRight.attenuationEndDistance = 26
-        let rimRightNode = SCNNode()
-        rimRightNode.light = rimRight
-        rimRightNode.position = SCNVector3(6.5, 3.0, -2.6)
-        scene.rootNode.addChildNode(rimRightNode)
-
-        // A whisper of bounce from low in front, just enough that the face of a
-        // sleeve never goes flat black.
-        let bounce = SCNLight()
-        bounce.type = .omni
-        bounce.color = NSColor(calibratedRed: 0.62, green: 0.74, blue: 1, alpha: 1)
-        bounce.intensity = 60
-        bounce.attenuationStartDistance = 2
-        bounce.attenuationEndDistance = 22
-        let bounceNode = SCNNode()
-        bounceNode.light = bounce
-        bounceNode.position = SCNVector3(0, -3.4, 6.5)
-        scene.rootNode.addChildNode(bounceNode)
 
         // No floor plane: the room is a void, so turning the space never reveals
         // a bright horizon or a light pool under the sleeves.
@@ -372,13 +460,102 @@ final class VinylSceneController: ObservableObject {
     }
 
     private func tick() {
-        if let vinylPivot {
-            let target: CGFloat = (isPlaying && phase.isPlaybackStage) ? 2.6 : 0
-            velocity += (target - velocity) * 0.055
-            if abs(velocity) < 0.01 { velocity = 0 }
-            if velocity != 0 || dragging {
-                angle += velocity / 30.0
-                if !dragging { vinylPivot.eulerAngles.z = angle }
+        visualTime += 1.0 / 30.0
+
+        if vinylPivot != nil {
+            let activePlayback = isPlaying && phase.isPlaybackStage
+            let speedMult = CGFloat(min(2.2, max(0.4, UserDefaults.standard.object(forKey: "vinyl3DSpinSpeed") as? Double ?? 1.0)))
+            let target: CGFloat = (activePlayback ? 0.55 : 0.10) * speedMult
+            velocity += (target - velocity) * 0.06
+            angle += velocity / 30.0
+
+            // Counter-rotating anime arcane magic-circle rings (center album stays upright & razor-sharp)
+            if let outerSeal = magicOuterRing {
+                outerSeal.eulerAngles.z = -angle * 0.52
+            }
+            if let starCrest = magicStarCrest {
+                starCrest.eulerAngles.z = angle * 0.78
+            }
+            if let vizRing = visualizerRingNode {
+                vizRing.eulerAngles.z = -angle * 0.18
+            }
+
+            // 3D gyroscopic holographic orbital halos
+            let ringSpeed = activePlayback ? 1.0 : 0.30
+            if let outer = orbitalRingOuter {
+                outer.eulerAngles.z -= CGFloat(0.010 * ringSpeed)
+                let tiltX = Double.pi / 2.0 + 0.36 + sin(visualTime * 0.65) * 0.07
+                outer.eulerAngles.x = CGFloat(tiltX)
+            }
+            if let inner = orbitalRingInner {
+                inner.eulerAngles.z += CGFloat(0.014 * ringSpeed)
+                inner.eulerAngles.y = CGFloat(-0.24 + cos(visualTime * 0.85) * 0.09)
+            }
+
+            // Floating 3D mana crystal shards orbiting with gentle bobbing & twinkle
+            if !manaShards.isEmpty {
+                let shardRate = activePlayback ? 1.0 : 0.35
+                for idx in 0..<manaShards.count {
+                    manaShards[idx].angle += manaShards[idx].speed * CGFloat(shardRate) / 30.0
+                    let s = manaShards[idx]
+                    let bobZ = s.baseZ + CGFloat(sin(visualTime * 2.1 + s.phase) * 0.055)
+                    let rPulse = s.radius + CGFloat(cos(visualTime * 1.6 + s.phase) * 0.025)
+                    s.node.position = SCNVector3(cos(s.angle) * rPulse, sin(s.angle) * rPulse, bobZ)
+                    s.node.eulerAngles = SCNVector3(
+                        Float(visualTime * 1.1 + s.phase),
+                        Float(visualTime * 1.5 - s.phase),
+                        Float(s.angle)
+                    )
+                    s.node.opacity = CGFloat(0.55 + 0.42 * (0.5 + 0.5 * sin(visualTime * 3.4 + s.phase)))
+                }
+            }
+
+            // 36-bar 3D circular liquid-glass audio visualizer
+            if !visualizerBars.isEmpty {
+                let spectra = MeltSpectraAnalyzer.shared
+                let useLiveFFT = activePlayback && spectra.isAvailable && spectra.energy > 0.015
+                let liveBands = spectra.bands
+                var totalAmp = 0.0
+
+                for i in 0..<visualizerBars.count {
+                    let t = Double(i) / Double(visualizerBars.count)
+                    let targetAmp: Double
+                    if useLiveFFT, !liveBands.isEmpty {
+                        let mapped = t * Double(liveBands.count)
+                        let idx0 = Int(mapped) % liveBands.count
+                        let idx1 = (idx0 + 1) % liveBands.count
+                        let frac = mapped - floor(mapped)
+                        let raw = liveBands[idx0] * (1.0 - frac) + liveBands[idx1] * frac
+                        let shimmer = 0.08 * sin(visualTime * 5.4 + t * .pi * 6.0)
+                        targetAmp = min(1.0, max(0.14, raw * 1.15 + shimmer))
+                    } else if activePlayback {
+                        // Smooth multi-harmonic liquid acoustic wave for online/Apple streams
+                        let a = sin(visualTime * 3.8 + t * .pi * 4.0) * 0.30
+                        let b = cos(visualTime * 6.2 - t * .pi * 8.0) * 0.22
+                        let c = sin(visualTime * 9.5 + t * .pi * 12.0) * 0.14
+                        let beat = pow(max(0.0, sin(visualTime * 2.6)), 3.0) * 0.26
+                        targetAmp = min(1.0, max(0.16, 0.34 + a + b + c + beat))
+                    } else {
+                        targetAmp = 0.09 + 0.04 * sin(visualTime * 1.5 + t * .pi * 4.0)
+                    }
+
+                    if i < smoothedBands.count {
+                        smoothedBands[i] += (targetAmp - smoothedBands[i]) * 0.26
+                    }
+                    let amp = i < smoothedBands.count ? smoothedBands[i] : targetAmp
+                    totalAmp += amp
+
+                    let bar = visualizerBars[i]
+                    let lengthScale = Float(0.32 + amp * 2.45)
+                    bar.scale = SCNVector3(1.0, lengthScale, 1.0)
+                    bar.opacity = CGFloat(0.46 + amp * 0.50)
+                }
+
+                if let core = glassPulseCore {
+                    let avg = totalAmp / Double(max(1, visualizerBars.count))
+                    let s = Float(1.0 + avg * (activePlayback ? 0.065 : 0.015))
+                    core.scale = SCNVector3(s, s, s)
+                }
             }
         }
 
@@ -478,6 +655,65 @@ final class VinylSceneController: ObservableObject {
 
     // MARK: Discovery scene
 
+    private func clearGalleryDecor() {
+        galleryDecorNodes.forEach { $0.removeFromParentNode() }
+        galleryDecorNodes.removeAll()
+    }
+
+    private func pickRandomSubset(limit: Int, excluding currentIDs: Set<String> = []) -> [VinylAlbum] {
+        guard !library.isEmpty else { return [] }
+        let target = min(limit, library.count)
+        let fresh = library.filter { !currentIDs.contains($0.id) }.shuffled()
+        if fresh.count >= target {
+            return Array(fresh.prefix(target))
+        }
+        let remainder = library.filter { currentIDs.contains($0.id) }.shuffled()
+        return Array((fresh + remainder).prefix(target))
+    }
+
+    private func layoutLimit(for layout: VinylLayout) -> Int {
+        switch layout {
+        case .carousel: return 11
+        case .floatingGallery: return 13 // 1 hero centerpiece + 6 left wall + 6 right wall
+        case .albumWall: return 20       // crisp 5x4 curved panoramic wall
+        case .randomSpatial: return 18
+        case .immersiveRoom: return 18
+        }
+    }
+
+    /// Triggered by both the Shuffle button in every mode and two-finger horizontal swipe.
+    func shuffleRandomBatch(direction: Int = 1) {
+        guard phase == .discovering, !locked, !library.isEmpty else { return }
+        if layout == .carousel {
+            stepCarousel(direction, randomize: true)
+            return
+        }
+        guard !carouselBusy else { return }
+        carouselBusy = true
+        let stepToken = UUID()
+        carouselToken = stepToken
+
+        let oldNodes = Array(albumNodes.values)
+        let currentIDs = Set(albums.map(\.id))
+        let shiftX: CGFloat = direction >= 0 ? -3.2 : 3.2
+        for node in oldNodes {
+            node.removeAllActions()
+            let exit = SCNAction.group([
+                .fadeOut(duration: 0.24),
+                .moveBy(x: shiftX, y: 0, z: -0.9, duration: 0.24)
+            ])
+            exit.timingMode = .easeIn
+            node.runAction(exit)
+        }
+
+        schedule(0.26) { [weak self] in
+            guard let self, self.carouselToken == stepToken, self.phase == .discovering else { return }
+            let nextBatch = self.pickRandomSubset(limit: self.layoutLimit(for: self.layout), excluding: currentIDs)
+            self.populateSpatialLayout(with: nextBatch, slideFrom: -shiftX * 0.65)
+            self.carouselBusy = false
+        }
+    }
+
     private func rebuildDiscovery() {
         token = UUID()
         locked = false
@@ -488,11 +724,20 @@ final class VinylSceneController: ObservableObject {
         carouselBusy = false
         vinylPivot?.removeFromParentNode(); vinylPivot = nil
         glowNode?.removeFromParentNode(); glowNode = nil
+        visualizerBars.removeAll()
+        visualizerRingNode = nil
+        magicOuterRing = nil
+        magicStarCrest = nil
+        orbitalRingOuter = nil
+        orbitalRingInner = nil
+        glassPulseCore = nil
+        manaShards.removeAll()
         sleeveNode = nil
         scene.background.contents = nil
         albumNodes.values.forEach { $0.removeFromParentNode() }
         albumNodes.removeAll()
         albumSlots.removeAll()
+        clearGalleryDecor()
         backArtworkCache.removeAll()
         resetOrbit()
         resetDistance()
@@ -502,33 +747,77 @@ final class VinylSceneController: ObservableObject {
             return
         }
 
-        // A ring or a cloud reads as clutter past ~20 sleeves; the wall can take
-        // the full set because it is a grid.
-        let limit: Int = (layout == .albumWall || layout == .floatingGallery) ? 28 : 20
-        let visible = Array(library.prefix(limit))
+        let visible = pickRandomSubset(limit: layoutLimit(for: layout))
+        populateSpatialLayout(with: visible, slideFrom: 0)
+    }
+
+    private func populateSpatialLayout(with visible: [VinylAlbum], slideFrom offsetX: CGFloat) {
+        albumNodes.values.forEach { $0.removeFromParentNode() }
+        albumNodes.removeAll()
+        albumSlots.removeAll()
+        clearGalleryDecor()
+
         albums = visible
-        let positions = layoutPositions(count: visible.count, layout: layout)
+        if layout == .floatingGallery {
+            buildGalleryDecor()
+        }
+
+        let poses = layoutPoses(count: visible.count, layout: layout)
         for (index, album) in visible.enumerated() {
-            let node = makeSleeveNode(album: album, size: 1.7)
+            let pose = poses[index]
+            let node = makeSleeveNode(album: album, size: pose.size, framed: layout == .floatingGallery)
             node.name = "album:\(album.id)"
-            node.position = positions[index]
-            node.scale = SCNVector3(0.92, 0.92, 0.92)
+            node.position = SCNVector3(pose.position.x + CGFloat(offsetX), pose.position.y, pose.position.z)
+            node.scale = SCNVector3(pose.scale, pose.scale, pose.scale)
             node.opacity = 0
-            node.eulerAngles = SCNVector3(Float.random(in: -0.10...0.10),
-                                          Float.random(in: -0.45...0.45),
-                                          Float.random(in: -0.12...0.12))
+            node.eulerAngles = pose.euler
             pitchRoot.addChildNode(node)
             albumNodes[album.id] = node
 
-            let delay = Double(index) * 0.035
-            node.runAction(.sequence([.wait(duration: delay), .fadeIn(duration: 0.45)]))
-            let floatDistance = CGFloat.random(in: 0.06...0.13)
-            let floatDuration = Double.random(in: 3.0...5.4)
-            let float = SCNAction.sequence([
-                .moveBy(x: 0, y: floatDistance, z: 0, duration: floatDuration),
-                .moveBy(x: 0, y: -floatDistance, z: 0, duration: floatDuration)
-            ])
-            node.runAction(.repeatForever(float))
+            let delay = Double(index) * 0.024
+            let enterMove = SCNAction.move(to: pose.position, duration: 0.38)
+            enterMove.timingMode = .easeOut
+            let enter = SCNAction.group([.fadeIn(duration: 0.34), enterMove])
+            node.runAction(.sequence([.wait(duration: delay), enter]))
+
+            if layout == .randomSpatial || layout == .immersiveRoom {
+                let floatDistance = CGFloat.random(in: 0.05...0.11)
+                let floatDuration = Double.random(in: 3.2...5.2)
+                let float = SCNAction.sequence([
+                    .moveBy(x: 0, y: floatDistance, z: 0, duration: floatDuration),
+                    .moveBy(x: 0, y: -floatDistance, z: 0, duration: floatDuration)
+                ])
+                node.runAction(.repeatForever(float))
+            }
+        }
+    }
+
+    /// Subtle dark gallery corridor floor strips for Art Gallery mode so it reads
+    /// immediately as an architectural museum space rather than a flat grid.
+    private func buildGalleryDecor() {
+        let floor = SCNPlane(width: 10.6, height: 11.5)
+        let floorMat = SCNMaterial()
+        floorMat.lightingModel = .lambert
+        floorMat.diffuse.contents = NSColor(calibratedRed: 0.06, green: 0.07, blue: 0.11, alpha: 0.55)
+        floorMat.transparency = 0.55
+        floor.firstMaterial = floorMat
+        let floorNode = SCNNode(geometry: floor)
+        floorNode.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
+        floorNode.position = SCNVector3(0, -1.62, -1.4)
+        pitchRoot.addChildNode(floorNode)
+        galleryDecorNodes.append(floorNode)
+
+        // Subtle left & right architectural floor guide rails
+        for side in [-1.0, 1.0] {
+            let rail = SCNBox(width: 0.035, height: 0.02, length: 10.2, chamferRadius: 0.008)
+            let railMat = SCNMaterial()
+            railMat.lightingModel = .constant
+            railMat.diffuse.contents = NSColor(calibratedWhite: 0.85, alpha: 0.16)
+            rail.firstMaterial = railMat
+            let railNode = SCNNode(geometry: rail)
+            railNode.position = SCNVector3(CGFloat(side) * 3.55, -1.60, -1.4)
+            pitchRoot.addChildNode(railNode)
+            galleryDecorNodes.append(railNode)
         }
     }
 
@@ -546,16 +835,15 @@ final class VinylSceneController: ObservableObject {
         let angle = CGFloat(slot) / CGFloat(n) * .pi * 2
         let front = (cos(angle) + 1) / 2
         // Slot 0 is the nearest, fully lit sleeve; the rest arc away behind it.
-        // Nothing is allowed to fade below half opacity, so a sleeve that turns
-        // to the far side of the ring stays a sleeve instead of a black slab.
+        // Keep opacity high (0.82...1.0) so side sleeves never look ghostly or see-through.
         let x = sin(angle) * 4.20
         let z = 3.05 - (1 - cos(angle)) * 3.10
-        let y = 0.62 - cos(angle) * 0.62
-        let scale = 0.66 + 0.55 * front
-        let yaw = sin(angle) * 0.50
+        let y = 0.56 - cos(angle) * 0.56
+        let scale = 0.68 + 0.52 * front
+        let yaw = sin(angle) * 0.46
         return (SCNVector3(Float(x), Float(y), Float(z)),
                 SCNVector3(Float(scale), Float(scale), Float(scale)),
-                0.50 + 0.50 * front,
+                0.82 + 0.18 * front,
                 yaw)
     }
 
@@ -583,7 +871,7 @@ final class VinylSceneController: ObservableObject {
         return (id, node)
     }
 
-    func stepCarousel(_ direction: Int) {
+    func stepCarousel(_ direction: Int, randomize: Bool = false) {
         guard layout == .carousel, phase == .discovering, !carouselBusy,
               visibleCount > 3, library.count > visibleCount else { return }
         carouselBusy = true
@@ -598,17 +886,20 @@ final class VinylSceneController: ObservableObject {
             let pose = carouselPose(slot: targetSlot, count: n)
             node.removeAllActions()
             let actions: [SCNAction] = [
-                .move(to: pose.position, duration: 0.55),
-                .scale(to: CGFloat(pose.scale.x), duration: 0.55),
-                .fadeOpacity(to: pose.opacity, duration: 0.55),
-                .rotateTo(x: 0, y: pose.yaw, z: 0, duration: 0.55)
+                .move(to: pose.position, duration: 0.46),
+                .scale(to: CGFloat(pose.scale.x), duration: 0.46),
+                .fadeOpacity(to: pose.opacity, duration: 0.46),
+                .rotateTo(x: 0, y: pose.yaw, z: 0, duration: 0.46)
             ]
             actions[0].timingMode = .easeInEaseOut
             node.runAction(.group(actions))
         }
 
-        schedule(0.58) {
+        schedule(0.48) {
             guard self.carouselToken == stepToken else { return }
+            let activeIDs = Set(self.albumNodes.keys)
+            let randomCandidate = self.library.filter { !activeIDs.contains($0.id) }.randomElement()
+
             if direction > 0 {
                 if let front = self.nodeAtSlot(0) {
                     self.removeAlbumNode(front.0, node: front.1)
@@ -617,8 +908,7 @@ final class VinylSceneController: ObservableObject {
                 for (id, slot) in self.albumSlots {
                     self.albumSlots[id] = (slot - 1 + n) % n
                 }
-                let newAlbum = self.library[(start + n) % self.library.count]
-                self.albums = self.currentWindow()
+                let newAlbum = (randomize ? randomCandidate : nil) ?? self.library[(start + n) % self.library.count]
                 self.addCarouselNode(newAlbum, slot: n - 1, fadeIn: true)
             } else {
                 if let back = self.nodeAtSlot(n - 1) {
@@ -628,19 +918,14 @@ final class VinylSceneController: ObservableObject {
                 for (id, slot) in self.albumSlots {
                     self.albumSlots[id] = (slot + 1) % n
                 }
-                let newAlbum = self.library[self.windowStart]
-                self.albums = self.currentWindow()
+                let newAlbum = (randomize ? randomCandidate : nil) ?? self.library[self.windowStart]
                 self.addCarouselNode(newAlbum, slot: 0, fadeIn: true)
+            }
+            self.albums = self.albumSlots.sorted(by: { $0.value < $1.value }).compactMap { id, _ in
+                self.library.first(where: { $0.id == id })
             }
             self.carouselBusy = false
         }
-    }
-
-    private func stepSpace(_ direction: Int) {
-        guard phase == .discovering, !locked else { return }
-        orbitYaw += CGFloat(direction) * 0.62
-        spaceRoot.removeAllActions()
-        spaceRoot.runAction(.rotateTo(x: 0, y: orbitYaw, z: 0, duration: 0.55))
     }
 
     private func removeAlbumNode(_ id: String, node: SCNNode) {
@@ -650,44 +935,90 @@ final class VinylSceneController: ObservableObject {
         albumSlots[id] = nil
     }
 
-    private func currentWindow() -> [VinylAlbum] {
-        guard !library.isEmpty else { return [] }
-        let n = min(11, library.count)
-        return (0..<n).map { library[(windowStart + $0) % library.count] }
+    private struct LayoutPose {
+        let position: SCNVector3
+        let euler: SCNVector3
+        let scale: CGFloat
+        let size: CGFloat
     }
 
-    private func layoutPositions(count: Int, layout: VinylLayout) -> [SCNVector3] {
-        var result: [SCNVector3] = []
+    private func layoutPoses(count: Int, layout: VinylLayout) -> [LayoutPose] {
+        var result: [LayoutPose] = []
         switch layout {
         case .carousel:
             return []
         case .randomSpatial:
             for i in 0..<count {
-                let band = CGFloat(i % 5)
-                let x = (-5.4 + band * 2.7) + CGFloat.random(in: -0.55...0.55)
-                let y = CGFloat.random(in: -2.6...2.9)
-                let z = CGFloat(-1.2 - Double(i % 4) * 1.55) + CGFloat.random(in: -0.35...0.35)
-                result.append(SCNVector3(x, y, z))
+                let col = CGFloat(i % 6) - 2.5
+                let row = CGFloat(i / 6) - 1.0
+                let x = col * 2.15 + CGFloat.random(in: -0.35...0.35)
+                let y = -row * 1.95 + CGFloat.random(in: -0.45...0.45)
+                let z = CGFloat(-1.0 - Double((i * 7) % 4) * 1.35) + CGFloat.random(in: -0.25...0.25)
+                let euler = SCNVector3(Float.random(in: -0.06...0.06),
+                                       Float.random(in: -0.26...0.26),
+                                       Float.random(in: -0.05...0.05))
+                result.append(LayoutPose(position: SCNVector3(x, y, z), euler: euler, scale: 0.94, size: 1.7))
             }
         case .floatingGallery:
+            // Architectural 3D Museum Art Gallery:
+            // Index 0 is the large hero masterpiece framed at the end of the gallery;
+            // remaining sleeves line the left and right exhibition walls symmetrically.
             for i in 0..<count {
-                let column = CGFloat(i % 6) - 2.5
-                let rowIndex = CGFloat(i / 6)
-                let row = 1.72 - rowIndex * 1.34
-                let z = CGFloat(-1.7 - Double(i / 6) * 0.5)
-                result.append(SCNVector3(column * 1.95, row, z))
+                if i == 0 {
+                    result.append(LayoutPose(
+                        position: SCNVector3(0, 0.18, -4.8),
+                        euler: SCNVector3(0, 0, 0),
+                        scale: 1.36,
+                        size: 1.85
+                    ))
+                    continue
+                }
+                let pairIndex = (i - 1) / 2
+                let isLeft = (i - 1) % 2 == 0
+                let side: CGFloat = isLeft ? -1.0 : 1.0
+                let depth = 2.4 - CGFloat(pairIndex) * 1.38
+                let x = side * (3.65 + CGFloat(pairIndex) * 0.22)
+                let y: CGFloat = (pairIndex % 2 == 0) ? 0.12 : -0.04
+                let yaw: Float = Float(-side * 0.56)
+                result.append(LayoutPose(
+                    position: SCNVector3(x, y, depth),
+                    euler: SCNVector3(0, yaw, 0),
+                    scale: 0.98,
+                    size: 1.72
+                ))
             }
         case .albumWall:
+            // Clean, aligned 5x4 gently concave panoramic album wall (zero crooked jitter).
+            let cols = 5
             for i in 0..<count {
-                let column = CGFloat(i % 5) - 2
-                let row = CGFloat(i / 5) - 2
-                result.append(SCNVector3(column * 2.55, -row * 1.85 + 0.7, -4.6 + row * 0.35))
+                let col = CGFloat(i % cols) - 2.0
+                let row = CGFloat(i / cols) - 1.5
+                let x = col * 2.28
+                let y = -row * 2.08 + 0.15
+                let curveZ = (col * col) * 0.18 - 3.6
+                let yaw = Float(-col * 0.11)
+                result.append(LayoutPose(
+                    position: SCNVector3(x, y, curveZ),
+                    euler: SCNVector3(0, yaw, 0),
+                    scale: 0.96,
+                    size: 1.75
+                ))
             }
         case .immersiveRoom:
+            // 360-degree wrap-around listening cylinder facing inward toward the center.
             for i in 0..<count {
                 let angle = Double(i) / Double(max(count, 1)) * Double.pi * 2
                 let radius = 5.6
-                result.append(SCNVector3(Float(cos(angle) * radius), Float.random(in: -1.6...2.2), Float(sin(angle) * radius - 2.8)))
+                let x = Float(cos(angle) * radius)
+                let z = Float(sin(angle) * radius - 2.6)
+                let y = Float((i % 3 - 1)) * 1.35 + Float.random(in: -0.25...0.25)
+                let yaw = Float(atan2(-Double(x), -(Double(z) + 2.6)))
+                result.append(LayoutPose(
+                    position: SCNVector3(x, y, z),
+                    euler: SCNVector3(0, yaw, 0),
+                    scale: 0.96,
+                    size: 1.7
+                ))
             }
         }
         return result
@@ -695,34 +1026,23 @@ final class VinylSceneController: ObservableObject {
 
     // MARK: Sleeve
 
-    private func makeSleeveNode(album: VinylAlbum, size: CGFloat) -> SCNNode {
+    private func makeSleeveNode(album: VinylAlbum, size: CGFloat, framed: Bool = false) -> SCNNode {
         let box = SCNBox(width: size, height: size, length: 0.11, chamferRadius: 0.018)
 
+        // Pure matte lambert print: crisp, saturated artwork at every angle with
+        // ZERO blown-out white specular glare and ZERO milky white veil.
         let front = SCNMaterial()
-        front.lightingModel = .physicallyBased
+        front.lightingModel = .lambert
         front.diffuse.contents = placeholderArtwork(album)
-        // Matte print rather than a mirror: a heavy clear coat was throwing a
-        // white sheen across every cover and making the artwork read as blown out.
-        front.roughness.contents = NSNumber(value: 0.46)
-        front.metalness.contents = NSNumber(value: 0.0)
-        front.clearCoat.contents = NSNumber(value: 0.12)
-        front.clearCoatRoughness.contents = NSNumber(value: 0.36)
-        front.fresnelExponent = 0.8
 
+        // Solid dark satin jacket spine (no ghostly semi-transparent edges).
         let edge = SCNMaterial()
-        edge.lightingModel = .physicallyBased
-        edge.diffuse.contents = NSColor(calibratedWhite: 0.46, alpha: 0.30)
-        edge.roughness.contents = NSNumber(value: 0.28)
-        edge.transparency = 0.78
+        edge.lightingModel = .lambert
+        edge.diffuse.contents = NSColor(calibratedWhite: 0.18, alpha: 1.0)
 
         let back = SCNMaterial()
-        back.lightingModel = .physicallyBased
+        back.lightingModel = .lambert
         back.diffuse.contents = backCoverArtwork(album)
-        back.roughness.contents = NSNumber(value: 0.46)
-        back.metalness.contents = NSNumber(value: 0.0)
-        back.clearCoat.contents = NSNumber(value: 0.10)
-        back.clearCoatRoughness.contents = NSNumber(value: 0.36)
-        back.fresnelExponent = 0.8
 
         box.materials = [front, edge, back, edge, edge, edge]
         let node = SCNNode(geometry: box)
@@ -736,21 +1056,20 @@ final class VinylSceneController: ObservableObject {
         backNode.eulerAngles = SCNVector3(0, Float.pi, 0)
         node.addChildNode(backNode)
 
-        // A single thin sheet, far lighter than before, only for the faint sheen
-        // at the very edge of the card.
-        let glass = SCNBox(width: size - 0.02, height: size - 0.02, length: 0.02, chamferRadius: 0.016)
-        let glassMaterial = SCNMaterial()
-        glassMaterial.lightingModel = .physicallyBased
-        glassMaterial.diffuse.contents = NSColor(calibratedWhite: 0.90, alpha: 0.012)
-        glassMaterial.roughness.contents = NSNumber(value: 0.45)
-        glassMaterial.metalness.contents = NSNumber(value: 0.0)
-        glassMaterial.transparency = 0.05
-        glassMaterial.blendMode = .alpha
-        glassMaterial.writesToDepthBuffer = false
-        glass.materials = [glassMaterial]
-        let glassNode = SCNNode(geometry: glass)
-        glassNode.position = SCNVector3(0, 0, 0.068)
-        node.addChildNode(glassNode)
+        // Museum gallery dark architectural frame around each artwork in Gallery mode.
+        if framed {
+            let framePad: CGFloat = 0.14
+            let backing = SCNBox(width: size + framePad, height: size + framePad, length: 0.06, chamferRadius: 0.024)
+            let frameMat = SCNMaterial()
+            frameMat.lightingModel = .lambert
+            frameMat.diffuse.contents = NSColor(calibratedRed: 0.10, green: 0.11, blue: 0.15, alpha: 1.0)
+            frameMat.emission.contents = NSColor(calibratedWhite: 0.20, alpha: 1.0)
+            frameMat.emission.intensity = 0.14
+            backing.firstMaterial = frameMat
+            let frameNode = SCNNode(geometry: backing)
+            frameNode.position = SCNVector3(0, 0, -0.045)
+            node.addChildNode(frameNode)
+        }
 
         if let image = artworkImage(album) {
             front.diffuse.contents = image
@@ -762,11 +1081,11 @@ final class VinylSceneController: ObservableObject {
         return node
     }
 
-    /// A faint self-lit layer so the printed artwork stays readable on covers
-    /// that face away from the key light, without flattening the 3D shading.
+    /// Balanced self-lit print floor so every cover keeps true, vivid colors at
+    /// all viewing angles without washing out to white or sinking to pitch black.
     private static func fitPrint(_ material: SCNMaterial) {
         material.emission.contents = material.diffuse.contents
-        material.emission.intensity = 0.07
+        material.emission.intensity = 0.36
     }
 
     private func artworkImage(_ album: VinylAlbum) -> NSImage? {
@@ -947,6 +1266,80 @@ final class VinylSceneController: ObservableObject {
         focus(album)
     }
 
+    /// Seamlessly switches to another album while staying inside the 3D playback stage
+    /// (used by Next / Previous dock buttons, two-finger swipe, and Mac media keys).
+    func switchPlaybackAlbum(_ album: VinylAlbum, trackIndex newTrackIndex: Int = 0, direction: Int = 1) {
+        guard phase.isPlaybackStage else { return }
+        token = UUID()
+        locked = false
+        selected = album
+        trackIndex = max(0, min(newTrackIndex, max(0, album.tracks.count - 1)))
+        adoptAccentLight(for: album)
+
+        let dir: CGFloat = direction >= 0 ? 1 : -1
+
+        // Fade & slide out previous sleeve and holographic resonator
+        if let oldSleeve = sleeveNode {
+            oldSleeve.runAction(.sequence([
+                .group([
+                    .fadeOpacity(to: 0, duration: 0.22),
+                    .moveBy(x: -0.45 * dir, y: 0, z: -0.35, duration: 0.22)
+                ]),
+                .removeFromParentNode()
+            ]))
+            sleeveNode = nil
+        }
+        if let oldPivot = vinylPivot {
+            oldPivot.runAction(.sequence([
+                .group([
+                    .fadeOpacity(to: 0, duration: 0.22),
+                    .moveBy(x: -0.55 * dir, y: 0, z: -0.35, duration: 0.22)
+                ]),
+                .removeFromParentNode()
+            ]))
+            vinylPivot = nil
+        }
+
+        // Spawn fresh sleeve node directly in playback stage (lowered slightly so upper particle lyrics stay unobstructed)
+        let newSleeve = makeSleeveNode(album: album, size: 1.72, framed: false)
+        newSleeve.position = SCNVector3(-1.62 + 0.45 * dir, -0.34, 2.25)
+        newSleeve.scale = SCNVector3(0.80, 0.80, 0.80)
+        newSleeve.eulerAngles = SCNVector3(0, -0.24, 0.02)
+        newSleeve.opacity = 0
+        scene.rootNode.addChildNode(newSleeve)
+        sleeveNode = newSleeve
+
+        let sleeveIn = SCNAction.group([
+            .fadeIn(duration: 0.30),
+            .move(to: SCNVector3(-1.62, -0.34, 2.48), duration: 0.34),
+            .scale(to: 0.86, duration: 0.34)
+        ])
+        sleeveIn.timingMode = .easeOut
+        newSleeve.runAction(sleeveIn)
+
+        // Spawn refined holographic magic-circle resonator (sleeker scale, centered-lower so it never blocks lyrics)
+        let rawScale = UserDefaults.standard.object(forKey: "spaceVinylScale") as? Double ?? 1.0
+        let vinylScale = CGFloat(min(1.20, max(0.85, rawScale)))
+        let newPivot = makeVinylNode(album: album)
+        newPivot.position = SCNVector3(0.42 + 0.55 * dir, -0.30, 2.75)
+        newPivot.scale = SCNVector3(0.98 * vinylScale, 0.98 * vinylScale, 0.98 * vinylScale)
+        newPivot.opacity = 0
+        scene.rootNode.addChildNode(newPivot)
+        vinylPivot = newPivot
+        angle = 0
+        velocity = 0
+
+        let pivotIn = SCNAction.group([
+            .fadeIn(duration: 0.32),
+            .move(to: SCNVector3(0.42, -0.30, 2.92), duration: 0.38),
+            .scale(to: 1.10 * vinylScale, duration: 0.38)
+        ])
+        pivotIn.timingMode = .easeOut
+        newPivot.runAction(pivotIn)
+
+        phase = isPlaying ? .playing : .vinylExtracted
+    }
+
     private func focus(_ album: VinylAlbum) {
         guard !locked else { return }
         locked = true
@@ -963,6 +1356,9 @@ final class VinylSceneController: ObservableObject {
         guard let selectedNode = albumNodes[album.id] else { return }
         sleeveNode = selectedNode
 
+        for decor in galleryDecorNodes {
+            decor.runAction(.fadeOpacity(to: 0, duration: 0.45))
+        }
         for (id, node) in albumNodes where id != album.id {
             node.runAction(.group([
                 .fadeOpacity(to: 0, duration: Double.random(in: 0.65...1.05)),
@@ -998,9 +1394,28 @@ final class VinylSceneController: ObservableObject {
         phase = .vinylExtracting
         let currentToken = token
 
+        // Wrap the extracted sleeve in a subtle transparent liquid-glass casing
+        if sleeve.childNode(withName: "liquidGlassCase", recursively: false) == nil {
+            let glassCase = SCNBox(width: 1.80, height: 1.80, length: 0.145, chamferRadius: 0.055)
+            let glassMat = SCNMaterial()
+            glassMat.lightingModel = .physicallyBased
+            glassMat.diffuse.contents = NSColor(calibratedRed: 0.80, green: 0.88, blue: 1.0, alpha: 0.10)
+            glassMat.transparency = 0.16
+            glassMat.roughness.contents = NSNumber(value: 0.04)
+            glassMat.metalness.contents = NSNumber(value: 0.05)
+            glassMat.clearCoat.contents = NSNumber(value: 1.0)
+            glassMat.clearCoatRoughness.contents = NSNumber(value: 0.02)
+            glassMat.fresnelExponent = 2.6
+            glassMat.writesToDepthBuffer = false
+            glassCase.firstMaterial = glassMat
+            let caseNode = SCNNode(geometry: glassCase)
+            caseNode.name = "liquidGlassCase"
+            sleeve.addChildNode(caseNode)
+        }
+
         let pivot = makeVinylNode(album: album)
-        pivot.position = SCNVector3(-1.4, -0.1, 2.45)
-        pivot.scale = SCNVector3(0.86, 0.86, 0.86)
+        pivot.position = SCNVector3(-1.35, -0.06, 2.50)
+        pivot.scale = SCNVector3(0.84, 0.84, 0.84)
         pivot.opacity = 0
         scene.rootNode.addChildNode(pivot)
         vinylPivot = pivot
@@ -1008,9 +1423,9 @@ final class VinylSceneController: ObservableObject {
         velocity = 0
 
         let sleeveMove = SCNAction.group([
-            .move(to: SCNVector3(-1.85, -0.05, 2.45), duration: 1.35),
-            .scale(to: 0.92, duration: 1.35),
-            .rotateTo(x: 0, y: -0.24, z: 0.03, duration: 1.35)
+            .move(to: SCNVector3(-1.62, -0.34, 2.48), duration: 1.25),
+            .scale(to: 0.86, duration: 1.25),
+            .rotateTo(x: 0, y: -0.24, z: 0.02, duration: 1.25)
         ])
         sleeveMove.timingMode = .easeInEaseOut
         sleeve.runAction(sleeveMove)
@@ -1018,87 +1433,522 @@ final class VinylSceneController: ObservableObject {
         let rawScale = UserDefaults.standard.object(forKey: "spaceVinylScale") as? Double ?? 1.0
         let vinylScale = CGFloat(min(1.20, max(0.85, rawScale)))
         let emerge = SCNAction.sequence([
-            .wait(duration: 0.18),
+            .wait(duration: 0.14),
             .fadeIn(duration: 0.42),
             .group([
-                .move(to: SCNVector3(0.58, 0.02, 3.05), duration: 1.25),
-                .scale(to: 1.46 * vinylScale, duration: 1.25)
+                .move(to: SCNVector3(0.42, -0.30, 2.92), duration: 1.20),
+                .scale(to: 1.10 * vinylScale, duration: 1.20)
             ])
         ])
         emerge.timingMode = .easeInEaseOut
         pivot.runAction(emerge)
 
-        schedule(1.55) {
+        schedule(1.45) {
             guard self.token == currentToken else { return }
             self.phase = self.isPlaying ? .playing : .vinylExtracted
             self.locked = false
         }
     }
 
+    private static var cachedMagicOuterSeals: [String: NSImage] = [:]
+    private static var cachedMagicStarCrests: [String: NSImage] = [:]
+
+    private func currentVinylStyle() -> Vinyl3DStyle {
+        let raw = UserDefaults.standard.string(forKey: "vinyl3DStyle") ?? Vinyl3DStyle.arcane.rawValue
+        return Vinyl3DStyle(rawValue: raw) ?? .arcane
+    }
+
+    /// Rebuilds the active 3D vinyl resonator in place when customization settings change.
+    func refreshVinylStyle() {
+        guard phase.isPlaybackStage, let album = selected else { return }
+        let rawScale = UserDefaults.standard.object(forKey: "spaceVinylScale") as? Double ?? 1.0
+        let vinylScale = CGFloat(min(1.25, max(0.85, rawScale)))
+        let currentPos = vinylPivot?.position ?? SCNVector3(0.42, -0.30, 2.92)
+        vinylPivot?.removeFromParentNode()
+        let fresh = makeVinylNode(album: album)
+        fresh.position = currentPos
+        fresh.scale = SCNVector3(1.10 * vinylScale, 1.10 * vinylScale, 1.10 * vinylScale)
+        fresh.opacity = 1.0
+        scene.rootNode.addChildNode(fresh)
+        vinylPivot = fresh
+    }
+
+    /// Customizable 3D Resonator / Vinyl Platter supporting 5 themes:
+    /// Arcane Seal, Cyber Prism, Sakura Orbit, Solar Halo, and Obsidian LP.
     private func makeVinylNode(album: VinylAlbum) -> SCNNode {
+        visualizerBars.removeAll()
+        smoothedBands = Array(repeating: 0.12, count: 36)
+        visualizerRingNode = nil
+        magicOuterRing = nil
+        magicStarCrest = nil
+        orbitalRingOuter = nil
+        orbitalRingInner = nil
+        glassPulseCore = nil
+        manaShards.removeAll()
+
+        let style = currentVinylStyle()
+        let pal = style.palette
+        let simplified = LegacyMacPerf.isSimplifiedActive
+        let showRings = !simplified && (UserDefaults.standard.object(forKey: "vinyl3DShowRings") as? Bool ?? true)
+        let showParticles = !simplified && (UserDefaults.standard.object(forKey: "vinyl3DParticles") as? Bool ?? true)
+        let glow = CGFloat(min(1.5, max(0.4, UserDefaults.standard.object(forKey: "vinyl3DGlow") as? Double ?? 1.0)))
+
         let pivot = SCNNode()
         pivot.name = "vinyl"
 
-        let record = SCNNode()
-        record.eulerAngles.x = .pi / 2
+        if style == .classic {
+            let lpDisc = SCNCylinder(radius: 1.04, height: 0.018)
+            lpDisc.radialSegmentCount = 120
+            let grooveMat = SCNMaterial()
+            grooveMat.lightingModel = .physicallyBased
+            grooveMat.diffuse.contents = grooveTexture()
+            grooveMat.normal.contents = grooveNormalTexture()
+            grooveMat.roughness.contents = NSNumber(value: 0.24)
+            grooveMat.metalness.contents = NSNumber(value: 0.35)
+            let edgeMat = SCNMaterial()
+            edgeMat.lightingModel = .constant
+            edgeMat.diffuse.contents = pal.primary.withAlphaComponent(0.65 * min(1.0, glow))
+            lpDisc.materials = [edgeMat, grooveMat, grooveMat]
+            let lpNode = SCNNode(geometry: lpDisc)
+            lpNode.eulerAngles.x = .pi / 2
+            lpNode.position = SCNVector3(0, 0, -0.02)
+            pivot.addChildNode(lpNode)
+            magicOuterRing = lpNode
+        } else {
+            let backingDisc = SCNCylinder(radius: 1.06, height: 0.008)
+            backingDisc.radialSegmentCount = 120
+            let backingMat = SCNMaterial()
+            backingMat.lightingModel = .constant
+            backingMat.diffuse.contents = pal.backdrop
+            backingMat.isDoubleSided = true
+            backingMat.writesToDepthBuffer = false
+            backingDisc.materials = [backingMat, backingMat, backingMat]
+            let backingNode = SCNNode(geometry: backingDisc)
+            backingNode.eulerAngles.x = .pi / 2
+            backingNode.position = SCNVector3(0, 0, -0.045)
+            pivot.addChildNode(backingNode)
 
-        let disc = SCNCylinder(radius: 1.0, height: 0.052)
-        disc.radialSegmentCount = 160
-        let groove = SCNMaterial()
-        groove.lightingModel = .physicallyBased
-        groove.diffuse.contents = grooveTexture()
-        groove.normal.contents = grooveNormalTexture()
-        groove.normal.intensity = 0.55
-        groove.roughness.contents = NSNumber(value: 0.28)
-        groove.metalness.contents = NSNumber(value: 0.24)
-        groove.specular.contents = NSColor(calibratedWhite: 0.45, alpha: 1)
-        groove.clearCoat.contents = NSNumber(value: 0.40)
-        let side = SCNMaterial()
-        side.lightingModel = .physicallyBased
-        side.diffuse.contents = NSColor(calibratedWhite: 0.018, alpha: 1)
-        side.roughness.contents = NSNumber(value: 0.30)
-        disc.materials = [side, groove, groove]
-        let discNode = SCNNode(geometry: disc)
-        record.addChildNode(discNode)
+            let outerPlane = SCNPlane(width: 2.08, height: 2.08)
+            let outerMat = SCNMaterial()
+            outerMat.lightingModel = .constant
+            outerMat.diffuse.contents = magicOuterSealTexture(for: style)
+            outerMat.blendMode = .add
+            outerMat.isDoubleSided = true
+            outerMat.writesToDepthBuffer = false
+            outerPlane.firstMaterial = outerMat
+            let outerSealNode = SCNNode(geometry: outerPlane)
+            outerSealNode.position = SCNVector3(0, 0, -0.022)
+            outerSealNode.opacity = min(1.0, 0.82 * glow)
+            pivot.addChildNode(outerSealNode)
+            magicOuterRing = outerSealNode
 
-        let label = SCNCylinder(radius: 0.315, height: 0.058)
-        let labelMaterial = SCNMaterial()
-        labelMaterial.lightingModel = .physicallyBased
-        labelMaterial.diffuse.contents = labelArtwork(album, side: "A")
-        labelMaterial.roughness.contents = NSNumber(value: 0.22)
-        labelMaterial.clearCoat.contents = NSNumber(value: 0.35)
-        let labelBackMaterial = SCNMaterial()
-        labelBackMaterial.lightingModel = .physicallyBased
-        labelBackMaterial.diffuse.contents = labelArtwork(album, side: "B")
-        labelBackMaterial.roughness.contents = NSNumber(value: 0.22)
-        labelBackMaterial.clearCoat.contents = NSNumber(value: 0.35)
-        let labelSide = SCNMaterial()
-        labelSide.diffuse.contents = NSColor(calibratedWhite: 0.05, alpha: 1)
-        label.materials = [labelSide, labelMaterial, labelBackMaterial]
-        let labelNode = SCNNode(geometry: label)
-        labelNode.position = SCNVector3(0, 0.030, 0)
-        record.addChildNode(labelNode)
+            let crestPlane = SCNPlane(width: 1.88, height: 1.88)
+            let crestMat = SCNMaterial()
+            crestMat.lightingModel = .constant
+            crestMat.diffuse.contents = magicStarCrestTexture(for: style)
+            crestMat.blendMode = .add
+            crestMat.isDoubleSided = true
+            crestMat.writesToDepthBuffer = false
+            crestPlane.firstMaterial = crestMat
+            let crestNode = SCNNode(geometry: crestPlane)
+            crestNode.position = SCNVector3(0, 0, 0.004)
+            crestNode.opacity = min(1.0, 0.84 * glow)
+            pivot.addChildNode(crestNode)
+            magicStarCrest = crestNode
+        }
 
-        let hole = SCNCylinder(radius: 0.045, height: 0.068)
-        let holeMaterial = SCNMaterial()
-        holeMaterial.diffuse.contents = NSColor(calibratedWhite: 0.005, alpha: 1)
-        holeMaterial.lightingModel = .constant
-        hole.materials = [holeMaterial]
-        let holeNode = SCNNode(geometry: hole)
-        holeNode.position = SCNVector3(0, 0.032, 0)
-        record.addChildNode(holeNode)
+        // 3. 36-bar 3D Holographic Prism Spectrum Ring
+        let visualizerRing = SCNNode()
+        let barCount = 36
+        let baseRadius: CGFloat = 0.56
+        let p1 = pal.primary.usingColorSpace(.deviceRGB) ?? pal.primary
+        let p2 = pal.secondary.usingColorSpace(.deviceRGB) ?? pal.secondary
+        let p3 = pal.accent.usingColorSpace(.deviceRGB) ?? pal.accent
+        for i in 0..<barCount {
+            let fraction = CGFloat(i) / CGFloat(barCount)
+            let theta = fraction * .pi * 2.0
 
-        let rim = SCNTorus(ringRadius: 1.0, pipeRadius: 0.022)
-        let rimMaterial = SCNMaterial()
-        rimMaterial.lightingModel = .physicallyBased
-        rimMaterial.diffuse.contents = NSColor(calibratedWhite: 0.08, alpha: 1)
-        rimMaterial.metalness.contents = NSNumber(value: 0.35)
-        rim.materials = [rimMaterial]
-        let rimNode = SCNNode(geometry: rim)
-        record.addChildNode(rimNode)
+            let capsule = SCNCapsule(capRadius: 0.0085, height: 0.11)
+            capsule.radialSegmentCount = 10
+            let barMat = SCNMaterial()
+            barMat.lightingModel = .constant
+            let wave = CGFloat(0.5 + 0.5 * sin(Double(theta) * 2.0))
+            let tri = CGFloat(0.5 + 0.5 * cos(Double(theta) * 3.0))
+            let r = p1.redComponent * (1.0 - wave) + (p2.redComponent * (1.0 - tri * 0.45) + p3.redComponent * tri * 0.45) * wave
+            let g = p1.greenComponent * (1.0 - wave) + (p2.greenComponent * (1.0 - tri * 0.45) + p3.greenComponent * tri * 0.45) * wave
+            let b = p1.blueComponent * (1.0 - wave) + (p2.blueComponent * (1.0 - tri * 0.45) + p3.blueComponent * tri * 0.45) * wave
+            barMat.diffuse.contents = NSColor(calibratedRed: r, green: g, blue: b, alpha: min(1.0, 0.86 * glow))
+            barMat.blendMode = .add
+            barMat.writesToDepthBuffer = false
+            capsule.firstMaterial = barMat
 
-        pivot.addChildNode(record)
+            let barNode = SCNNode(geometry: capsule)
+            barNode.position = SCNVector3(cos(theta) * baseRadius, sin(theta) * baseRadius, 0.026)
+            barNode.eulerAngles = SCNVector3(0, 0, Float(theta - .pi / 2.0))
+            visualizerRing.addChildNode(barNode)
+            visualizerBars.append(barNode)
+        }
+        pivot.addChildNode(visualizerRing)
+        visualizerRingNode = visualizerRing
+
+        // 4. Upright Razor-Sharp Crystal Album Core Medallion
+        let coreGroup = SCNNode()
+        coreGroup.position = SCNVector3(0, 0, 0.046)
+        let artPlane = SCNPlane(width: 0.78, height: 0.78)
+        let artMat = SCNMaterial()
+        artMat.lightingModel = .constant
+        artMat.diffuse.contents = circularAlbumArtTexture(for: album)
+        artMat.isDoubleSided = true
+        artPlane.firstMaterial = artMat
+        coreGroup.addChildNode(SCNNode(geometry: artPlane))
+
+        let coreBezel = SCNTorus(ringRadius: 0.394, pipeRadius: 0.0085)
+        coreBezel.ringSegmentCount = 110
+        let bezelMat = SCNMaterial()
+        bezelMat.lightingModel = .constant
+        bezelMat.diffuse.contents = pal.primary.withAlphaComponent(min(1.0, 0.90 * glow))
+        bezelMat.blendMode = .add
+        coreBezel.firstMaterial = bezelMat
+        let bezelNode = SCNNode(geometry: coreBezel)
+        bezelNode.eulerAngles.x = .pi / 2
+        coreGroup.addChildNode(bezelNode)
+
+        pivot.addChildNode(coreGroup)
+        glassPulseCore = coreGroup
+
+        // 5. Twin Laser-Thin 3D Gyroscopic Orbital Halos
+        if showRings {
+            let outerOrbit = SCNTorus(ringRadius: 1.24, pipeRadius: 0.0045)
+            outerOrbit.ringSegmentCount = 140
+            let orbitMat1 = SCNMaterial()
+            orbitMat1.lightingModel = .constant
+            orbitMat1.diffuse.contents = pal.primary.withAlphaComponent(min(1.0, 0.72 * glow))
+            orbitMat1.blendMode = .add
+            orbitMat1.writesToDepthBuffer = false
+            outerOrbit.firstMaterial = orbitMat1
+            let outerOrbitNode = SCNNode(geometry: outerOrbit)
+            outerOrbitNode.eulerAngles = SCNVector3(Float.pi / 2 + 0.36, 0.22, 0)
+            pivot.addChildNode(outerOrbitNode)
+            orbitalRingOuter = outerOrbitNode
+
+            let innerOrbit = SCNTorus(ringRadius: 1.13, pipeRadius: 0.0038)
+            innerOrbit.ringSegmentCount = 120
+            let orbitMat2 = SCNMaterial()
+            orbitMat2.lightingModel = .constant
+            orbitMat2.diffuse.contents = pal.accent.withAlphaComponent(min(1.0, 0.68 * glow))
+            orbitMat2.blendMode = .add
+            orbitMat2.writesToDepthBuffer = false
+            innerOrbit.firstMaterial = orbitMat2
+            let innerOrbitNode = SCNNode(geometry: innerOrbit)
+            innerOrbitNode.eulerAngles = SCNVector3(Float.pi / 2 - 0.30, -0.24, 0.16)
+            pivot.addChildNode(innerOrbitNode)
+            orbitalRingInner = innerOrbitNode
+        }
+
+        // 6. Floating 3D Octahedral Mana Crystal Shards
+        if showParticles {
+            let shardColors: [NSColor] = [
+                pal.primary.withAlphaComponent(min(1.0, 0.92 * glow)),
+                pal.secondary.withAlphaComponent(min(1.0, 0.92 * glow)),
+                pal.accent.withAlphaComponent(min(1.0, 0.92 * glow)),
+            ]
+            let shardCount = 12
+            for i in 0..<shardCount {
+                let shard = SCNNode()
+                let size: CGFloat = (i % 2 == 0) ? 0.036 : 0.026
+                let h: CGFloat = size * 1.45
+                let mat = SCNMaterial()
+                mat.lightingModel = .constant
+                mat.diffuse.contents = shardColors[i % shardColors.count]
+                mat.blendMode = .add
+                mat.writesToDepthBuffer = false
+
+                let topPyr = SCNPyramid(width: size, height: h, length: size)
+                topPyr.firstMaterial = mat
+                let topNode = SCNNode(geometry: topPyr)
+                shard.addChildNode(topNode)
+
+                let botPyr = SCNPyramid(width: size, height: h, length: size)
+                botPyr.firstMaterial = mat
+                let botNode = SCNNode(geometry: botPyr)
+                botNode.eulerAngles.x = .pi
+                shard.addChildNode(botNode)
+
+                let startAngle = CGFloat(i) / CGFloat(shardCount) * .pi * 2.0
+                let radius: CGFloat = 1.02 + CGFloat((i * 37) % 10) * 0.034
+                let baseZ: CGFloat = CGFloat(((i % 5) - 2)) * 0.09
+                let speed: CGFloat = (i % 2 == 0 ? 1.0 : -0.82) * (0.28 + CGFloat(i % 3) * 0.09)
+                let phase = Double(i) * 0.73
+                shard.position = SCNVector3(cos(startAngle) * radius, sin(startAngle) * radius, baseZ)
+                pivot.addChildNode(shard)
+                manaShards.append((node: shard, angle: startAngle, radius: radius, baseZ: baseZ, speed: speed, phase: phase))
+            }
+        }
+
         return pivot
+    }
+
+    /// High-resolution 1024×1024 transparent outer arcane rune & star-orbit seal texture.
+    private func magicOuterSealTexture(for style: Vinyl3DStyle) -> NSImage {
+        if let cached = Self.cachedMagicOuterSeals[style.rawValue] { return cached }
+        let size = 1024
+        let s = CGFloat(size)
+        let cx = s * 0.5
+        let cy = s * 0.5
+        let space = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8,
+                                  bytesPerRow: 0, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            return NSImage(size: NSSize(width: size, height: size))
+        }
+        ctx.setAllowsAntialiasing(true)
+        ctx.setShouldAntialias(true)
+
+        let pal = style.palette
+        let cyan = pal.primary
+        let violet = pal.secondary
+        let sakura = pal.accent
+
+        func strokeCircle(_ radius: CGFloat, width: CGFloat, color: NSColor, glow: CGFloat = 6) {
+            ctx.saveGState()
+            ctx.setShadow(offset: .zero, blur: glow, color: color.withAlphaComponent(0.75).cgColor)
+            ctx.setStrokeColor(color.cgColor)
+            ctx.setLineWidth(width)
+            ctx.addArc(center: CGPoint(x: cx, y: cy), radius: radius, startAngle: 0, endAngle: .pi * 2, clockwise: false)
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
+
+        func drawFourPointStar(at p: CGPoint, outer: CGFloat, inner: CGFloat, color: NSColor) {
+            ctx.saveGState()
+            ctx.setShadow(offset: .zero, blur: 8, color: color.withAlphaComponent(0.85).cgColor)
+            ctx.setFillColor(color.cgColor)
+            ctx.beginPath()
+            for i in 0..<8 {
+                let a = CGFloat(i) * .pi / 4.0
+                let r = (i % 2 == 0) ? outer : inner
+                let pt = CGPoint(x: p.x + cos(a) * r, y: p.y + sin(a) * r)
+                if i == 0 { ctx.move(to: pt) } else { ctx.addLine(to: pt) }
+            }
+            ctx.closePath()
+            ctx.fillPath()
+            ctx.restoreGState()
+        }
+
+        // Outer razor-crisp concentric arcane boundaries
+        strokeCircle(s * 0.478, width: 3.0, color: cyan.withAlphaComponent(0.92), glow: 10)
+        strokeCircle(s * 0.462, width: 1.4, color: violet.withAlphaComponent(0.70), glow: 5)
+        strokeCircle(s * 0.398, width: 2.2, color: violet.withAlphaComponent(0.88), glow: 8)
+        strokeCircle(s * 0.386, width: 1.2, color: cyan.withAlphaComponent(0.55), glow: 4)
+
+        // 72 precision sci-fi degree ticks around the outer perimeter
+        for i in 0..<72 {
+            let a = CGFloat(i) * (.pi * 2.0 / 72.0)
+            let major = (i % 6 == 0)
+            let r0 = s * (major ? 0.448 : 0.464)
+            let r1 = s * 0.477
+            ctx.saveGState()
+            ctx.setStrokeColor((major ? cyan : violet.withAlphaComponent(0.65)).cgColor)
+            ctx.setLineWidth(major ? 2.4 : 1.2)
+            ctx.move(to: CGPoint(x: cx + cos(a) * r0, y: cy + sin(a) * r0))
+            ctx.addLine(to: CGPoint(x: cx + cos(a) * r1, y: cy + sin(a) * r1))
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
+
+        // 12 Anime Magical-Girl Cyber-Arcane Sigils along the rune track
+        let trackR = s * 0.430
+        for i in 0..<12 {
+            let a = CGFloat(i) * (.pi * 2.0 / 12.0) + .pi / 12.0
+            let px = cx + cos(a) * trackR
+            let py = cy + sin(a) * trackR
+            ctx.saveGState()
+            ctx.translateBy(x: px, y: py)
+            ctx.rotate(by: a + .pi / 2.0)
+            let kind = i % 3
+            if kind == 0 {
+                // Glowing 4-point anime sparkle
+                drawFourPointStar(at: .zero, outer: 15, inner: 4.5, color: cyan)
+            } else if kind == 1 {
+                // Delicate crescent moon sigil
+                ctx.setShadow(offset: .zero, blur: 7, color: sakura.withAlphaComponent(0.8).cgColor)
+                ctx.setStrokeColor(sakura.withAlphaComponent(0.95).cgColor)
+                ctx.setLineWidth(2.4)
+                ctx.addArc(center: .zero, radius: 11, startAngle: 0.45, endAngle: .pi * 2 - 0.45, clockwise: false)
+                ctx.strokePath()
+                ctx.setFillColor(sakura.withAlphaComponent(0.95).cgColor)
+                ctx.fillEllipse(in: CGRect(x: 4, y: -2.5, width: 5, height: 5))
+            } else {
+                // Futuristic arcane diamond-rune glyph
+                ctx.setShadow(offset: .zero, blur: 7, color: violet.withAlphaComponent(0.8).cgColor)
+                ctx.setStrokeColor(violet.withAlphaComponent(0.95).cgColor)
+                ctx.setLineWidth(2.0)
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: 0, y: 13))
+                ctx.addLine(to: CGPoint(x: 9, y: 0))
+                ctx.addLine(to: CGPoint(x: 0, y: -13))
+                ctx.addLine(to: CGPoint(x: -9, y: 0))
+                ctx.closePath()
+                ctx.strokePath()
+                ctx.move(to: CGPoint(x: -13, y: 0))
+                ctx.addLine(to: CGPoint(x: 13, y: 0))
+                ctx.strokePath()
+            }
+            ctx.restoreGState()
+        }
+
+        // 4 Cardinal Star Medallions (0°, 90°, 180°, 270°)
+        for i in 0..<4 {
+            let a = CGFloat(i) * (.pi / 2.0)
+            let p = CGPoint(x: cx + cos(a) * s * 0.430, y: cy + sin(a) * s * 0.430)
+            ctx.saveGState()
+            ctx.setStrokeColor(cyan.withAlphaComponent(0.92).cgColor)
+            ctx.setLineWidth(2.0)
+            ctx.addArc(center: p, radius: 19, startAngle: 0, endAngle: .pi * 2, clockwise: false)
+            ctx.strokePath()
+            ctx.restoreGState()
+            drawFourPointStar(at: p, outer: 14, inner: 4, color: sakura)
+        }
+
+        let img = ctx.makeImage().map { NSImage(cgImage: $0, size: NSSize(width: size, height: size)) }
+            ?? NSImage(size: NSSize(width: size, height: size))
+        Self.cachedMagicOuterSeals[style.rawValue] = img
+        return img
+    }
+
+    /// High-resolution 1024×1024 transparent counter-rotating octagram/hexagram magic crest texture.
+    private func magicStarCrestTexture(for style: Vinyl3DStyle) -> NSImage {
+        if let cached = Self.cachedMagicStarCrests[style.rawValue] { return cached }
+        let size = 1024
+        let s = CGFloat(size)
+        let cx = s * 0.5
+        let cy = s * 0.5
+        let space = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8,
+                                  bytesPerRow: 0, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            return NSImage(size: NSSize(width: size, height: size))
+        }
+        ctx.setAllowsAntialiasing(true)
+        ctx.setShouldAntialias(true)
+
+        let pal = style.palette
+        let cyan = pal.primary
+        let violet = pal.secondary
+        let sakura = pal.accent
+
+        // Sacred Octagram (two interlocking rotated squares) — signature magical-girl casting silhouette
+        let starR = s * 0.425
+        for offset in [0.0, CGFloat.pi / 4.0] {
+            ctx.saveGState()
+            let col = offset == 0 ? violet : cyan
+            ctx.setShadow(offset: .zero, blur: 10, color: col.withAlphaComponent(0.8).cgColor)
+            ctx.setStrokeColor(col.withAlphaComponent(0.88).cgColor)
+            ctx.setLineWidth(2.6)
+            ctx.beginPath()
+            for i in 0..<4 {
+                let a = offset + CGFloat(i) * (.pi / 2.0)
+                let pt = CGPoint(x: cx + cos(a) * starR, y: cy + sin(a) * starR)
+                if i == 0 { ctx.move(to: pt) } else { ctx.addLine(to: pt) }
+            }
+            ctx.closePath()
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
+
+        // Inscribed 6-point hexagram in delicate sakura-violet
+        let hexR = s * 0.365
+        for offset in [0.0, CGFloat.pi / 3.0] {
+            ctx.saveGState()
+            ctx.setShadow(offset: .zero, blur: 8, color: sakura.withAlphaComponent(0.7).cgColor)
+            ctx.setStrokeColor(sakura.withAlphaComponent(0.72).cgColor)
+            ctx.setLineWidth(1.8)
+            ctx.beginPath()
+            for i in 0..<3 {
+                let a = offset + CGFloat(i) * (.pi * 2.0 / 3.0)
+                let pt = CGPoint(x: cx + cos(a) * hexR, y: cy + sin(a) * hexR)
+                if i == 0 { ctx.move(to: pt) } else { ctx.addLine(to: pt) }
+            }
+            ctx.closePath()
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
+
+        // 8 Glowing Vertex Nodes & Mini Arcane Rings at the octagram tips
+        for i in 0..<8 {
+            let a = CGFloat(i) * (.pi / 4.0)
+            let p = CGPoint(x: cx + cos(a) * starR, y: cy + sin(a) * starR)
+            let col = (i % 2 == 0) ? sakura : cyan
+            ctx.saveGState()
+            ctx.setShadow(offset: .zero, blur: 9, color: col.cgColor)
+            ctx.setStrokeColor(col.withAlphaComponent(0.92).cgColor)
+            ctx.setLineWidth(2.0)
+            ctx.addArc(center: p, radius: 13, startAngle: 0, endAngle: .pi * 2, clockwise: false)
+            ctx.strokePath()
+            ctx.setFillColor(NSColor.white.withAlphaComponent(0.95).cgColor)
+            ctx.fillEllipse(in: CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8))
+            ctx.restoreGState()
+        }
+
+        // Inner futuristic HUD segmented phase arcs framing the core medallion
+        let hudR = s * 0.255
+        for i in 0..<6 {
+            let start = CGFloat(i) * (.pi / 3.0) + 0.14
+            let end = start + (.pi / 3.0) - 0.28
+            ctx.saveGState()
+            ctx.setShadow(offset: .zero, blur: 6, color: cyan.withAlphaComponent(0.75).cgColor)
+            ctx.setStrokeColor((i % 2 == 0 ? cyan : violet).withAlphaComponent(0.85).cgColor)
+            ctx.setLineWidth(3.0)
+            ctx.addArc(center: CGPoint(x: cx, y: cy), radius: hudR, startAngle: start, endAngle: end, clockwise: false)
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
+
+        let img = ctx.makeImage().map { NSImage(cgImage: $0, size: NSSize(width: size, height: size)) }
+            ?? NSImage(size: NSSize(width: size, height: size))
+        Self.cachedMagicStarCrests[style.rawValue] = img
+        return img
+    }
+
+    /// Crisp upright circular-masked album artwork texture for the crystal core medallion.
+    private func circularAlbumArtTexture(for album: VinylAlbum) -> NSImage {
+        let size = 512
+        let s = CGFloat(size)
+        let space = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8,
+                                  bytesPerRow: 0, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            return artworkImage(album) ?? placeholderArtwork(album)
+        }
+        ctx.setAllowsAntialiasing(true)
+        ctx.setShouldAntialias(true)
+
+        let circleRect = CGRect(x: 8, y: 8, width: s - 16, height: s - 16)
+        ctx.saveGState()
+        ctx.addEllipse(in: circleRect)
+        ctx.clip()
+
+        let src = artworkImage(album) ?? placeholderArtwork(album)
+        var rect = NSRect(origin: .zero, size: src.size)
+        if let cg = src.cgImage(forProposedRect: &rect, context: nil, hints: nil) {
+            // Aspect-fill centered upright draw
+            let iw = CGFloat(cg.width)
+            let ih = CGFloat(cg.height)
+            let scale = max(circleRect.width / max(1, iw), circleRect.height / max(1, ih))
+            let dw = iw * scale
+            let dh = ih * scale
+            let drawRect = CGRect(x: (s - dw) * 0.5, y: (s - dh) * 0.5, width: dw, height: dh)
+            ctx.draw(cg, in: drawRect)
+        }
+        ctx.restoreGState()
+
+        // Crisp dark inner rim for clear contrast against the luminous bezel
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.04, green: 0.05, blue: 0.12, alpha: 0.85).cgColor)
+        ctx.setLineWidth(6)
+        ctx.strokeEllipse(in: circleRect.insetBy(dx: 3, dy: 3))
+
+        guard let out = ctx.makeImage() else { return src }
+        return NSImage(cgImage: out, size: NSSize(width: size, height: size))
     }
 
     private static var cachedGrooveDiffuse: NSImage?
@@ -1245,7 +2095,7 @@ final class VinylSceneController: ObservableObject {
     private func adoptAccentLight(for album: VinylAlbum) {
         let color = accentColor(for: album)
         accentLight.color = color
-        accentLight.intensity = 380
+        accentLight.intensity = 140
         scene.background.contents = nil
     }
 

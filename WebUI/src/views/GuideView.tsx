@@ -13,6 +13,7 @@ import {
 import { memo, useMemo, useState } from 'react'
 
 import { RefractionGrid } from '@/components/RefractionGrid'
+import type { TourScope } from '@/components/SpotlightTour'
 import { GlassButton, GlassCard, GlassTabs } from '@/components/liquid-glass'
 import type { ThemeAccent } from '@/data/albums'
 import { t, type AppLanguage } from '@/lib/i18n'
@@ -27,6 +28,7 @@ type GuideViewProps = {
   onOpenVinyl3D: () => void
   onOpenTheater: () => void
   onReplayIgnition: () => void
+  onStartTour?: (scope: TourScope) => void
 }
 
 export const GuideView = memo(function GuideView({
@@ -37,6 +39,7 @@ export const GuideView = memo(function GuideView({
   onOpenVinyl3D,
   onOpenTheater,
   onReplayIgnition,
+  onStartTour,
 }: GuideViewProps) {
   const [tab, setTab] = useState<GuideTab>('all')
 
@@ -303,6 +306,18 @@ export const GuideView = memo(function GuideView({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                {onStartTour && (
+                  <GlassButton
+                    size="sm"
+                    material="tinted"
+                    className={accent.buttonBgClass}
+                    icon={<HugeiconsIcon icon={SparklesIcon} />}
+                    iconPosition="start"
+                    onClick={() => onStartTour('home')}
+                  >
+                    {t(lang, '开始交互式新手引导', 'Start Interactive Tour')}
+                  </GlassButton>
+                )}
                 <GlassButton
                   size="sm"
                   material="clear"
@@ -314,8 +329,7 @@ export const GuideView = memo(function GuideView({
                 </GlassButton>
                 <GlassButton
                   size="sm"
-                  material="tinted"
-                  className={accent.buttonBgClass}
+                  material="clear"
                   icon={<HugeiconsIcon icon={GridViewIcon} />}
                   iconPosition="start"
                   onClick={() => onNavigate('services')}
@@ -383,7 +397,7 @@ export const GuideView = memo(function GuideView({
             options={tabOptions}
           />
           <span className="hidden text-[12px] opacity-50 sm:inline">
-            {t(lang, '每个功能页面底部也配有随行小教程', 'Each page also includes a contextual mini guide')}
+            {t(lang, '首次进入各页面会自动弹出高光交互引导，完成后即自动消失', 'Interactive spotlight tours auto-run on first visit, then disappear cleanly')}
           </span>
         </div>
 
@@ -429,6 +443,22 @@ export const GuideView = memo(function GuideView({
                   </div>
 
                   <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                    {onStartTour &&
+                      (mod.id === 'home' ||
+                        mod.id === 'library' ||
+                        mod.id === 'vinyl' ||
+                        mod.id === 'services' ||
+                        mod.id === 'theater') && (
+                        <GlassButton
+                          size="sm"
+                          material="clear"
+                          icon={<HugeiconsIcon icon={SparklesIcon} />}
+                          iconPosition="start"
+                          onClick={() => onStartTour(mod.id as TourScope)}
+                        >
+                          {t(lang, '交互式引导', 'Tour')}
+                        </GlassButton>
+                      )}
                     {mod.secondaryLabel && mod.onSecondaryAction && (
                       <GlassButton
                         size="sm"

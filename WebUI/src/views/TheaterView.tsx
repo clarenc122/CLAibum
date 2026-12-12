@@ -5,7 +5,6 @@ import {
 import { memo, useEffect, useRef } from 'react'
 
 import { AlbumArtwork } from '@/components/CoverFlow'
-import { FeatureGuide } from '@/components/FeatureGuide'
 import { RefractionGrid } from '@/components/RefractionGrid'
 import {
   GlassButton,
@@ -35,7 +34,7 @@ export const TheaterView = memo(function TheaterView({
   album,
   lyricIndex = -1,
   onExit,
-  onOpenGuide,
+  onOpenGuide: _onOpenGuide,
   accent,
   showGrid,
   layoutMode = 'expanded',
@@ -98,16 +97,18 @@ export const TheaterView = memo(function TheaterView({
           </span>
         </div>
 
-        <GlassButton
-          size={minimal ? 'md' : 'lg'}
-          material="clear"
-          className="shrink-0"
-          icon={<HugeiconsIcon icon={MinimizeScreenIcon} />}
-          iconPosition="start"
-          onClick={onExit}
-        >
-          {minimal ? t(lang, '退出', 'Exit') : t(lang, '退出展厅', 'Exit Theater')}
-        </GlassButton>
+        <div data-tour="tour-theater-exit" className="shrink-0">
+          <GlassButton
+            size={minimal ? 'md' : 'lg'}
+            material="clear"
+            className="shrink-0"
+            icon={<HugeiconsIcon icon={MinimizeScreenIcon} />}
+            iconPosition="start"
+            onClick={onExit}
+          >
+            {minimal ? t(lang, '退出', 'Exit') : t(lang, '退出展厅', 'Exit Theater')}
+          </GlassButton>
+        </div>
       </div>
 
       {/* Center Stage: Giant Artwork + Live Lyrics & GlassCard Spec */}
@@ -144,6 +145,7 @@ export const TheaterView = memo(function TheaterView({
           </div>
 
           <div ref={lyricsRef}
+            data-tour="tour-theater-lyrics"
             className={`lyrics-scroll relative flex flex-col overflow-y-auto rounded-[26px] border border-white/10 bg-white/[0.04]  ${minimal ? 'max-h-[240px] gap-2 px-3' : compact ? 'max-h-[250px] gap-2.5 px-4' : 'max-h-[260px] gap-3 px-5'}`}>
             {album.lyrics.map((item, idx) => {
               const active = idx === resolvedIdx
@@ -172,36 +174,6 @@ export const TheaterView = memo(function TheaterView({
       </div>
       </div>
 
-      <div className={`flex items-center justify-end ${minimal ? 'hidden' : ''}`}>
-        <FeatureGuide
-          lang={lang}
-          variant="popover"
-          buttonLabel={t(lang, '展厅小教程', 'Theater Guide')}
-          triggerClassName="h-9 px-3.5 text-[12.5px]"
-          title={t(lang, '什么是「沉浸展厅」？', 'What is Theater Mode?')}
-          summary={t(lang, '全屏纯净聆听空间。', 'Fullscreen distraction-free listening stage.')}
-          whatItIs={t(
-            lang,
-            '沉浸展厅隐藏侧边栏与浏览器式控件，专注呈现超大专辑封面、实时高亮歌词与极简播放控制。',
-            'Theater Mode clears navigation chrome to focus on oversized artwork, auto-scrolling lyrics, and clean transport controls.',
-          )}
-          steps={
-            lang === 'en'
-              ? [
-                  'Follow highlighted lines on the right panel; lyrics scroll smoothly in sync with the track.',
-                  'Use bottom transport buttons (or Space / ← / → keys) to pause or switch songs.',
-                  'Click "Exit Theater" at top-right or press ESC / ⌘⇧F to return.',
-                ]
-              : [
-                  '右侧歌词列表会自动随播放进度高亮滚动。',
-                  '使用右下角播控组（或空格 / ← / → 方向键）即可切歌与暂停。',
-                  '点击右上角「退出展厅」或按 ESC / ⌘⇧F 可随时返回主窗口。',
-                ]
-          }
-          tips={['⌘⇧F', 'ESC', 'Space', '← / →']}
-          onOpenFullGuide={onOpenGuide}
-        />
-      </div>
     </section>
   )
 })

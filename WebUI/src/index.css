@@ -7,7 +7,9 @@ body {
   height: 100%;
   overflow: hidden;
   overscroll-behavior: none;
-  background: #08090f;
+  background: #06070d;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 #root {
@@ -30,6 +32,47 @@ body {
 
 .liquid-spring:active {
   transform: scale(0.96);
+}
+
+/* Flagship Spatial-Glass Surfaces */
+.glass-panel-dark {
+  background: linear-gradient(155deg, rgba(22, 25, 42, 0.72) 0%, rgba(11, 13, 24, 0.80) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow:
+    0 20px 56px rgba(0, 0, 0, 0.52),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
+}
+
+.glass-panel-light {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.80) 0%, rgba(244, 246, 255, 0.72) 100%);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow:
+    0 18px 44px rgba(15, 23, 42, 0.10),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(28px) saturate(160%);
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
+}
+
+.glass-card-dark {
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.065) 0%, rgba(255, 255, 255, 0.025) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow:
+    0 10px 30px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+}
+
+.glass-card-light {
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.88) 0%, rgba(248, 250, 255, 0.74) 100%);
+  border: 1px solid rgba(15, 23, 42, 0.075);
+  box-shadow:
+    0 8px 24px rgba(15, 23, 42, 0.065),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  backdrop-filter: blur(18px) saturate(145%);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
 }
 
 /* Theater lyrics: follow line stays centered; scrollbar thumb only while the user scrolls */
@@ -56,7 +99,6 @@ body {
   background: rgba(110, 110, 125, 0.45);
 }
 
-
 @keyframes vinyl-aura-in {
   from { opacity: 0 }
   to { opacity: 0.6 }
@@ -65,4 +107,62 @@ body {
 @keyframes vinyl-ambient-in {
   from { opacity: 0; }
   to { opacity: 0.30; }
+}
+
+@keyframes eq-bar-dance {
+  0%, 100% { transform: scaleY(0.28); }
+  50% { transform: scaleY(1); }
+}
+
+.eq-bar-1 { animation: eq-bar-dance 0.85s ease-in-out infinite; transform-origin: bottom; }
+.eq-bar-2 { animation: eq-bar-dance 0.62s ease-in-out infinite 0.15s; transform-origin: bottom; }
+.eq-bar-3 { animation: eq-bar-dance 0.94s ease-in-out infinite 0.30s; transform-origin: bottom; }
+
+@keyframes subtle-float {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-4px); }
+}
+
+.animate-subtle-float {
+  animation: subtle-float 5.5s ease-in-out infinite;
+}
+
+/* Legacy macOS (13–16) Simplified Effects Mode */
+html.perf-simplified .glass-panel-dark {
+  background: rgba(16, 18, 30, 0.90) !important;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.32) !important;
+  backdrop-filter: blur(6px) !important;
+  -webkit-backdrop-filter: blur(6px) !important;
+}
+
+html.perf-simplified .glass-panel-light {
+  background: rgba(246, 248, 255, 0.92) !important;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.08) !important;
+  backdrop-filter: blur(6px) !important;
+  -webkit-backdrop-filter: blur(6px) !important;
+}
+
+html.perf-simplified .glass-card-dark {
+  background: rgba(22, 25, 40, 0.84) !important;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html.perf-simplified .glass-card-light {
+  background: rgba(252, 253, 255, 0.92) !important;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html.perf-simplified .backdrop-blur-2xl,
+html.perf-simplified .backdrop-blur-3xl,
+html.perf-simplified .backdrop-blur-xl {
+  backdrop-filter: blur(6px) !important;
+  -webkit-backdrop-filter: blur(6px) !important;
+}
+
+html.perf-simplified .animate-subtle-float {
+  animation: none !important;
 }

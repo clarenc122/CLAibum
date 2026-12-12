@@ -82,10 +82,14 @@ private struct MainWindowSizeProbe: NSViewRepresentable {
                     Button(tr("沉浸模式", "Immersive mode")) { NotificationCenter.default.post(name: .meltToggleImmersive, object: nil) }
                         .keyboardShortcut("f", modifiers: [.command, .shift])
                 }
-                CommandMenu("播放") {
-                    Button("播放 / 暂停") { CrystalDesktopCenter.shared.playPause() }.keyboardShortcut(.space, modifiers: .command)
-                    Button("下一首") { CrystalDesktopCenter.shared.next() }.keyboardShortcut(.rightArrow, modifiers: .command)
-                    Button("上一首") { CrystalDesktopCenter.shared.previous() }.keyboardShortcut(.leftArrow, modifiers: .command)
+                CommandMenu(tr("播放", "Playback")) {
+                    Button(tr("播放 / 暂停", "Play / Pause")) { CrystalDesktopCenter.shared.playPause() }.keyboardShortcut(.space, modifiers: .command)
+                    Button(tr("下一首", "Next Track")) { CrystalDesktopCenter.shared.next() }.keyboardShortcut(.rightArrow, modifiers: .command)
+                    Button(tr("上一首", "Previous Track")) { CrystalDesktopCenter.shared.previous() }.keyboardShortcut(.leftArrow, modifiers: .command)
+                    Divider()
+                    Button(tr("调大音量", "Volume Up")) { CrystalDesktopCenter.shared.adjustVolume(delta: 0.08) }.keyboardShortcut(.upArrow, modifiers: .command)
+                    Button(tr("调小音量", "Volume Down")) { CrystalDesktopCenter.shared.adjustVolume(delta: -0.08) }.keyboardShortcut(.downArrow, modifiers: .command)
+                    Button(tr("静音 / 取消静音", "Mute / Unmute")) { CrystalDesktopCenter.shared.toggleMute() }.keyboardShortcut(.downArrow, modifiers: [.command, .option])
                 }
             }
         Settings { SettingsView(player: player, importMusic: { player.importFiles(context: container.mainContext) }).environment(\.locale, Locale(identifier: language)).preferredColorScheme(appearance == "dark" ? .dark : appearance == "light" ? .light : nil).frame(width: 840, height: 640) }.modelContainer(container)

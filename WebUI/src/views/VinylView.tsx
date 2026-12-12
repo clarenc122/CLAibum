@@ -3,9 +3,8 @@ import { Album02Icon, PauseIcon, PlayIcon } from '@hugeicons/core-free-icons'
 import { memo, useCallback, useEffect, useState } from 'react'
 
 import { AlbumArtwork } from '@/components/CoverFlow'
-import { FeatureGuide } from '@/components/FeatureGuide'
 import { RefractionGrid } from '@/components/RefractionGrid'
-import { GlassButton, GlassCard, GlassTabs } from '@/components/liquid-glass'
+import { GlassActionButton, GlassButton, GlassCard, GlassTabs } from '@/components/liquid-glass'
 import { RangeSlider } from '@/components/liquid-glass/controls/RangeSlider'
 import type { AlbumTrack, ThemeAccent } from '@/data/albums'
 import { t, type AppLanguage } from '@/lib/i18n'
@@ -41,7 +40,7 @@ export const VinylView = memo(function VinylView({
   playing,
   onTogglePlay,
   onOpen3D,
-  onOpenGuide,
+  onOpenGuide: _onOpenGuide,
   accent,
   showGrid,
 }: VinylViewProps) {
@@ -109,9 +108,9 @@ export const VinylView = memo(function VinylView({
   }, [])
 
   const spinSeconds = rpm === '33' ? '14s' : rpm === '45' ? '9s' : '5.5s'
-  const glowSpread = Math.round(28 + (subBass / 100) * 52)
-  const glowAlpha = (0.20 + (amethystReverb / 100) * 0.44).toFixed(2)
-  const rimAlpha = (0.28 + (stageWidth / 100) * 0.50).toFixed(2)
+  const glowSpread = Math.round(30 + (subBass / 100) * 56)
+  const glowAlpha = (0.24 + (amethystReverb / 100) * 0.44).toFixed(2)
+  const rimAlpha = (0.30 + (stageWidth / 100) * 0.50).toFixed(2)
 
   return (
     <section className="relative flex min-h-0 flex-col gap-4 overflow-y-auto overflow-x-hidden px-6 pt-2 pb-6 min-[1180px]:px-8">
@@ -119,7 +118,7 @@ export const VinylView = memo(function VinylView({
 
       {/* Top Row: Speed Mode Tabs + 3D Space & Disc Play Toggle */}
       <div className="relative z-20 flex shrink-0 flex-wrap items-center justify-between gap-x-5 gap-y-2.5">
-        <div className="min-w-0 shrink overflow-hidden">
+        <div data-tour="tour-vinyl-rpm" className="min-w-0 shrink overflow-hidden">
           <GlassTabs<RpmMode>
             aria-label={t(lang, '晶盘转速模式', 'Turntable RPM')}
             size={narrow ? 'sm' : 'md'}
@@ -131,39 +130,46 @@ export const VinylView = memo(function VinylView({
 
         <div className="relative z-20 flex shrink-0 items-center gap-2.5">
           {onOpen3D && (
-            <GlassButton
-              size="md"
-              material="clear"
-              icon={<HugeiconsIcon icon={Album02Icon} />}
-              iconPosition="start"
-              onClick={onOpen3D}
-            >
-              {t(lang, '3D 专辑空间', '3D Album Room')}
-            </GlassButton>
+            <div data-tour="tour-vinyl-3d">
+              <GlassButton
+                size="md"
+                material="clear"
+                icon={<HugeiconsIcon icon={Album02Icon} />}
+                iconPosition="start"
+                onClick={onOpen3D}
+              >
+                {t(lang, '3D 专辑空间', '3D Album Room')}
+              </GlassButton>
+            </div>
           )}
-          <GlassButton
+          <GlassActionButton
             size={narrow ? 'sm' : 'md'}
             material="tinted"
             className={accent.buttonBgClass}
             icon={<HugeiconsIcon icon={playing ? PauseIcon : PlayIcon} />}
-            iconPosition="start"
-            onClick={onTogglePlay}
+            pendingLabel={playing ? t(lang, '制动中', 'Stopping') : t(lang, '启转中', 'Spinning')}
+            successLabel={playing ? t(lang, '已暂停', 'Paused') : t(lang, '运转中', 'Playing')}
+            resetAfter={1200}
+            onAction={async () => {
+              onTogglePlay()
+              await new Promise((r) => setTimeout(r, 240))
+            }}
           >
             {playing ? t(lang, '暂停晶盘', 'Pause Disc') : t(lang, '启动晶盘', 'Spin Disc')}
-          </GlassButton>
+          </GlassActionButton>
         </div>
       </div>
 
       {/* Centered CLAibum Optical Disc Stage + Real-Time Acoustic Controls */}
       <div className="flex flex-1 items-center justify-center py-2">
         <div className="grid w-full max-w-[1040px] grid-cols-1 items-center gap-10 lg:grid-cols-[minmax(0,1.08fr)_minmax(0,0.92fr)]">
-          {/* Left: Sleeve on left + translucent crystal disc emerging cleanly on the right (clickable to toggle play) */}
+          {/* Left: Sleeve on left + translucent holographic crystal disc emerging on the right */}
           <div className="relative isolate flex h-[292px] items-center justify-center min-[1180px]:h-[340px]">
             <div
               aria-hidden
               className="pointer-events-none absolute left-1/2 top-1/2 -z-10 h-[360px] w-[360px] -translate-x-1/2 -translate-y-1/2 rounded-full opacity-0 [animation:vinyl-aura-in_800ms_ease-out_forwards] min-[1180px]:h-[460px] min-[1180px]:w-[460px]"
               style={{
-                background: `radial-gradient(circle at 50% 50%, ${accent.primaryAura} 0%, ${accent.secondaryAura} ${Math.round(18 + (stageWidth / 100) * 14)}%, transparent 42%)`,
+                background: `radial-gradient(circle at 50% 50%, ${accent.primaryAura} 0%, ${accent.secondaryAura} ${Math.round(18 + (stageWidth / 100) * 14)}%, transparent 45%)`,
               }}
             />
 
@@ -172,11 +178,11 @@ export const VinylView = memo(function VinylView({
               onClick={onTogglePlay}
               aria-label={playing ? '暂停晶盘播放' : '启动晶盘播放'}
               title={playing ? '点击暂停播放' : '点击启动晶盘播放'}
-              className="group relative flex cursor-pointer items-center rounded-[30px] text-left transition-transform duration-300 hover:scale-[1.015] active:scale-[0.99] outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+              className="group relative flex cursor-pointer items-center rounded-[30px] text-left transition-transform duration-300 hover:scale-[1.02] active:scale-[0.99] outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
             >
               {/* Front Frosted Translucent Sleeve */}
-              <div className="relative z-10 size-[210px] overflow-hidden rounded-[30px] border border-white/[0.10] bg-white/[0.03] p-1 shadow-[0_16px_36px_rgba(0,0,0,0.30),inset_0_1px_0_rgba(255,255,255,0.20)] backdrop-blur-xl min-[1180px]:size-[256px] min-[1180px]:rounded-[32px] min-[1180px]:p-1.5 min-[1180px]:border-white/[0.14] min-[1180px]:shadow-[0_28px_64px_rgba(0,0,0,0.46),inset_0_1px_0_rgba(255,255,255,0.24)]">
-                <div className="size-full overflow-hidden rounded-[26px] min-[1180px]:rounded-[26px]">
+              <div className="relative z-10 size-[210px] overflow-hidden rounded-[30px] border border-white/[0.14] bg-white/[0.04] p-1 shadow-[0_18px_42px_rgba(0,0,0,0.38),inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-xl min-[1180px]:size-[256px] min-[1180px]:rounded-[32px] min-[1180px]:p-1.5 min-[1180px]:border-white/[0.16] min-[1180px]:shadow-[0_28px_64px_rgba(0,0,0,0.52),inset_0_1px_0_rgba(255,255,255,0.26)]">
+                <div className="size-full overflow-hidden rounded-[26px]">
                   <AlbumArtwork kind={album.artworkKind} title={album.title} artworkUrl={album.artworkUrl} />
                 </div>
                 <div
@@ -184,7 +190,7 @@ export const VinylView = memo(function VinylView({
                   className="pointer-events-none absolute inset-0 rounded-[inherit]"
                   style={{
                     background:
-                      'linear-gradient(155deg, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0.03) 34%, transparent 65%)',
+                      'linear-gradient(155deg, rgba(255,255,255,0.24) 0%, rgba(255,255,255,0.03) 34%, transparent 65%)',
                   }}
                 />
               </div>
@@ -193,9 +199,8 @@ export const VinylView = memo(function VinylView({
               <div
                 className="relative -ml-[86px] flex size-[202px] items-center justify-center rounded-full border border-white/35 transition-shadow duration-300 min-[1180px]:-ml-28 min-[1180px]:size-[246px] min-[1180px]:border-white/50"
                 style={{
-                  background:
-                    'radial-gradient(circle at 38% 34%, rgba(255,255,255,0.68) 0%, rgba(196,181,253,0.30) 46%, rgba(56,189,248,0.24) 100%)',
-                  boxShadow: `0 0 ${glowSpread}px rgba(139, 92, 246, ${glowAlpha})`,
+                  background: `conic-gradient(from 0deg, rgba(22,24,46,0.92), ${accent.hex}66, rgba(56,189,248,0.45), rgba(22,24,46,0.92), rgba(236,72,153,0.45), rgba(22,24,46,0.92))`,
+                  boxShadow: `0 0 ${glowSpread}px ${accent.hex}55, inset 0 0 24px rgba(255,255,255,${glowAlpha})`,
                   animation: `spin ${spinSeconds} linear infinite`,
                   animationPlayState: playing ? 'running' : 'paused',
                 }}
@@ -206,11 +211,17 @@ export const VinylView = memo(function VinylView({
                   style={{
                     borderColor: `rgba(255, 255, 255, ${rimAlpha})`,
                     background:
-                      'linear-gradient(135deg, rgba(255,255,255,0.40) 0%, transparent 45%, rgba(165,243,252,0.40) 100%)',
+                      'repeating-radial-gradient(circle at center, transparent 0px, transparent 4px, rgba(255,255,255,0.07) 5px, transparent 6px)',
                   }}
                 />
-                <div className="flex size-20 items-center justify-center rounded-full border border-white/55 bg-white/18">
-                  <div className="size-8 rounded-full border border-white/60 bg-violet-400/50 shadow-[0_0_20px_rgba(237,233,254,0.9)]" />
+                <div className="flex size-20 items-center justify-center rounded-full border border-white/55 bg-[#0b0d1a]/80 backdrop-blur-md">
+                  <div
+                    className="size-8 rounded-full border border-white/70"
+                    style={{
+                      backgroundColor: `${accent.hex}aa`,
+                      boxShadow: `0 0 20px ${accent.hex}`,
+                    }}
+                  />
                 </div>
               </div>
             </button>
@@ -218,7 +229,7 @@ export const VinylView = memo(function VinylView({
 
           {/* Right: Clean GlassCard Readout + WebGL2 RangeSlider Tone Engine */}
           <div className="relative flex flex-col gap-5">
-            <GlassCard className="flex items-center justify-between gap-4 p-5">
+            <GlassCard className="flex items-center justify-between gap-4 border border-white/15 p-5 shadow-[0_16px_42px_rgba(0,0,0,0.32)]">
               <div className="min-w-0 flex-1">
                 <div className="flex min-w-0 items-center gap-2.5">
                   <span className="truncate text-[16px] font-bold">{album.title}</span>
@@ -233,12 +244,15 @@ export const VinylView = memo(function VinylView({
                 </p>
               </div>
               <div className="shrink-0 text-right">
-                <span className="block text-[13px] font-semibold tabular-nums opacity-80">{rpm} RPM</span>
+                <span className="block text-[13px] font-semibold tabular-nums opacity-85">{rpm} RPM</span>
                 <span className="block text-[11px] opacity-55">{rpmPresets[rpm].toneLabel}</span>
               </div>
             </GlassCard>
 
-            <div className="flex flex-col gap-4 rounded-[26px] border border-white/10 bg-white/[0.04] p-5">
+            <div
+              data-tour="tour-vinyl-sliders"
+              className="flex flex-col gap-4 rounded-[26px] border border-white/12 bg-white/[0.045] p-5 shadow-[0_12px_32px_rgba(0,0,0,0.26),inset_0_1px_0_rgba(255,255,255,0.10)] backdrop-blur-xl"
+            >
               <RangeSlider
                 label={t(lang, '声场宽度 (Soundstage)', 'Soundstage Width')}
                 value={stageWidth}
@@ -264,39 +278,6 @@ export const VinylView = memo(function VinylView({
           </div>
         </div>
       </div>
-
-      <FeatureGuide
-        lang={lang}
-        title={t(lang, '什么是「黑胶晶盘与 3D 专辑空间」？', 'What is Vinyl Studio & 3D Room?')}
-        summary={t(
-          lang,
-          '模拟 33 / 45 / 78 RPM 唱机转速与光学混响声场，并支持一键进入原生 3D 立体专辑空间。',
-          'Simulates classic 33 / 45 / 78 RPM turntable dynamics, soundstage optics, and an interactive 3D Vinyl Room.',
-        )}
-        whatItIs={t(
-          lang,
-          '晶盘展台将当前专辑化为可点击控播的紫晶黑胶唱盘，通过转速预设与三段声场滑块塑造不同听感与光晕氛围。',
-          'Vinyl Studio turns your active album into an interactive turntable with curated acoustic presets and a native 3D room viewer.',
-        )}
-        steps={
-          lang === 'en'
-            ? [
-                'Choose 33 RPM (Warm), 45 RPM (Master), or 78 RPM (Archive) to load matched speed & tone presets.',
-                'Click the spinning vinyl disc directly (or top-right Play button) to start or pause playback.',
-                'Click "3D Vinyl Room" in the top-right to explore your album collection in interactive 3D space.',
-              ]
-            : [
-                '在左上角切换 33 RPM 暖声 / 45 RPM 母带 / 78 RPM 典藏，自动应用对应音色与转速。',
-                '直接点击左侧转动唱片（或右上角播放按钮）即可快速控播，拖动右侧滑块可实时微调声场与低频。',
-                '点击右上角「3D 专辑空间」进入原生 3D 立体唱片室自由旋转查看专辑。',
-              ]
-        }
-        tips={[
-          t(lang, '点击唱片即可播放/暂停', 'Click Disc to Play/Pause'),
-          t(lang, '调音参数自动保存', 'Auto-saved Presets'),
-        ]}
-        onOpenFullGuide={onOpenGuide}
-      />
     </section>
   )
 })

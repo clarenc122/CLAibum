@@ -104,7 +104,9 @@ import UniformTypeIdentifiers
         if current == nil { if !queue.isEmpty { play(at: 0) }; return }
         if duration > 0 && progress >= duration - 0.05 { seek(0) }
         wantsPlayback = true
+        playing = true
         audio.playImmediately(atRate: 1.0)
+        publish()
     }
     func pause() { wantsPlayback = false; audio.pause(); playing = false; publish() }
     func toggle() { (playing || wantsPlayback) ? pause() : resume() }
@@ -166,8 +168,9 @@ import UniformTypeIdentifiers
         let changed = t.id != publishedTrack || playing != publishedPlaying
         guard force || changed || Date().timeIntervalSince(lastPublished) > 1.0 else { return }
         lastPublished = Date(); publishedTrack = t.id; publishedPlaying = playing
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = [MPMediaItemPropertyTitle: t.title, MPMediaItemPropertyArtist: t.artist, MPMediaItemPropertyPlaybackDuration: duration, MPNowPlayingInfoPropertyElapsedPlaybackTime: progress, MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0]
-        MPNowPlayingInfoCenter.default().playbackState = playing ? .playing : .paused
+        #if !MELT_PORTABLE
+        CrystalDesktopCenter.shared.notifyPlaybackUpdated()
+        #endif
     }
     func importFiles(context: ModelContext) {
         guard !importing else { return }

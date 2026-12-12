@@ -194,6 +194,8 @@ type CoverFlowProps = {
   activeAlbumId?: string
   onSelectGrid?: (album: AlbumTrack) => void
   layoutMode?: 'expanded' | 'compact' | 'minimum'
+  coverSpacing?: 'compact' | 'medium' | 'wide'
+  coverTilt?: 'subtle' | 'classic' | 'dramatic'
 }
 
 type FlowGeometry = { width: number; height: number }
@@ -209,6 +211,8 @@ export const CoverFlow = memo(function CoverFlow({
   activeAlbumId,
   onSelectGrid,
   layoutMode = 'expanded',
+  coverSpacing = 'medium',
+  coverTilt = 'classic',
 }: CoverFlowProps) {
   const stageRef = useRef<HTMLDivElement | null>(null)
   const [geometry, setGeometry] = useState<FlowGeometry>({ width: 0, height: 0 })
@@ -272,18 +276,12 @@ export const CoverFlow = memo(function CoverFlow({
     )
   }
 
-  // Artwork follows BOTH axes: the cover shrinks when the window gets shorter,
-  // not merely narrower. Never let it eclipse the info / transport areas.
-  const artworkSize = Math.floor(
-    Math.max(
-      148,
-      Math.min(
-        stageWidth * 0.42,
-        stageHeight * 0.62,
-        layoutMode === 'minimum' ? 224 : 330,
-      ),
-    ),
-  )
+  // Artwork follows BOTH axes so cards fit cleanly without colliding with info/transport,
+  // while giving minimized windows a larger, punchier hero cover (only 3 cards shown).
+  const artworkSize =
+    layoutMode === 'minimum'
+      ? Math.floor(Math.max(188, Math.min(stageWidth * 0.48, stageHeight * 0.82, 268)))
+      : Math.floor(Math.max(168, Math.min(stageWidth * 0.36, stageHeight * 0.72, 336)))
 
   const radius =
     layoutMode === 'minimum'
@@ -293,18 +291,25 @@ export const CoverFlow = memo(function CoverFlow({
         : 1
 
   // Only trust the fractional offset while a gesture is live; a stale fraction
-  // must never skew the resting deck.
-  const center = activeIndex + (flowActive ? flowFraction : 0)
+  // must never skew the resting deck. Softly clamp past the first/last album.
+  const rawCenter = activeIndex + (flowActive ? flowFraction : 0)
+  const maxIndex = Math.max(0, albums.length - 1)
+  const center =
+    rawCenter < 0
+      ? rawCenter * 0.25
+      : rawCenter > maxIndex
+        ? maxIndex + (rawCenter - maxIndex) * 0.25
+        : rawCenter
+
   const visibleItems = albums
     .map((item, idx) => ({ item, idx }))
-    .filter(({ idx }) => Math.abs(idx - center) <= radius + 0.25)
+    .filter(({ idx }) => Math.abs(idx - center) <= radius + 0.35)
 
   return (
     <div
       ref={stageRef}
       data-coverflow-stage
       className="relative flex min-h-0 w-full flex-1 items-center justify-center select-none"
-      style={{ perspective: '1600px' }}
     >
       {visibleItems.map(({ item, idx }) => {
         const offset = idx - center
@@ -312,13 +317,20 @@ export const CoverFlow = memo(function CoverFlow({
         const slideDir = offset === 0 ? 1 : Math.sign(offset)
         const isActive = abs < 0.001
 
-        // Reference deck, painted flat in z-index order so planes can never
-        // intersect: centre flat, neighbours cup inward with a small hinge.
-        const step = abs <= 1 ? 0.62 * abs : 0.62 + 0.28 * (abs - 1)
+        // Reference 5-card concave half-wrap Cover Flow with customizable spacing & tilt:
+        const baseStep = coverSpacing === 'compact' ? 0.56 : coverSpacing === 'wide' ? 0.78 : 0.68
+        const outerStep = coverSpacing === 'compact' ? 0.28 : coverSpacing === 'wide' ? 0.40 : 0.34
+        const step = abs <= 1 ? baseStep * abs : baseStep + outerStep * (abs - 1)
         const translateX = slideDir * artworkSize * step
-        const rotateY = offset === 0 ? 0 : slideDir * Math.min(12, 10 * abs)
-        const scale = Math.max(0.76, 1 - 0.12 * abs)
-        const opacity = 1
+        const baseTilt = coverTilt === 'subtle' ? 20 : coverTilt === 'dramatic' ? 38 : 30
+        const maxTilt = coverTilt === 'subtle' ? 25 : coverTilt === 'dramatic' ? 44 : 36
+        const angle = abs <= 1 ? baseTilt * abs : Math.min(maxTilt, baseTilt + 4 * (abs - 1))
+        const rotateY = offset === 0 ? 0 : -slideDir * angle
+        const scale =
+          abs <= 1 ? 1 - 0.24 * abs : Math.max(0.5, 0.76 - 0.14 * (abs - 1))
+        const opacity =
+          abs <= radius ? 1 : Math.max(0, 1 - (abs - radius) / 0.35)
+        const brightness = Math.max(0.82, 1 - 0.08 * abs)
 
         return (
           <button
@@ -329,10 +341,11 @@ export const CoverFlow = memo(function CoverFlow({
             style={{
               width: artworkSize,
               height: artworkSize,
-              borderRadius: Math.max(18, Math.round(artworkSize * 0.085)),
-              transform: `translate3d(${translateX}px, 0px, 0px) rotateY(${rotateY}deg) scale(${scale})`,
-              zIndex: 20 - abs,
+              borderRadius: Math.max(16, Math.round(artworkSize * 0.085)),
+              transform: `translate3d(${translateX}px, 0px, 0px) perspective(620px) rotateY(${rotateY}deg) scale(${scale})`,
+              zIndex: Math.round(100 - abs * 20),
               opacity,
+              filter: abs > 0.01 ? `brightness(${brightness.toFixed(3)})` : undefined,
               willChange: 'transform, opacity',
               backfaceVisibility: 'hidden',
               WebkitBackfaceVisibility: 'hidden',
@@ -340,11 +353,11 @@ export const CoverFlow = memo(function CoverFlow({
             className={`absolute aspect-square cursor-pointer overflow-hidden ${
               flowActive
                 ? 'transition-none'
-                : 'transition-[transform,opacity] duration-[240ms] ease-[cubic-bezier(0.16,1,0.3,1)]'
+                : 'transition-[transform,opacity,filter] duration-[240ms] ease-[cubic-bezier(0.16,1,0.3,1)]'
             } outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
               isActive
-                ? 'border border-white/40 shadow-[0_26px_64px_rgba(15,23,42,0.18),0_6px_20px_rgba(15,23,42,0.12)]'
-                : 'border border-white/18 shadow-[0_18px_44px_rgba(15,23,42,0.14)] hover:border-white/30'
+                ? 'border border-white/75 shadow-[0_26px_64px_rgba(15,23,42,0.36),0_8px_22px_rgba(15,23,42,0.22)]'
+                : 'border border-white/30 shadow-[0_14px_34px_rgba(15,23,42,0.22)] hover:border-white/50'
             }`}
           >
             <AlbumArtwork kind={item.artworkKind} title={item.title} artworkUrl={item.artworkUrl} />
