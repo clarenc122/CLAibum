@@ -276,11 +276,11 @@ export const CoverFlow = memo(function CoverFlow({
   // not merely narrower. Never let it eclipse the info / transport areas.
   const artworkSize = Math.floor(
     Math.max(
-      148,
+      156,
       Math.min(
-        stageWidth * 0.43,
-        stageHeight * 0.62,
-        layoutMode === 'minimum' ? 244 : 334,
+        stageWidth * 0.48,
+        stageHeight * 0.74,
+        layoutMode === 'minimum' ? 244 : 380,
       ),
     ),
   )
@@ -288,11 +288,9 @@ export const CoverFlow = memo(function CoverFlow({
   const radius =
     layoutMode === 'minimum'
       ? 1
-      : stageWidth >= artworkSize * 5.1
-        ? 3
-        : stageWidth >= artworkSize * 3.16
-          ? 2
-          : 1
+      : stageWidth >= artworkSize * 3.0
+        ? 2
+        : 1
 
   const center = activeIndex + flowFraction
   const visibleItems = albums
@@ -312,11 +310,11 @@ export const CoverFlow = memo(function CoverFlow({
         const slideDir = offset === 0 ? 1 : Math.sign(offset)
         const isActive = abs < 0.001
 
-        const translateX = slideDir * artworkSize * 0.78 * abs
-        const translateZ = -abs * artworkSize * 0.38
-        const rotateY = offset === 0 ? 0 : slideDir * 34
-        const scale = Math.max(0.68, 1 - 0.12 * abs)
-        const opacity = Math.max(0.38, 1 - 0.26 * abs)
+        const translateX = slideDir * artworkSize * 0.72 * abs
+        const translateZ = -abs * artworkSize * 0.26
+        const rotateY = offset === 0 ? 0 : slideDir * 20
+        const scale = Math.max(0.72, 1 - 0.09 * abs)
+        const opacity = Math.max(0.62, 1 - 0.14 * abs)
 
         return (
           <button
@@ -327,7 +325,7 @@ export const CoverFlow = memo(function CoverFlow({
             style={{
               width: artworkSize,
               height: artworkSize,
-              borderRadius: Math.max(16, Math.round(artworkSize * 0.09)),
+              borderRadius: Math.max(18, Math.round(artworkSize * 0.085)),
               transform: `translate3d(${translateX}px, 0px, ${translateZ}px) rotateY(${rotateY}deg) scale(${scale})`,
               zIndex: 20 - abs,
               opacity,
@@ -341,8 +339,8 @@ export const CoverFlow = memo(function CoverFlow({
                 : 'transition-[transform,opacity] duration-[240ms] ease-[cubic-bezier(0.16,1,0.3,1)]'
             } outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
               isActive
-                ? 'border border-white/35 shadow-[0_28px_72px_rgba(0,0,0,0.75),0_0_46px_rgba(139,92,246,0.28)]'
-                : 'border border-white/15 shadow-[0_20px_50px_rgba(0,0,0,0.65)] hover:border-white/30'
+                ? 'border border-white/40 shadow-[0_26px_64px_rgba(15,23,42,0.18),0_6px_20px_rgba(15,23,42,0.12)]'
+                : 'border border-white/18 shadow-[0_18px_44px_rgba(15,23,42,0.14)] hover:border-white/30'
             }`}
           >
             <AlbumArtwork kind={item.artworkKind} title={item.title} artworkUrl={item.artworkUrl} />

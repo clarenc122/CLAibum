@@ -797,9 +797,10 @@ export function App() {
       const gesture = albumScrollRef.current
       const now = performance.now()
 
-      // One album every 220 px of trackpad movement. The center follows the
-      // hand as a fractional offset; the row never pins to a dead stop mid-drag.
-      const COVER_STEP_PX = 220
+      // One album every ~147 px of trackpad movement. The hand remains the
+      // source of truth, but the cover flow runs about 1.5x to reduce fatigue.
+      const FLOW_SPEED_MULTIPLIER = 1.5
+      const COVER_STEP_PX = 220 / FLOW_SPEED_MULTIPLIER
 
       if (!payload.ended) {
         const delta = Number(payload.delta) || 0
