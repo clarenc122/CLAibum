@@ -752,9 +752,8 @@ export function App() {
   const lastStatusToastRef = useRef<string | null>(null)
   const searchContainerRef = useRef<HTMLDivElement | null>(null)
   const albumScrollRef = useRef({ total: 0, lastAt: 0 })
-  const flowDragRef = useRef(0)
-  const lastFlowCommitRef = useRef(0)
-  const [flowDragX, setFlowDragX] = useState(0)
+  const flowFractionRef = useRef(0)
+  const [flowFraction, setFlowFraction] = useState(0)
   const [flowActive, setFlowActive] = useState(false)
   const albumsRef = useRef<AlbumTrack[]>(albums)
   albumsRef.current = albums
@@ -798,7 +797,9 @@ export function App() {
       const gesture = albumScrollRef.current
       const now = performance.now()
 
-      const MAX_DRAG = 150
+      // One album every 220 px of trackpad movement. The center follows the
+      // hand as a fractional offset; the row never pins to a dead stop mid-drag.
+      const COVER_STEP_PX = 220
 
       if (!payload.ended) {
         const delta = Number(payload.delta) || 0
@@ -809,31 +810,28 @@ export function App() {
 
         if (viewModeRef.current === 'grid') return
 
-        // Mid-gesture nothing is switched: the whole row is pinned and only
-        // translates with the hand, so it can never twitch between albums.
         setFlowActive(true)
-        flowDragRef.current = Math.max(-MAX_DRAG, Math.min(MAX_DRAG, gesture.total))
-        setFlowDragX(flowDragRef.current)
+        flowFractionRef.current = -gesture.total / COVER_STEP_PX
+        setFlowFraction(flowFractionRef.current)
         return
       }
 
-      let total = gesture.total
+      const total = gesture.total
+      const currentFraction = flowFractionRef.current
       gesture.total = 0
       gesture.lastAt = now
       setFlowActive(false)
-      setFlowDragX(0)
-      flowDragRef.current = 0
+      setFlowFraction(0)
+      flowFractionRef.current = 0
 
       if (viewModeRef.current !== 'grid') {
-        // Exactly one slot per gesture. Keep the old fall-through path from
-        // committing a second step: this return is the ceiling.
-        if (Math.abs(total) >= 24 && now - lastFlowCommitRef.current > 90) {
-          lastFlowCommitRef.current = now
-          const dir = total > 0 ? -1 : 1
-          const totalAlbums = albumsRef.current.length
-          setActiveIndex((idx) => Math.min(Math.max(0, idx + dir), Math.max(0, totalAlbums - 1)))
-          setProgressSnapshot({ progressSec: 0 })
-        }
+        const totalAlbums = albumsRef.current.length
+        setActiveIndex((idx) => {
+          const center = idx + currentFraction
+          const next = Math.min(Math.max(0, Math.round(center)), Math.max(0, totalAlbums - 1))
+          return next
+        })
+        setProgressSnapshot({ progressSec: 0 })
         return
       }
       if (Math.abs(total) < 20) return
@@ -861,8 +859,8 @@ export function App() {
     const resetAlbumGesture = () => {
       albumScrollRef.current.total = 0
       albumScrollRef.current.lastAt = 0
-      flowDragRef.current = 0
-      setFlowDragX(0)
+      flowFractionRef.current = 0
+      setFlowFraction(0)
       setFlowActive(false)
     }
     // If focus leaves the app mid-gesture, the native end event never arrives.
@@ -1757,7 +1755,7 @@ export function App() {
             <CoverFlow
               albums={albums.length > 0 ? albums : [currentAlbum]}
               activeIndex={albums.length > 0 ? safeIndex : 0}
-              flowDragX={flowDragX}
+              flowFraction={flowFraction}
               flowActive={flowActive}
               onSelect={handleCoverFlowSelect}
               viewMode={viewMode}

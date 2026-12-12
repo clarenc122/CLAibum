@@ -186,7 +186,7 @@ export function AlbumArtwork({
 type CoverFlowProps = {
   albums: AlbumTrack[]
   activeIndex: number
-  flowDragX?: number
+  flowFraction?: number
   flowActive?: boolean
   onSelect: (index: number) => void
   viewMode: 'coverflow' | 'grid'
@@ -201,7 +201,7 @@ type FlowGeometry = { width: number; height: number }
 export const CoverFlow = memo(function CoverFlow({
   albums,
   activeIndex,
-  flowDragX = 0,
+  flowFraction = 0,
   flowActive = false,
   onSelect,
   viewMode,
@@ -294,9 +294,10 @@ export const CoverFlow = memo(function CoverFlow({
           ? 2
           : 1
 
+  const center = activeIndex + flowFraction
   const visibleItems = albums
     .map((item, idx) => ({ item, idx }))
-    .filter(({ idx }) => Math.abs(idx - activeIndex) <= radius)
+    .filter(({ idx }) => Math.abs(idx - center) <= radius + 0.25)
 
   return (
     <div
@@ -306,20 +307,16 @@ export const CoverFlow = memo(function CoverFlow({
       style={{ perspective: '1350px' }}
     >
       {visibleItems.map(({ item, idx }) => {
-        const offset = idx - activeIndex
+        const offset = idx - center
         const abs = Math.abs(offset)
-        const isActive = offset === 0
+        const slideDir = offset === 0 ? 1 : Math.sign(offset)
+        const isActive = abs < 0.001
 
-        const translateX =
-          offset === 0
-            ? 0
-            : Math.sign(offset) *
-              artworkSize *
-              (abs === 1 ? 0.78 : abs === 2 ? 1.16 : 1.46)
-        const translateZ = isActive ? artworkSize * 0.25 : -abs * artworkSize * 0.38
-        const rotateY = offset === 0 ? 0 : offset < 0 ? 34 : -34
-        const scale = isActive ? 1 : Math.max(0.68, 0.88 - (abs - 1) * 0.1)
-        const opacity = isActive ? 1 : abs === 1 ? 0.92 : abs === 2 ? 0.66 : 0.38
+        const translateX = slideDir * artworkSize * 0.78 * abs
+        const translateZ = -abs * artworkSize * 0.38
+        const rotateY = offset === 0 ? 0 : slideDir * 34
+        const scale = Math.max(0.68, 1 - 0.12 * abs)
+        const opacity = Math.max(0.38, 1 - 0.26 * abs)
 
         return (
           <button
@@ -331,7 +328,7 @@ export const CoverFlow = memo(function CoverFlow({
               width: artworkSize,
               height: artworkSize,
               borderRadius: Math.max(16, Math.round(artworkSize * 0.09)),
-              transform: `translate3d(${translateX + flowDragX}px, 0px, ${translateZ}px) rotateY(${rotateY}deg) scale(${scale})`,
+              transform: `translate3d(${translateX}px, 0px, ${translateZ}px) rotateY(${rotateY}deg) scale(${scale})`,
               zIndex: 20 - abs,
               opacity,
               willChange: 'transform, opacity',
