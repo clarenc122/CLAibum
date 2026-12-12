@@ -292,7 +292,9 @@ export const CoverFlow = memo(function CoverFlow({
         ? 2
         : 1
 
-  const center = activeIndex + flowFraction
+  // Only trust the fractional offset while a gesture is live; a stale fraction
+  // must never skew the resting deck.
+  const center = activeIndex + (flowActive ? flowFraction : 0)
   const visibleItems = albums
     .map((item, idx) => ({ item, idx }))
     .filter(({ idx }) => Math.abs(idx - center) <= radius + 0.25)
@@ -301,11 +303,8 @@ export const CoverFlow = memo(function CoverFlow({
     <div
       ref={stageRef}
       data-coverflow-stage
-      className="relative flex min-h-0 w-full flex-1 items-center justify-center select-none rounded-[30px] border border-white/60 bg-white/70 shadow-[0_24px_60px_rgba(15,23,42,0.10)] backdrop-blur-xl dark:border-white/12 dark:bg-white/[0.06]"
-      style={{
-        perspective: '1350px',
-        padding: `${Math.round(artworkSize * 0.14)}px ${Math.round(artworkSize * 0.3)}px`,
-      }}
+      className="relative flex min-h-0 w-full flex-1 items-center justify-center select-none"
+      style={{ perspective: '1600px' }}
     >
       {visibleItems.map(({ item, idx }) => {
         const offset = idx - center
@@ -313,14 +312,13 @@ export const CoverFlow = memo(function CoverFlow({
         const slideDir = offset === 0 ? 1 : Math.sign(offset)
         const isActive = abs < 0.001
 
-        // Reference spacing: first neighbour steps 0.6 widths, the outer one
-        // tucks tighter behind it (0.32) so only a sliver peeks out.
-        const step = abs <= 1 ? 0.6 * abs : 0.6 + 0.32 * (abs - 1)
+        // Reference deck, painted flat in z-index order so planes can never
+        // intersect: centre flat, neighbours cup inward with a small hinge.
+        const step = abs <= 1 ? 0.62 * abs : 0.62 + 0.28 * (abs - 1)
         const translateX = slideDir * artworkSize * step
-        const translateZ = -abs * artworkSize * 0.2
-        const rotateY = offset === 0 ? 0 : slideDir * 14
-        const scale = Math.max(0.64, 1 - 0.16 * abs)
-        const opacity = Math.max(0.82, 1 - 0.06 * abs)
+        const rotateY = offset === 0 ? 0 : slideDir * Math.min(12, 10 * abs)
+        const scale = Math.max(0.76, 1 - 0.12 * abs)
+        const opacity = 1
 
         return (
           <button
@@ -332,7 +330,7 @@ export const CoverFlow = memo(function CoverFlow({
               width: artworkSize,
               height: artworkSize,
               borderRadius: Math.max(18, Math.round(artworkSize * 0.085)),
-              transform: `translate3d(${translateX}px, 0px, ${translateZ}px) rotateY(${rotateY}deg) scale(${scale})`,
+              transform: `translate3d(${translateX}px, 0px, 0px) rotateY(${rotateY}deg) scale(${scale})`,
               zIndex: 20 - abs,
               opacity,
               willChange: 'transform, opacity',
