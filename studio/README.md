@@ -5,3 +5,7 @@
 截图、图标、封面和试听音乐来自 CLAibum 主分支的 media 和 Resources。四段原创试听由 WAV 转为 AAC。音乐服务图标仅用于识别对应服务，商标归各自所有者。
 
 Liquid Glass 组件沿用项目 WebUI 中的 bilalgursen/liquid-glass，授权见 src/components/liquid-glass/LICENSE。其他依赖授权见 ../licenses.txt。
+
+网站首次访问按浏览器首选语言顺序选择中文或英文，其他语言默认英文。网址参数 ?lang=zh、?lang=en 和 ?lang=auto 只对本次打开的链接生效。用户在导航栏手动选择后，网站会移除该参数，并在浏览器允许时保存偏好。
+
+previews 目录是 v0.1.15 的 WebUI 在中英文模式下的截图。展示时使用项目的 Demo 音乐和示例服务状态，无需连接真实账号。封面和播放控件可在 #listen 试听，#show 可直接打开滚动介绍。
