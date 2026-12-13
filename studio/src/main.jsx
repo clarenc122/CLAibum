@@ -150,6 +150,9 @@ function Nav() {
           <a className="navlink" href="#faq">
             {t.faq}
           </a>
+          <a className="navlink" href="./portfolio/">
+            {t.portfolio}
+          </a>
           <a href={repo} className="navlink">
             GitHub ↗
           </a>
@@ -881,6 +884,7 @@ function More() {
       </section>
       <footer className="wrap">
         <span>© CLAibum</span>
+        <a href="./portfolio/">{t.portfolio} ↗</a>
         <a href={repo}>GitHub ↗</a>
         <a href={release}>{t.version}</a>
         <a href={privacy}>{t.privacy}</a>

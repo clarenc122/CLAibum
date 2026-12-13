@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "vite build && mkdir -p ../assets && cp dist/assets/* ../assets/ && cp dist/index.html ../"
+    "build": "vite build && mkdir -p ../assets ../portfolio && cp dist/assets/* ../assets/ && cp dist/index.html ../ && cp dist/portfolio.html ../portfolio/index.html && python3 -c \"from pathlib import Path; p=Path('../portfolio/index.html'); p.write_text(p.read_text().replace('./assets/','../assets/').replace('href=\\\"./icon.png\\\"','href=\\\"../icon.png\\\"'))\""
   },
   "dependencies": {
     "react": "19.3.1",
