@@ -653,10 +653,8 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
                 let running = self?.player.playing == true || self?.online.playing == true || self?.apple.playing == true
                 try? await Task.sleep(for: .milliseconds(running ? 250 : 500))
                 guard !Task.isCancelled, let self else { return }
-                if self.player.playing || self.online.playing || self.apple.playing ||
-                   self.lastSentLyricsKey != "\(self.unified.liveID ?? "")|\(LyricsEngine.shared.revision)" {
-                    self.pushPlaybackTick()
-                }
+                // Send the final pause transition too. Unchanged snapshots are deduplicated.
+                self.pushPlaybackTick()
             }
         }
 
@@ -1652,7 +1650,7 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
             if entry.account.providerID == "apple" {
                 if player.stepUnified == nil, apple.active, apple.currentSong?.id == entry.song.id, queue == apple.queue,
                    occurrence == nil || occurrence == apple.index {
-                    if !apple.playing { apple.toggle() }
+                    apple.resume()
                     pushPlaybackTick(force: true)
                     return
                 }
@@ -1666,7 +1664,7 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
                         return
                     }
                     if online.duration > 0 || online.progress > 0 {
-                        online.toggle()
+                        online.resume()
                         pushPlaybackTick(force: true)
                         return
                     }
@@ -2555,12 +2553,17 @@ private struct CrystalHostSyncModifier: ViewModifier {
                 bridge.latestTracks = tracks
                 bridge.pushLibrarySync()
             }
-            .onChange(of: player.playing) { _, _ in bridge.pushPlaybackTick(force: true) }
-            .onChange(of: player.current?.id) { _, _ in bridge.pushPlaybackTick(force: true) }
-            .onChange(of: online.playing) { _, _ in bridge.pushPlaybackTick(force: true) }
-            .onChange(of: online.current?.id) { _, _ in bridge.pushPlaybackTick(force: true) }
+            .onChange(of: player.playing) { _, _ in playbackChanged() }
+            .onChange(of: player.current?.id) { _, _ in playbackChanged() }
+            .onChange(of: online.playing) { _, _ in playbackChanged() }
+            .onChange(of: online.current?.id) { _, _ in playbackChanged() }
             .onChange(of: online.message) { _, _ in bridge.pushPlaybackTick(force: true) }
-            .onChange(of: apple.playing) { _, _ in bridge.pushPlaybackTick(force: true) }
-            .onChange(of: apple.currentSong?.id) { _, _ in bridge.pushPlaybackTick(force: true) }
+            .onChange(of: apple.playing) { _, _ in playbackChanged() }
+            .onChange(of: apple.currentSong?.id) { _, _ in playbackChanged() }
+    }
+
+    private func playbackChanged() {
+        bridge.pushPlaybackTick(force: true)
+        CrystalDesktopCenter.shared.notifyPlaybackUpdated()
     }
 }

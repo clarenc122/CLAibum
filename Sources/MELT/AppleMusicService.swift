@@ -356,6 +356,7 @@ private struct ITLibrarySnapshot: Sendable {
     func play(_ song: AccountSong, queue requested: [AccountSong], localPlayer: Player, position: Int? = nil) {
         localPlayer.stepUnified = nil
         musicTask?.cancel()
+        musicTask = nil
         let generation = UUID()
         selection = generation
         if active, let prior = currentSong, mkSongs[prior.id] != nil, mkSongs[song.id] == nil {
@@ -434,6 +435,7 @@ private struct ITLibrarySnapshot: Sendable {
             }
             musicTask = Task {
                 guard !Task.isCancelled, self.selection == generation else { return }
+                defer { if self.selection == generation && !Task.isCancelled { self.musicTask = nil } }
                 do {
                     ApplicationMusicPlayer.shared.queue = .init(entries, startingAt: start)
                     try await ApplicationMusicPlayer.shared.play()
@@ -553,20 +555,20 @@ private struct ITLibrarySnapshot: Sendable {
     }
 
     func toggle() {
+        if playing || musicTask != nil { pause() } else { resume() }
+    }
+
+    func resume() {
+        guard active, !playing, musicTask == nil else { return }
         if let song = currentSong, itLocalURLs[song.id] != nil, let avPlayer {
-            if playing { pausedByUser = true; avPlayer.pause(); playing = false }
-            else {
-                pausedByUser = false
-                if duration > 0, progress >= duration { seek(0) }
-                avPlayer.play()
-                playing = true
-            }
+            pausedByUser = false
+            if duration > 0, progress >= duration { seek(0) }
+            avPlayer.play()
+            playing = true
             return
         }
         if let song = currentSong, song.id.hasPrefix("melt://apple/musicapp/") {
-            if playing {
-                pause()
-            } else if progress >= duration, duration > 0, let local = boundLocalPlayer {
+            if progress >= duration, duration > 0, let local = boundLocalPlayer {
                 play(song, queue: queue, localPlayer: local, position: index)
             } else {
                 pausedByUser = false
@@ -575,28 +577,25 @@ private struct ITLibrarySnapshot: Sendable {
             }
             return
         }
-        if playing {
-            pause()
-        } else {
-            pausedByUser = false
-            musicTask?.cancel()
-            let generation = selection
-            musicTask = Task {
+        pausedByUser = false
+        let generation = selection
+        musicTask = Task {
+            guard !Task.isCancelled, self.selection == generation else { return }
+            defer { if self.selection == generation && !Task.isCancelled { self.musicTask = nil } }
+            do {
+                try await ApplicationMusicPlayer.shared.play()
+                guard !Task.isCancelled, self.selection == generation, self.active, !self.pausedByUser else { return }
+                self.playing = true
+            } catch {
                 guard !Task.isCancelled, self.selection == generation else { return }
-                do {
-                    try await ApplicationMusicPlayer.shared.play()
-                    guard !Task.isCancelled, self.selection == generation, self.active, !self.pausedByUser else { return }
-                    self.playing = true
-                } catch {
-                    guard !Task.isCancelled, self.selection == generation else { return }
-                    self.error = error.localizedDescription
-                }
+                self.error = error.localizedDescription
             }
         }
     }
 
     func pause() {
         musicTask?.cancel()
+        musicTask = nil
         pausedByUser = true
         avPlayer?.pause()
         if currentSong.map({ itLocalURLs[$0.id] == nil && !$0.id.hasPrefix("melt://apple/musicapp/") }) ?? true {
@@ -645,13 +644,13 @@ private struct ITLibrarySnapshot: Sendable {
         // to move one entry instead of rebuilding the queue (which stopped the
         // deck and caused the multi-second blackout).
         let literalNext = delta == 1 && next == index + 1
-        let usesSystemQueue = active && !shuffle && literalNext
+        let usesSystemQueue = active && musicTask == nil && !shuffle && literalNext
             && mkSongs[targetSong.id] != nil
             && currentSong.map { mkSongs[$0.id] != nil } == true
             && ApplicationMusicPlayer.shared.queue.currentEntry != nil
         if usesSystemQueue {
-            musicTask?.cancel()
-            selection = UUID()
+            let generation = UUID()
+            selection = generation
             queuePosition = next
             pausedByUser = false
             seekLockUntil = .distantPast
@@ -660,13 +659,18 @@ private struct ITLibrarySnapshot: Sendable {
             duration = 0
             playing = true
             musicTask = Task {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.selection == generation else { return }
+                defer { if self.selection == generation && !Task.isCancelled { self.musicTask = nil } }
                 do {
-                    try await ApplicationMusicPlayer.shared.skipToNextEntry()
-                    guard !Task.isCancelled else { return }
-                    self.playing = ApplicationMusicPlayer.shared.state.playbackStatus == .playing
+                    let system = ApplicationMusicPlayer.shared
+                    try await system.skipToNextEntry()
+                    guard !Task.isCancelled, self.selection == generation, self.active, !self.pausedByUser else { return }
+                    // A paused MusicKit queue can advance without starting the new entry.
+                    if system.state.playbackStatus != .playing { try await system.play() }
+                    guard !Task.isCancelled, self.selection == generation, self.active, !self.pausedByUser else { return }
+                    self.playing = true
                 } catch {
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, self.selection == generation, self.active, !self.pausedByUser else { return }
                     self.play(targetSong, queue: self.queue, localPlayer: localPlayer, position: next)
                 }
             }
@@ -722,6 +726,7 @@ private struct ITLibrarySnapshot: Sendable {
                         self.playing = av.timeControlStatus == .playing
                     }
                 case .musicKit:
+                    guard self.musicTask == nil, !self.pausedByUser else { continue }
                     if self.boundLocalPlayer?.stepUnified != nil, self.playing, !self.pausedByUser,
                        self.duration > 0, self.progress > 0, self.progress >= self.duration - 1.25,
                        ApplicationMusicPlayer.shared.state.playbackStatus == .stopped {

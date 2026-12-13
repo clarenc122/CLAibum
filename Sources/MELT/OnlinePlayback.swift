@@ -244,6 +244,7 @@ final class OnlineWebView: WKWebView {
             old.setAllMediaPlaybackSuspended(true, completionHandler: nil)
             old.pauseAllMediaPlayback(completionHandler: nil)
             old.configuration.userContentController.removeScriptMessageHandler(forName: "meltMediaStarted")
+            old.configuration.userContentController.removeScriptMessageHandler(forName: "meltMediaClock")
             old.configuration.userContentController.removeScriptMessageHandler(forName: "meltMediaEnded")
         }
 
@@ -341,7 +342,8 @@ final class OnlineWebView: WKWebView {
           window.__meltPrimary = (elements) => {
             const audio = elements.filter(e => e && e.tagName === 'AUDIO');
             const active = owner.__meltPlayingAudio;
-            if (active && audio.includes(active)) return active;
+            if (active && !active.paused && !active.ended) return active;
+            if (active && audio.includes(active) && !audio.some(e => !e.paused && !e.ended)) return active;
             return audio.find(e => !e.paused && !e.ended)
               || audio.find(e => e.readyState >= 1 && !e.ended)
               || audio.find(e => e.currentSrc || e.src);
@@ -377,7 +379,16 @@ final class OnlineWebView: WKWebView {
                   el.addEventListener('timeupdate', () => {
                     if (window.__meltUserPaused) {
                       try { el.pause(); } catch (_) {}
+                      return;
                     }
+                    if (owner.__meltPlayingAudio !== el || owner.__meltHold || !owner.__meltToken ||
+                        el.paused || el.ended || el.seeking || !Number.isFinite(el.currentTime)) return;
+                    try {
+                      window.webkit.messageHandlers.meltMediaClock.postMessage({
+                        token: owner.__meltToken, time: el.currentTime,
+                        duration: Number.isFinite(el.duration) ? el.duration : 0
+                      });
+                    } catch (_) {}
                   });
                   el.addEventListener('play', () => {
                     if (rejectPlayback(el)) {
@@ -435,6 +446,7 @@ final class OnlineWebView: WKWebView {
         )
         configuration.userContentController.add(self, name: "meltMediaEnded")
         configuration.userContentController.add(self, name: "meltMediaStarted")
+        configuration.userContentController.add(self, name: "meltMediaClock")
         let view = OnlineWebView(frame: NSRect(x: 0, y: 0, width: 960, height: 600), configuration: configuration)
         view.navigationDelegate = self; view.uiDelegate = self
         return view
@@ -626,12 +638,16 @@ final class OnlineWebView: WKWebView {
         stopForLocal()
     }
 
+    var playbackRequested: Bool { active && !pausedByUser && (playing || loading) }
+
     func toggle() {
-        guard let webView else { return }
-        if playing || (loading && !pausedByUser) {
-            pause()
-            return
-        }
+        if playbackRequested { pause() } else { resume() }
+    }
+
+    // The system may send Play immediately after Next, before WebKit has
+    // reported its first frame. A Play request must never suspend that load.
+    func resume() {
+        guard active, !playbackRequested, let webView else { return }
         if needsReload {
             pausedByUser = false
             reconnects = 0
@@ -863,6 +879,21 @@ final class OnlineWebView: WKWebView {
 
     func userContentController(_ userContentController: WKUserContentController,
                                            didReceive message: WKScriptMessage) {
+        if message.name == "meltMediaClock" {
+            guard message.webView === webView, active, navigationCommitted, !pausedByUser,
+                  !mediaSuspended, !mutedForWrongSong, endHandledFor == nil,
+                  let body = message.body as? [String: Any], body["token"] as? String == mediaToken,
+                  let time = body["time"] as? Double, time.isFinite, time > 0,
+                  Date() >= seekLockUntil || abs(time - seekTarget) <= 1.5 else { return }
+            if let length = body["duration"] as? Double, length.isFinite, length > 0, duration != length {
+                duration = length
+            }
+            if !playing { playing = true }
+            if loading { loading = false }
+            if self.message != nil { self.message = nil }
+            if progress != time { progress = time; lastMovingAt = Date() }
+            return
+        }
         if message.name == "meltMediaStarted" {
             guard let view = message.webView, view === webView, let token = message.body as? String,
                   token == mediaToken, !pausedByUser, active, navigationCommitted else { return }
@@ -1140,8 +1171,8 @@ final class OnlineWebView: WKWebView {
                 // track playing under the surface leaves the UI frozen.
                 let mediaTime = result["time"] as? Double ?? 0
                 let mediaDuration = result["duration"] as? Double ?? 0
-                if mediaDuration > 0 {
-                    if duration != mediaDuration { duration = mediaDuration }
+                if mediaDuration > 0 || result["hasAudio"] as? Bool == true {
+                    if mediaDuration > 0 && duration != mediaDuration { duration = mediaDuration }
                     let reportedPlaying = result["playing"] as? Bool ?? false
                     if playing != reportedPlaying { playing = reportedPlaying }
                     if Date() < seekLockUntil && abs(mediaTime - seekTarget) > 1.5 {
@@ -1171,7 +1202,7 @@ final class OnlineWebView: WKWebView {
                 }
                 return
             }
-            guard path.contains("/player") else {
+            guard path.contains("/player") || result["hasAudio"] as? Bool == true else {
                 if Date().timeIntervalSince(loadStartedAt) > 10, loading {
                     loading = false
                     message = tr("平台跳转异常或需要登录，请点击「展开播放页」查看。", "Platform redirected or requires sign-in — click Open Player.")
@@ -1338,7 +1369,7 @@ final class OnlineWebView: WKWebView {
             let mediaPlaying = result["mediaPlaying"] as? Bool ?? false
             Self.trace("ne tick remaining=\(remaining) mediaTime=\(mediaTime)/\(mediaDur) playing=\(reported || mediaPlaying)")
 
-            if mediaDur > 0 {
+            if mediaDur > 0 || mediaPlaying || mediaTime > 0 {
                 if restorePosition(result, length: mediaDur) { return }
                 if duration != mediaDur { duration = mediaDur }
                 if playing != mediaPlaying { playing = mediaPlaying }

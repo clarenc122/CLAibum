@@ -246,6 +246,8 @@ struct IslandTransport: View {
         Group {
             if let artwork = state.artwork {
                 Image(nsImage: artwork).resizable().scaledToFill()
+            } else if let brand = Bundle.main.image(forResource: "BrandIcon") {
+                Image(nsImage: brand).resizable().scaledToFit()
             } else {
                 ZStack {
                     LinearGradient(colors: [.indigo, .purple], startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -280,6 +282,7 @@ struct IslandTransport: View {
                                 Text(lyrics.currentLineText).font(.system(size: 12, weight: .medium)).foregroundStyle(.cyan)
                             }
                         }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                        PlaybackActivityBars(state: state).foregroundStyle(.white)
                         control(island.saved ? "heart.fill" : "heart",
                                 island.saved ? tr("从统一歌单移除", "Remove from Unified Playlist") : tr("加入统一歌单", "Add to Unified Playlist")) {
                             island.bookmark()
@@ -318,9 +321,12 @@ struct IslandTransport: View {
                             Text(state.title).font(.system(size: 11, weight: .semibold)).lineLimit(1)
                         }
                         Spacer(minLength: 0)
-                        Image(systemName: state.playing ? "waveform" : "pause.fill")
-                            .symbolEffect(.variableColor.iterative, isActive: state.playing && !reduceMotion)
-                            .font(.system(size: 14, weight: .semibold)).foregroundStyle(.mint)
+                        if state.playing {
+                            PlaybackActivityBars(state: state).foregroundStyle(.white)
+                        } else {
+                            Image(systemName: "pause.fill")
+                                .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+                        }
                     }.padding(.horizontal, geometry.notch ? 20 : 12).frame(height: compactHeight).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel(tr("展开播放器", "Expand player"))
             }

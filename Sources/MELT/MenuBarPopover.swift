@@ -7,7 +7,11 @@ final class MenuBarPlayerState: ObservableObject {
     @Published var artist: String = ""
     @Published var album: String = ""
     @Published var playing: Bool = false
-    @Published var progress: Double = 0
+    @Published var progress: Double = 0 {
+        didSet { if progress != oldValue { lastMovement = .now } }
+    }
+    private(set) var lastMovement = Date.now
+    @Published var usesLocalSpectrum = false
     @Published var duration: Double = 0
     @Published var volume: Double = 0.74
     @Published var artwork: NSImage?
@@ -23,6 +27,7 @@ final class MenuBarPlayerState: ObservableObject {
         progress: Double,
         duration: Double,
         volume: Double,
+        usesLocalSpectrum: Bool,
         artworkData: Data?,
         artworkURL: URL?,
         sleepRemainingSec: Int
@@ -35,6 +40,7 @@ final class MenuBarPlayerState: ObservableObject {
         self.duration = duration
         self.volume = volume
         self.sleepRemainingSec = sleepRemainingSec
+        self.usesLocalSpectrum = usesLocalSpectrum
 
         guard artworkData != lastArtData || artworkURL != lastArtURL else { return }
         lastArtData = artworkData
@@ -102,7 +108,42 @@ final class MenuBarMiniPlayerController: NSObject {
     }
 }
 
-private struct MenuBarMiniPlayerView: View {
+/// Use the file's FFT when available. WebKit and MusicKit expose a clock
+/// but no PCM here, so show playback activity only while that clock advances.
+struct PlaybackActivityBars: View {
+    @ObservedObject var state: MenuBarPlayerState
+    @ObservedObject private var spectrum = MeltSpectraAnalyzer.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let measured = state.usesLocalSpectrum && spectrum.isAvailable
+        let animated = state.playing && state.volume > 0 && !reduceMotion
+        TimelineView(.animation(minimumInterval: 1.0 / 24, paused: !animated || measured)) { context in
+            let age = max(0, context.date.timeIntervalSince(state.lastMovement))
+            let phase = state.progress + min(1.5, age)
+            HStack(spacing: 1.5) {
+                ForEach(0..<5) { index in
+                    let value = level(index, phase: phase, measured: measured, moving: age < 1.6)
+                    Capsule().frame(width: 2, height: 3 + 12 * value)
+                }
+            }
+            .frame(width: 16, height: 16)
+            .animation(reduceMotion ? nil : .linear(duration: 0.09), value: spectrum.bands)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func level(_ index: Int, phase: Double, measured: Bool, moving: Bool) -> CGFloat {
+        guard state.playing, state.volume > 0 else { return 0 }
+        let gain = sqrt(min(1, state.volume))
+        if reduceMotion { return index == 2 ? gain : gain * 0.42 }
+        if measured { return min(1, sqrt(spectrum.bands[index + 1]) * 1.35) * gain }
+        guard moving else { return 0 }
+        return gain * (0.55 + 0.43 * sin(phase * (8 + Double(index)) + 1.7 * Double(index)))
+    }
+}
+
+struct MenuBarMiniPlayerView: View {
     @ObservedObject var state: MenuBarPlayerState
     @ObservedObject var lyrics: DesktopLyricsController
     @ObservedObject var soundLab: SoundLabEngine
@@ -123,6 +164,8 @@ private struct MenuBarMiniPlayerView: View {
                         Image(nsImage: img)
                             .resizable()
                             .aspectRatio(contentMode: .fill)
+                    } else if let brand = Bundle.main.image(forResource: "BrandIcon") {
+                        Image(nsImage: brand).resizable().scaledToFit()
                     } else {
                         ZStack {
                             LinearGradient(
@@ -159,6 +202,8 @@ private struct MenuBarMiniPlayerView: View {
                     }
                 }
                 Spacer(minLength: 0)
+                PlaybackActivityBars(state: state)
+                    .foregroundStyle(.primary)
             }
 
             // Progress Scrubber

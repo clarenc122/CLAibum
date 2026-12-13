@@ -113,8 +113,15 @@ final class CrystalDesktopCenter: NSObject {
     static let shared = CrystalDesktopCenter()
 
     private weak var player: Player?
-    private var online: OnlinePlayback { .shared }
-    private var apple: AppleMusicSyncManager { .shared }
+    private let online: OnlinePlayback
+    private let apple: AppleMusicSyncManager
+
+    init(player: Player? = nil, online: OnlinePlayback = .shared, apple: AppleMusicSyncManager = .shared) {
+        self.player = player
+        self.online = online
+        self.apple = apple
+        super.init()
+    }
 
     /// Set by the WebUI host: moves the on-screen page by ±1.
     var navigate: ((Int) -> Void)?
@@ -205,10 +212,10 @@ final class CrystalDesktopCenter: NSObject {
         }
     }
 
-    /// Called by Player.publish() so CrystalDesktopCenter remains the single
-    /// authoritative MPNowPlayingInfoCenter publisher (keeping cover art intact).
+    /// Publish the first real frame immediately instead of leaving the system
+    /// paused until the next timer tick. The signature coalesces observations.
     func notifyPlaybackUpdated() {
-        refresh(force: true)
+        refresh()
     }
 
     // MARK: - Transport
@@ -269,9 +276,9 @@ final class CrystalDesktopCenter: NSObject {
             refresh(force: true)
             return
         }
-        if appleActive { if !apple.playing { apple.toggle() } }
-        else if onlineActive { if !online.playing { online.toggle() } }
-        else { player?.resume() }
+        if appleActive { apple.resume() }
+        else if onlineActive { online.resume() }
+        else if player?.playing != true { player?.resume() }
         onPlaybackStateChanged?()
         refresh(force: true)
     }
@@ -431,12 +438,13 @@ final class CrystalDesktopCenter: NSObject {
         let visible = (UserDefaults.standard.object(forKey: "crystal.showMenuBarStatus") as? Bool) ?? true
         guard visible else { return }
         guard statusItem == nil else { return }
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = item.button {
-            button.image = statusIcon()
-            button.imagePosition = .imageLeft
+            button.title = ""
+            button.image = Self.statusIcon()
+            button.imagePosition = .imageOnly
             button.imageScaling = .scaleProportionallyDown
-            button.font = .systemFont(ofSize: 11, weight: .medium)
+            button.setAccessibilityLabel(tr("CLAibum 迷你播放器", "CLAibum Mini Player"))
             button.toolTip = tr("CLAibum 迷你播放器", "CLAibum Mini Player")
             button.target = self
             button.action = #selector(toggleMenuBarPopover(_:))
@@ -469,39 +477,21 @@ final class CrystalDesktopCenter: NSObject {
         center.skipBackwardCommand.preferredIntervals = [NSNumber(value: clamped)]
     }
 
-    private func statusAttributed(_ text: String) -> NSAttributedString {
-        let result = NSMutableAttributedString()
-        if let icon = statusIcon() {
-            let attachment = NSTextAttachment()
-            attachment.image = icon
-            attachment.bounds = CGRect(x: 0, y: -2, width: 14, height: 14)
-            result.append(NSAttributedString(attachment: attachment))
-            result.append(NSAttributedString(string: "  "))
-        }
-        result.append(NSAttributedString(
-            string: text,
-            attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .medium)]
-        ))
-        return result
-    }
-
-    private var cachedStatusIcon: NSImage?
-    private var lastStatusBarText = ""
     private var cachedMPArtworkKey = ""
     private var cachedMPArtwork: MPMediaItemArtwork?
+    private lazy var brandArtwork = Bundle.main.image(forResource: "BrandIcon").map(nowPlayingArtwork)
 
-    private func statusIcon() -> NSImage? {
-        if let cachedStatusIcon { return cachedStatusIcon }
-        if let url = Bundle.main.url(forResource: "BrandIcon", withExtension: "png"),
-           let image = NSImage(contentsOf: url) {
-            let copy = image.copy() as? NSImage
-            copy?.size = NSSize(width: 14, height: 14)
-            cachedStatusIcon = copy
-            return copy
+    static func statusIcon() -> NSImage {
+        let image = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { rect in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            context.setFillColor(NSColor.white.cgColor)
+            context.addPath(BrandBarsShape().path(in: rect.insetBy(dx: -2, dy: 0)).cgPath)
+            context.fillPath()
+            return true
         }
-        let fallback = NSImage(systemSymbolName: "waveform", accessibilityDescription: "CLAibum")
-        cachedStatusIcon = fallback
-        return fallback
+        image.isTemplate = false
+        image.accessibilityDescription = "CLAibum"
+        return image
     }
 
     private func startClock() {
@@ -526,18 +516,16 @@ final class CrystalDesktopCenter: NSObject {
     }
 
     private func refresh(force: Bool = false) {
+        // Only the attached desktop publishes metadata or creates UI.
+        guard clock != nil else { return }
         let info = now
         let elapsed = clockText(info.progress)
         let total = clockText(info.duration)
-        if let item = statusItem, let button = item.button {
-            let mark = info.playing ? "▶︎" : "❚❚"
-            let shortTitle = info.title.count > 18 ? String(info.title.prefix(18)) + "…" : info.title
-            let barText = "\(mark) \(shortTitle) · \(elapsed)"
-            if force || barText != lastStatusBarText {
-                lastStatusBarText = barText
-                button.image = nil
-                button.attributedTitle = statusAttributed(barText)
-                button.toolTip = "\(info.title) — \(info.artist) · \(elapsed) / \(total)"
+        if let button = statusItem?.button {
+            let detail = "\(info.title) — \(info.artist) · \(elapsed) / \(total)"
+            if button.toolTip != detail {
+                button.toolTip = detail
+                button.setAccessibilityValue(detail)
             }
         }
 
@@ -550,6 +538,7 @@ final class CrystalDesktopCenter: NSObject {
             progress: info.progress,
             duration: info.duration,
             volume: vol,
+            usesLocalSpectrum: info.engine == "local",
             artworkData: info.artworkData,
             artworkURL: info.artworkURL,
             sleepRemainingSec: SoundLabEngine.shared.sleepRemainingSec
@@ -571,7 +560,18 @@ final class CrystalDesktopCenter: NSObject {
 
         // Only push MPNowPlayingInfoCenter when track, playback state, or duration changes (or on forced seek/update).
         // macOS extrapolates elapsed time automatically via playbackRate, avoiding 1Hz TIFF encoding on the main thread.
-        let signature = "\(info.engine)|\(info.title)|\(info.artist)|\(info.playing)|\(Int(info.duration.rounded()))|\(info.artworkURL?.absoluteString ?? "")"
+        let identity = appleActive ? apple.currentSong?.id : (onlineActive ? online.current?.id : player?.current?.id)
+        guard let identity else {
+            if !lastMenuSignature.isEmpty {
+                lastMenuSignature = ""
+                nowPlayingArtworkTask?.cancel()
+                nowPlayingArtworkTask = nil
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+                MPNowPlayingInfoCenter.default().playbackState = .stopped
+            }
+            return
+        }
+        let signature = "\(info.engine)|\(identity)|\(info.title)|\(info.artist)|\(info.playing)|\(Int(info.duration.rounded()))|\(info.artworkURL?.absoluteString ?? "")"
         if force || signature != lastMenuSignature {
             lastMenuSignature = signature
             updateNowPlayingInfo(info)
@@ -595,7 +595,7 @@ final class CrystalDesktopCenter: NSObject {
             nowPlayingArtworkTask?.cancel()
             nowPlayingArtworkTask = nil
         }
-        let artKey = "\(info.title)|\(info.artworkURL?.absoluteString ?? "")|\(info.artworkData?.count ?? 0)"
+        let artKey = "\(info.engine)|\(info.album)|\(info.artist)|\(info.title)|\(info.artworkURL?.absoluteString ?? "")|\(info.artworkData?.count ?? 0)"
         var pendingArtworkURL: URL?
         if artKey == cachedMPArtworkKey, let cached = cachedMPArtwork {
             payload[MPMediaItemPropertyArtwork] = cached
@@ -618,6 +618,9 @@ final class CrystalDesktopCenter: NSObject {
             cachedMPArtwork = nil
         }
 
+        if payload[MPMediaItemPropertyArtwork] == nil, let brandArtwork {
+            payload[MPMediaItemPropertyArtwork] = brandArtwork
+        }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = payload
         MPNowPlayingInfoCenter.default().playbackState = info.playing ? .playing : .paused
 
@@ -669,45 +672,46 @@ final class CrystalDesktopCenter: NSObject {
         let center = MPRemoteCommandCenter.shared()
 
         center.playCommand.isEnabled = true
-        center.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.play() }
+        center.playCommand.addTarget { @Sendable [weak self] _ in
+            DispatchQueue.main.async { self?.play() }
             return .success
         }
 
         center.pauseCommand.isEnabled = true
-        center.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.pause() }
+        center.pauseCommand.addTarget { @Sendable [weak self] _ in
+            DispatchQueue.main.async { self?.pause() }
             return .success
         }
 
         center.stopCommand.isEnabled = true
-        center.stopCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.pause() }
+        center.stopCommand.addTarget { @Sendable [weak self] _ in
+            DispatchQueue.main.async { self?.pause() }
             return .success
         }
 
         center.togglePlayPauseCommand.isEnabled = true
-        center.togglePlayPauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.playPause() }
+        center.togglePlayPauseCommand.addTarget { @Sendable [weak self] _ in
+            DispatchQueue.main.async { self?.playPause() }
             return .success
         }
 
         center.nextTrackCommand.isEnabled = true
-        center.nextTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.next() }
+        center.nextTrackCommand.addTarget { @Sendable [weak self] _ in
+            DispatchQueue.main.async { self?.next() }
             return .success
         }
 
         center.previousTrackCommand.isEnabled = true
-        center.previousTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.previous() }
+        center.previousTrackCommand.addTarget { @Sendable [weak self] _ in
+            DispatchQueue.main.async { self?.previous() }
             return .success
         }
 
         center.changePlaybackPositionCommand.isEnabled = true
-        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+        center.changePlaybackPositionCommand.addTarget { @Sendable [weak self] event in
             guard let position = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
-            Task { @MainActor in self?.seek(to: position.positionTime) }
+            let seconds = position.positionTime
+            DispatchQueue.main.async { self?.seek(to: seconds) }
             return .success
         }
 
@@ -716,21 +720,21 @@ final class CrystalDesktopCenter: NSObject {
 
         center.skipForwardCommand.isEnabled = true
         center.skipForwardCommand.preferredIntervals = [NSNumber(value: initialSkip)]
-        center.skipForwardCommand.addTarget { [weak self] event in
+        center.skipForwardCommand.addTarget { @Sendable [weak self] event in
             let stored = UserDefaults.standard.double(forKey: "crystal.skipInterval")
             let fallback = stored >= 5 ? stored : 15
             let interval = (event as? MPSkipIntervalCommandEvent)?.interval ?? fallback
-            Task { @MainActor in self?.skipBy(interval) }
+            DispatchQueue.main.async { self?.skipBy(interval) }
             return .success
         }
 
         center.skipBackwardCommand.isEnabled = true
         center.skipBackwardCommand.preferredIntervals = [NSNumber(value: initialSkip)]
-        center.skipBackwardCommand.addTarget { [weak self] event in
+        center.skipBackwardCommand.addTarget { @Sendable [weak self] event in
             let stored = UserDefaults.standard.double(forKey: "crystal.skipInterval")
             let fallback = stored >= 5 ? stored : 15
             let interval = (event as? MPSkipIntervalCommandEvent)?.interval ?? fallback
-            Task { @MainActor in self?.skipBy(-interval) }
+            DispatchQueue.main.async { self?.skipBy(-interval) }
             return .success
         }
     }

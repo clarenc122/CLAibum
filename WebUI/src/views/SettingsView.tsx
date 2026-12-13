@@ -2076,7 +2076,7 @@ export const SettingsView = memo(function SettingsView({
 
                   <AppleRow
                     title={t(lang, '顶部菜单栏实时播控图标', 'Menu Bar Live Playback Status')}
-                    description={t(lang, '在 macOS 顶部状态栏显示当前曲名、进度与快捷播控菜单', 'Show track title, elapsed clock & quick controls in menu bar')}
+                    description={t(lang, '悬停在白色图标上查看曲名和进度，点击打开迷你播放器', 'Hover over the white icon for the track and time. Click to open the mini player.')}
                   >
                     <Switch
                       label=""

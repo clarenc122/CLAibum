@@ -51,6 +51,17 @@ import os
             player.crossfadeSeconds = 0
             let tracks = [a,b].map { Track(path: $0.path, title: $0.lastPathComponent,
                 artist: "Test", album: "Test", duration: $0 == a ? 0.85 : 1.25, artwork: nil) }
+            let keys = CrystalDesktopCenter(player: player)
+            player.play(tracks[0], in: tracks)
+            keys.pause()
+            keys.next()
+            keys.play()
+            keys.play()
+            try await wait("local media next") { player.state.index == 1 && player.playing && player.progress > 0.1 }
+            keys.previous()
+            try await wait("local media previous") { player.state.index == 0 && player.playing && player.progress > 0.1 }
+            keys.playPause()
+            try expect(!player.playing, "local media keys advance, play and pause")
             let start = ContinuousClock.now
             player.play(tracks[0], in: [tracks[0], tracks[0], tracks[1]])
             try await wait("local second A") { player.state.index == 1 }
@@ -87,6 +98,15 @@ import os
             try await wait("Apple local B") { apple.index == 2 }
             try expect(apple.currentSong == items[1], "Apple local files advance through consecutive short tracks")
             try await wait("Apple local end") { !apple.playing && apple.progress >= 1.24 }
+            let appleKeys = CrystalDesktopCenter(player: player, apple: apple)
+            appleKeys.previous()
+            try await wait("Apple previous after stop") { apple.index == 1 && apple.playing && apple.progress > 0.1 }
+            appleKeys.pause()
+            appleKeys.next()
+            appleKeys.play()
+            try await wait("Apple next after pause") { apple.index == 2 && apple.playing && apple.progress > 0.1 }
+            appleKeys.playPause()
+            try expect(!apple.playing, "Apple local media keys start the selected neighbour and respect Pause")
             apple.stopPlayback()
 
             try await exerciseUnified(player, apple, tracks, try Data(contentsOf: b).base64EncodedString())
@@ -236,6 +256,7 @@ import os
         state.progress = 72
         state.duration = 201
         state.artwork = NSImage(contentsOfFile: "AppIcon.png")
+        try await exerciseMiniPlayer(state)
         try await exerciseGlass(camera)
         for (style, layout) in [("camera",camera), ("external",virtual), ("pill",floating)] {
             let island = IslandSurface(geometry: layout)
@@ -246,6 +267,7 @@ import os
             host.sizingOptions = []
             window.contentView = host
             for mode in ["compact", "expanded"] {
+                state.progress += 1
                 if mode == "expanded" { island.expand() }
                 try await Task.sleep(for: .milliseconds(420))
                 host.layoutSubtreeIfNeeded()
@@ -256,6 +278,65 @@ import os
                 try expect(png.count > 1000 && island.expanded == (mode == "expanded"), "native " + style + " " + mode)
             }
         }
+    }
+
+    static func exerciseMiniPlayer(_ state: MenuBarPlayerState) async throws {
+        let icon = CrystalDesktopCenter.statusIcon()
+        guard let data = icon.tiffRepresentation, let glyph = NSBitmapImageRep(data: data) else {
+            throw Failure(reason: "menu bar icon not renderable")
+        }
+        var pixels = 0
+        for y in 0..<glyph.pixelsHigh {
+            for x in 0..<glyph.pixelsWide {
+                guard let color = glyph.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), color.alphaComponent > 0.5 else { continue }
+                guard min(color.redComponent, color.greenComponent, color.blueComponent) > 0.97 else {
+                    throw Failure(reason: "menu bar icon should be white")
+                }
+                pixels += 1
+            }
+        }
+        try expect(pixels > 0 && icon.size.width == 16 && !icon.isTemplate, "small white menu bar glyph")
+
+        let view = MenuBarMiniPlayerView(state: state, lyrics: .shared, soundLab: .shared, controller: .shared)
+        let host = NSHostingView(rootView: view.preferredColorScheme(.dark))
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = host
+        try await Task.sleep(for: .milliseconds(180))
+        host.layoutSubtreeIfNeeded()
+        guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { throw Failure(reason: "mini player bitmap") }
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        let png = bitmap.representation(using: .png, properties: [:])!
+        try png.write(to: URL(fileURLWithPath: ".build/playback-check/menu-player.png"))
+        try expect(png.count > 1000 && host.bounds.width == 318, "dark mini player with activity indicator")
+
+        let activity = NSHostingView(rootView: PlaybackActivityBars(state: state))
+        window.contentView = activity
+        window.setContentSize(NSSize(width: 16, height: 16))
+        func snapshot() async throws -> Data {
+            try await Task.sleep(for: .milliseconds(160))
+            activity.layoutSubtreeIfNeeded()
+            guard let frame = activity.bitmapImageRepForCachingDisplay(in: activity.bounds) else { throw Failure(reason: "activity bitmap") }
+            activity.cacheDisplay(in: activity.bounds, to: frame)
+            return frame.representation(using: .png, properties: [:])!
+        }
+        let first = try await snapshot()
+        state.progress += 0.23
+        let second = try await snapshot()
+        state.playing = false
+        let paused = try await snapshot()
+        state.progress += 0.5
+        let stillPaused = try await snapshot()
+        state.playing = true
+        state.volume = 0
+        let muted = try await snapshot()
+        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        try expect((reduced || first != second) && paused == stillPaused && muted == paused,
+                   "activity bars move with playback and rest on pause or mute")
+        state.volume = 0.74
     }
 
     static func exerciseGlass(_ layout: IslandGeometry) async throws {
@@ -412,22 +493,30 @@ import os
         let silent = try await prepared.evaluateJavaScript("a.paused && a.currentTime === 0 && !!a.src") as? Bool
         let value = try await active.evaluateJavaScript("localStorage.getItem('test-queue')") as? String
         try expect(value == "1" && silent == true && online.index == 0, provider + " preload stays silent and leaves current queue untouched")
+        let keys = CrystalDesktopCenter(player: player, online: online)
+        keys.pause()
         let next = ContinuousClock.now
-        online.skip(1, local: player)
+        keys.next()
+        keys.play()
+        try expect(online.loading && online.index == 1, provider + " repeated Play during Next does not cancel loading")
         try await waitForAudio(prepared)
         let warm = next.duration(to: .now)
         try await wait("warm \(provider)") { online.index == 1 && online.playing && online.progress > 0 }
         print("TIMING \(provider) simulated 400ms page delay, cold \(cold), warmed \(warm)")
         try expect(online.webView === prepared && loads == 2 && online.current == queue[1], provider + " skip uses the staged view without reloading")
-        online.pause()
+        keys.pause()
         try await Task.sleep(for: .milliseconds(300))
         try expect(!online.playing && online.index == 1, provider + " warmed deck respects pause")
-        online.toggle()
+        keys.play()
+        keys.play()
         // A seek in the same event-loop turn used to cancel WebKit resume.
         online.seek(4.4)
         try await wait("warmed end \(provider)") { !online.playing && online.progress >= 4.95 }
         try expect(online.index == 1 && loads == 2, provider + " warm final track reaches end once and stops")
-        online.play(queue[0], account: account, local: player, queue: queue)
+        keys.previous()
+        keys.play()
+        try await wait("previous media key " + provider) { online.index == 0 && online.playing && online.progress > 0 }
+        try expect(online.current == queue[0], provider + " Previous after end starts the selected song")
         try await wait("second preload \(provider)") { loads == 4 && online.preloadWebView?.isLoading == false }
         try await Task.sleep(for: .milliseconds(650))
         let staged = online.preloadWebView

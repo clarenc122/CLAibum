@@ -43,6 +43,8 @@ mkdir -p "$APP_NAME.app/Contents/MacOS" "$APP_NAME.app/Contents/Resources"
 cp "$MELT_BINARY_DIR/MELT" "$APP_NAME.app/Contents/MacOS/MELT"
 cp Info.plist "$APP_NAME.app/Contents/Info.plist"
 cp -R Resources/. "$APP_NAME.app/Contents/Resources/"
+# Keep the system icon distinct from the legacy MELT AppIcon resource.
+mv "$APP_NAME.app/Contents/Resources/AppIcon.icns" "$APP_NAME.app/Contents/Resources/CLAibum.icns"
 cp Sources/MELT/Resources/sweep.html "$APP_NAME.app/Contents/Resources/sweep.html"
 cp -R ThirdParty "$APP_NAME.app/Contents/Resources/ThirdParty"
 

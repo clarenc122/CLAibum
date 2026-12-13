@@ -50,7 +50,6 @@ import {
 } from '@/components/SpotlightTour'
 import {
   GlassButton,
-  GlassActionButton,
   GlassButtonGroup,
   GlassButtonGroupItem,
   GlassButtonGroupSeparator,
@@ -900,7 +899,6 @@ export function App() {
   const [repeat, setRepeat] = useState(false)
   const [hasRealSource, setHasRealSource] = useState(false)
   const [volume, setVolume] = useState(74)
-  const [playCount, setPlayCount] = useState(0)
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
   const [timing, setTiming] = useState<{ id: string; cues: LyricCue[] }>({ id: '', cues: [] })
   const [lyricIndex, setLyricIndex] = useState(-1)
@@ -1942,37 +1940,14 @@ export function App() {
     [albums, language],
   )
 
-  const handlePlayAction = async () => {
+  // The native deck owns the clock. A second press must reach it even
+  // while the first track is loading or a glass animation is in progress.
+  const handlePlayAction = () => {
     if (isNativeHost && hasRealSource && currentAlbum.id !== clockTrackId && albums.length) {
       selectAlbum(safeIndex, true)
       return
     }
-    const willPause = playing
-    if (willPause) {
-      handleTogglePlay()
-      await new Promise((r) => setTimeout(r, 260))
-      setPlayCount((n) => n + 1)
-      return
-    }
-    if (isNativeHost) {
-      if (!hasRealSource && !clockTrackId) {
-        postNative({ type: 'loadDemo', autoPlay: true })
-      } else {
-        postNative({ type: 'togglePlay', trackId: currentAlbum.id })
-      }
-      await new Promise((r) => setTimeout(r, 340))
-    } else {
-      await new Promise((r) => setTimeout(r, 340))
-      setPlaying(true)
-    }
-    setPlayCount((n) => n + 1)
-    toast.success(`${t(language, '正在播放', 'Playing')} ${currentAlbum.title}`, {
-      description: `${currentAlbum.artist} · ${currentAlbum.format}`,
-      action: {
-        label: t(language, '暂停', 'Pause'),
-        onAction: () => handleTogglePlay(),
-      },
-    })
+    handleTogglePlay()
   }
 
   return (
@@ -2498,21 +2473,18 @@ export function App() {
               </p>
 
               <div data-tour="tour-play-actions" className={`flex items-center justify-center ${isMinimum ? 'mt-2.5 gap-2' : 'mt-4 gap-3'}`}>
-                <GlassActionButton
+                <GlassButton
                   size={isMinimum ? 'md' : 'lg'}
                   material="tinted"
                   className={accent.buttonBgClass}
                   icon={<HugeiconsIcon icon={selectedIsPlaying ? PauseIcon : PlayIcon} />}
-                  pendingLabel={selectedIsPlaying ? t(language, '暂停中', 'Pausing') : t(language, '缓冲中', 'Loading')}
-                  successLabel={selectedIsPlaying ? t(language, '已暂停', 'Paused') : t(language, '正在播放', 'Playing')}
-                  resetAfter={1400}
-                  resetKey={`${currentAlbum.id}-${playCount}`}
-                  onAction={handlePlayAction}
+                  aria-pressed={selectedIsPlaying}
+                  onClick={handlePlayAction}
                 >
                   {selectedIsPlaying
                     ? (isMinimum ? t(language, '暂停', 'Pause') : t(language, '暂停播放', 'Pause'))
                     : (isMinimum ? t(language, '播放', 'Play') : t(language, '播放此曲', 'Play Track'))}
-                </GlassActionButton>
+                </GlassButton>
 
                 {isNativeHost && hasRealSource && albums.length > 0 && (
                   <GlassButton
