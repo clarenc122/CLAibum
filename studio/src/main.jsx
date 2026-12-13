@@ -4,7 +4,10 @@ import { GlassButton } from '@/components/liquid-glass/glass-button'
 import { GlassCard } from '@/components/liquid-glass/glass-card'
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs'
 import { browserLanguage, copy, initialMode, saveMode } from './locale'
+import peaks from './peaks.json'
+import { Cursor, Ribbon, Stardust } from './Motion'
 import './style.css'
+import './interactions.css'
 
 const repo = 'https://github.com/clarenc122/CLAibum'
 const dmg = repo + '/releases/latest/download/CLAibum-macos-arm64.dmg'
@@ -135,6 +138,12 @@ function Nav() {
           <a className="navlink" href="#listen">
             {t.listen}
           </a>
+          <a className="navlink" href="#space">
+            {t.space}
+          </a>
+          <a className="navlink" href="#desktop">
+            {t.desktop}
+          </a>
           <a className="navlink" href="#services">
             {t.services}
           </a>
@@ -154,26 +163,23 @@ function Nav() {
   )
 }
 
-function Hero({ player }) {
+function Hero() {
   const { t } = useContext(Locale)
-  function listen() {
-    if (player.current?.paused)
-      player.current.play().catch(() => {
-        player.current.dispatchEvent(new Event('error'))
-      })
-  }
+  const { play } = useContext(Playback)
   return (
     <header id="top">
       <h1>{t.headline}</h1>
       <p>{t.intro}</p>
       <div className="actions">
         <Download />
-        <a href="#listen" className="listen-link" onClick={listen}>
-          {t.playNow}
-          <span>
-            <Icon name="play" size={12} />
-          </span>
-        </a>
+        <GlassButton size="lg" asChild tint={0.32}>
+          <a href="#listen" className="listen-link" onClick={play}>
+            {t.playNow}
+            <span>
+              <Icon name="play" size={12} />
+            </span>
+          </a>
+        </GlassButton>
       </div>
     </header>
   )
@@ -206,14 +212,30 @@ function Jacket({ id, title }) {
 
 function Mac({ current, open }) {
   const { t, lang } = useContext(Locale)
+  const { playing, id, index, step, toggle } = useContext(Playback)
+  const [nextId, nextTitle] = songs[wrap(index + 1)]
   return (
     <div className="display-set">
-      <div className="left-lp">
-        <Jacket id="pink" title="Rose Current" />
-      </div>
-      <div className="right-lp">
-        <Disc id="purple" />
-      </div>
+      <button
+        className="left-lp"
+        onClick={() => step(1)}
+        title={t.next + ' · ' + nextTitle}
+        aria-label={t.next + ' · ' + nextTitle}
+      >
+        <Jacket id={nextId} title={nextTitle} />
+      </button>
+      <button
+        className="right-lp"
+        title={playing ? t.pause : t.play}
+        onClick={toggle}
+        aria-label={playing ? t.pause : t.play}
+        data-play={playing}
+      >
+        <Disc id={id} />
+        <span className="lp-cue">
+          <Icon name={playing ? 'pause' : 'play'} size={19} />
+        </span>
+      </button>
       <div className="macbook">
         <div className="lid">
           <div className="desktop" aria-hidden="true">
@@ -234,7 +256,11 @@ function Mac({ current, open }) {
             </svg>
             <span>9:41</span>
           </div>
-          <button className="screen" onClick={open} aria-label={t.enlarge + ' ' + t.scenes[current][0]}>
+          <button
+            className="screen"
+            onClick={open}
+            aria-label={t.enlarge + ' ' + t.scenes[current][0]}
+          >
             {views.map((key, i) => (
               <img
                 key={key}
@@ -272,6 +298,7 @@ function Tour() {
   useLayoutEffect(() => {
     let frame = 0
     const el = pin.current
+    const bookends = el.querySelectorAll('.left-lp,.right-lp')
     function update() {
       frame = 0
       const top = outer.current.getBoundingClientRect().top
@@ -282,6 +309,10 @@ function Tour() {
         ? Number(offset >= -1)
         : Math.max(0, Math.min(1, 1 + offset / (outer.current.offsetTop - nav)))
       el.style.setProperty('--focus', focus)
+      for (const button of bookends) {
+        if (button.inert !== focus > 0.55) button.inert = focus > 0.55
+      }
+      el.style.setProperty('--tour-progress', progress)
       setCurrent(Math.round(progress * (views.length - 1)))
     }
     function queue() {
@@ -307,6 +338,7 @@ function Tour() {
   return (
     <section id="show" ref={outer} aria-label={t.tour}>
       <div className="pin" ref={pin}>
+        <Ribbon />
         <Mac current={current} open={() => modal.current.showModal()} />
         <div className="tour-info">
           <GlassTabs
@@ -332,27 +364,208 @@ function Tour() {
   )
 }
 
-function Listen({ player }) {
-  const { t } = useContext(Locale)
-  const [index, setIndex] = useState(0),
-    [playing, setPlaying] = useState(false),
-    [elapsed, setElapsed] = useState(0)
+const Playback = createContext(null)
+const Clock = createContext(0)
+const wrap = (n) => (n + songs.length) % songs.length
+
+function PreviewProvider({ children }) {
+  const audio = useRef(null)
+  const [index, setIndex] = useState(0)
+  const [elapsed, setElapsed] = useState(0)
+  const [playing, setPlaying] = useState(false)
   const [error, setError] = useState(false)
   const [id, title, color] = songs[index]
-  function play() {
+  const selected = useRef(0)
+  const play = () => {
     setError(false)
-    player.current.play().catch((e) => {
+    if (audio.current.error) audio.current.load()
+    audio.current.play().catch((e) => {
       if (e.name !== 'AbortError') setError(true)
     })
   }
   function choose(next) {
-    if (next !== index) {
-      setIndex(next)
+    const i = wrap(next)
+    if (selected.current !== i) {
+      selected.current = i
+      setIndex(i)
       setElapsed(0)
-      player.current.src = './music/' + songs[next][0] + '.m4a'
+      audio.current.src = './music/' + songs[i][0] + '.m4a'
     }
     play()
   }
+  function seek(seconds) {
+    const a = audio.current
+    if (a.readyState === 0) {
+      a.currentTime = Math.max(0, Math.min(24, seconds))
+      setElapsed(a.currentTime)
+      return
+    }
+    if (!Number.isFinite(a.duration)) return
+    a.currentTime = Math.max(0, Math.min(a.duration, seconds))
+    setElapsed(a.currentTime)
+  }
+  function toggle() {
+    if (audio.current.paused) play()
+    else audio.current.pause()
+  }
+  const value = React.useMemo(
+    () => ({
+      audio,
+      index,
+      id,
+      title,
+      color,
+      playing,
+      error,
+      choose,
+      seek,
+      toggle,
+      play,
+      step: (delta) => choose(selected.current + delta),
+    }),
+    [index, playing, error],
+  )
+  return (
+    <Playback.Provider value={value}>
+      <audio
+        ref={audio}
+        preload="metadata"
+        src="./music/purple.m4a"
+        onPlay={() => {
+          setPlaying(true)
+          setError(false)
+        }}
+        onTimeUpdate={(e) => setElapsed(e.currentTarget.currentTime)}
+        onPause={() => setPlaying(false)}
+        onError={() => setError(true)}
+        onEnded={() => {
+          if (selected.current < songs.length - 1) choose(selected.current + 1)
+          else seek(0)
+        }}
+      />
+      <Clock.Provider value={elapsed}>{children}</Clock.Provider>
+    </Playback.Provider>
+  )
+}
+
+function Transport() {
+  const { t } = useContext(Locale)
+  const { playing, toggle, step } = useContext(Playback)
+  return (
+    <>
+      <button aria-label={t.prev} onClick={() => step(-1)}>
+        <Icon name="next" />
+      </button>
+      <button aria-label={playing ? t.pause : t.play} onClick={toggle}>
+        <Icon name={playing ? 'pause' : 'play'} size={27} />
+      </button>
+      <button aria-label={t.next} onClick={() => step(1)}>
+        <Icon name="next" />
+      </button>
+    </>
+  )
+}
+function Scrub() {
+  const { t } = useContext(Locale)
+  const { seek } = useContext(Playback)
+  const elapsed = useContext(Clock)
+  return (
+    <div className="scrub">
+      0:{String(Math.floor(elapsed)).padStart(2, '0')}
+      <input
+        aria-label={t.seek}
+        type="range"
+        min="0"
+        max="24"
+        step="0.1"
+        value={elapsed}
+        style={{ '--fill': (elapsed / 24) * 100 + '%' }}
+        onChange={(e) => seek(+e.target.value)}
+      />
+      0:24
+    </div>
+  )
+}
+
+// Keep vertical scrolling native. Capture horizontal movement on the sleeve;
+// measure angular increments around the spindle when turning the exposed vinyl.
+function useDrag(vinyl = false, sharedDrag) {
+  const state = useRef(null),
+    localDrag = useRef(false)
+  const dragged = sharedDrag || localDrag
+  const { audio, step, seek, toggle } = useContext(Playback)
+  function end(e, cancel) {
+    const s = state.current
+    if (!s || e.pointerId !== s.id) return
+    state.current = null
+    const el = e.currentTarget
+    el.removeAttribute('data-grab')
+    el.style.removeProperty('--dx')
+    el.style.removeProperty('--turn')
+    if (!cancel && !vinyl && Math.abs(e.clientX - s.x) > 34) step(e.clientX < s.x ? 1 : -1)
+  }
+  return {
+    onPointerDown(e) {
+      if (!e.isPrimary || e.button !== 0) return
+      const el = e.currentTarget
+      const r = el.getBoundingClientRect()
+      const cx = r.left + r.width / 2,
+        cy = r.top + r.height / 2
+      state.current = {
+        id: e.pointerId,
+        x: e.clientX,
+        y: e.clientY,
+        cx,
+        cy,
+        angle: Math.atan2(e.clientY - cy, e.clientX - cx),
+        turn: 0,
+        start: audio.current.currentTime,
+      }
+      dragged.current = false
+      el.setPointerCapture(e.pointerId)
+    },
+    onPointerMove(e) {
+      const s = state.current
+      const el = e.currentTarget
+      if (!s && !vinyl && !reduce.matches && e.pointerType !== 'touch') {
+        const r = el.getBoundingClientRect()
+        el.style.setProperty('--tilt', ((e.clientX - r.left) / r.width - 0.5) * 18 + 'deg')
+      }
+      if (!s || s.id !== e.pointerId) return
+      const dx = e.clientX - s.x
+      if (!dragged.current && Math.hypot(dx, e.clientY - s.y) < 6) return
+      dragged.current = true
+      el.dataset.grab = 'true'
+      if (vinyl) {
+        const a = Math.atan2(e.clientY - s.cy, e.clientX - s.cx)
+        s.turn += Math.atan2(Math.sin(a - s.angle), Math.cos(a - s.angle))
+        s.angle = a
+        el.style.setProperty('--turn', s.turn + 'rad')
+        seek(s.start + (s.turn * 12) / Math.PI)
+      } else el.style.setProperty('--dx', Math.max(-100, Math.min(100, dx * 0.62)) + 'px')
+    },
+    onPointerLeave: (e) => e.currentTarget.style.removeProperty('--tilt'),
+    onPointerUp: (e) => end(e, false),
+    onPointerCancel: (e) => end(e, true),
+    onLostPointerCapture: (e) => end(e, true),
+    onClick(e) {
+      if (!e.detail || !dragged.current) toggle()
+    },
+    onKeyDown(e) {
+      if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return
+      e.preventDefault()
+      const d = e.key === 'ArrowLeft' ? -1 : 1
+      if (vinyl) seek(audio.current.currentTime + d * 2)
+      else step(d)
+    },
+  }
+}
+
+function Listen() {
+  const { t } = useContext(Locale)
+  const { id, title, index, playing, color, choose, toggle, error } = useContext(Playback)
+  const sleeve = useDrag(),
+    disc = useDrag(true)
   return (
     <section id="listen" className="dark" style={{ '--glow': color }}>
       <div className="wrap sample">
@@ -361,74 +574,221 @@ function Listen({ player }) {
           <p>{t.sampleBody}</p>
           <div>
             {songs.map(([key, name], i) => (
-              <button key={key} aria-pressed={i === index} onClick={() => choose(i)}>
-                <img src={'./music/' + key + '.jpg'} alt="" />
+              <button
+                key={key}
+                aria-pressed={index === i}
+                onClick={() => (index === i ? toggle() : choose(i))}
+              >
+                <img src={'./music/' + key + '.jpg'} alt="" draggable={false} />
                 {name}
               </button>
             ))}
           </div>
+          <p className="hint">{t.gesture}</p>
         </div>
         <div className="art" data-play={playing}>
           <div className="record">
-            <Disc id={id} />
-            <Jacket key={id} id={id} title={title} />
+            <button className="vinyl-drag" aria-label={t.spin} {...disc}>
+              <Disc id={id} />
+            </button>
+            <button className="sleeve-drag" aria-label={t.flip} {...sleeve}>
+              <Jacket key={id} id={id} title={title} />
+            </button>
           </div>
           <GlassCard className="player rounded-[26px]" blur={16} tint={0.56}>
-            <audio
-              ref={player}
-              src="./music/purple.m4a"
-              preload="metadata"
-              onPlay={() => {
-                setPlaying(true)
-                setError(false)
-              }}
-              onError={() => setError(true)}
-              onPause={() => setPlaying(false)}
-              onTimeUpdate={(e) => setElapsed(e.currentTarget.currentTime)}
-              onEnded={() => setElapsed(0)}
-            />
             <div className="row">
               <img src={'./music/' + id + '.jpg'} alt="" />
               <div className="song" aria-live="polite">
                 <b>{title}</b>
                 <span>{error ? t.retry : t.sample}</span>
               </div>
-              <button
-                aria-label={t.prev}
-                onClick={() => choose((index + songs.length - 1) % songs.length)}
-              >
-                <Icon name="next" />
-              </button>
-              <button
-                aria-label={playing ? t.pause : t.play}
-                onClick={() => (playing ? player.current.pause() : play())}
-              >
-                <Icon name={playing ? 'pause' : 'play'} size={27} />
-              </button>
-              <button aria-label={t.next} onClick={() => choose((index + 1) % songs.length)}>
-                <Icon name="next" />
-              </button>
+              <Transport />
             </div>
-            <div className="scrub">
-              0:{String(Math.floor(elapsed)).padStart(2, '0')}
-              <input
-                aria-label={t.seek}
-                type="range"
-                min="0"
-                max="24"
-                step="0.1"
-                value={elapsed}
-                style={{ '--fill': (elapsed / 24) * 100 + '%' }}
-                onChange={(e) => {
-                  const n = +e.target.value
-                  player.current.currentTime = n
-                  setElapsed(n)
-                }}
-              />
-              0:24
-            </div>
+            <Scrub />
           </GlassCard>
         </div>
+      </div>
+    </section>
+  )
+}
+
+function Waveform() {
+  const { t } = useContext(Locale)
+  const { id, seek } = useContext(Playback)
+  const time = useContext(Clock)
+  const path = React.useMemo(
+    () =>
+      peaks[id]
+        .map((v, i) => {
+          const h = 2 + v * 0.48
+          return 'M' + (i * 4 + 2) + ' ' + (52 - h) + 'v' + 2 * h
+        })
+        .join(' '),
+    [id],
+  )
+  return (
+    <div className="waveform" style={{ '--played': Math.min(100, (time / 24) * 100) + '%' }}>
+      <svg aria-hidden="true" viewBox="0 0 768 104" preserveAspectRatio="none">
+        <path d={path} />
+        <path d={path} />
+      </svg>
+      <input
+        aria-label={t.seek}
+        type="range"
+        min="0"
+        max="24"
+        step="0.1"
+        value={time}
+        onChange={(e) => seek(+e.target.value)}
+      />
+    </div>
+  )
+}
+
+function Space() {
+  const { t } = useContext(Locale)
+  const { index, title, id, color, playing, choose, error, audio } = useContext(Playback)
+  const [form, setForm] = useState('ring')
+  const swiped = useRef(false)
+  const drag = useDrag(false, swiped)
+  return (
+    <section id="space" className="dark" style={{ '--glow': color }}>
+      <div className="wrap">
+        <h2>{t.spatialTitle}</h2>
+        <p>{t.spatialCopy}</p>
+        <GlassTabs
+          aria-label={t.formLabel}
+          value={form}
+          onValueChange={setForm}
+          options={['ring', 'nebula', 'wave'].map((value, i) => ({ value, label: t.forms[i] }))}
+        />
+      </div>
+      <div className="universe">
+        <Stardust mode={form} tone={color} playing={playing} levels={peaks[id]} audio={audio} />
+        <div
+          className="carousel"
+          onPointerDownCapture={() => {
+            swiped.current = false
+          }}
+          onClickCapture={(event) => {
+            // The sleeve just moved to a side slot. Ignore the click synthesized
+            // after its pointerup, which would otherwise reselect the old track.
+            if (swiped.current && event.detail) {
+              event.preventDefault()
+              event.stopPropagation()
+            }
+          }}
+        >
+          {songs.map(([key, name], i) => {
+            const slot = wrap(i - index)
+            return (
+              <button
+                key={key}
+                data-slot={slot}
+                tabIndex={slot === 2 ? -1 : 0}
+                aria-hidden={slot === 2}
+                aria-label={slot === 0 ? name + ' · ' + t.flip : t.play + ' ' + name}
+                {...(slot === 0 ? drag : { onClick: () => choose(i) })}
+              >
+                <img draggable={false} src={'./music/' + key + '.jpg'} alt="" />
+                {slot === 0 && (
+                  <span className="cover-play">
+                    <Icon name={playing ? 'pause' : 'play'} size={26} />
+                  </span>
+                )}
+              </button>
+            )
+          })}
+        </div>
+      </div>
+      <Waveform />
+      <div className="space-controls">
+        <GlassButton aria-label={t.prev} onClick={() => choose(index - 1)} size="lg">
+          <Icon name="next" />
+        </GlassButton>
+        <span key={id} aria-live="polite">
+          {title}
+          <small>{error ? t.retry : '0' + (index + 1) + ' / 04'}</small>
+        </span>
+        <GlassButton aria-label={t.next} onClick={() => choose(index + 1)} size="lg">
+          <Icon name="next" />
+        </GlassButton>
+      </div>
+    </section>
+  )
+}
+
+function Lyrics() {
+  const { t, lang } = useContext(Locale)
+  const { playing, toggle } = useContext(Playback)
+  const time = useContext(Clock) / 6
+  const i = Math.floor(time) % 4
+  const words = t.sampleLyrics[i].split(lang === 'zh' ? '' : ' ')
+  return (
+    <button className="verse" onClick={toggle} aria-label={playing ? t.pause : t.play}>
+      <span key={i}>
+        {words.map((word, j) => (
+          <span key={j} className={j <= (time % 1) * words.length ? 'lit' : ''}>
+            {word}
+            {lang === 'en' ? ' ' : ''}
+          </span>
+        ))}
+      </span>
+      <small>{t.lyricHint}</small>
+    </button>
+  )
+}
+
+function Desktop() {
+  const { t } = useContext(Locale)
+  const { id, title, playing, error } = useContext(Playback)
+  const [open, setOpen] = useState(false)
+  return (
+    <section className="wrap reveal" id="desktop">
+      <h2>{t.islandTitle}</h2>
+      <p>{t.islandCopy}</p>
+      <div
+        className="wall dark"
+        data-play={playing}
+        style={{ '--wall': 'url(' + new URL('./music/' + id + '.jpg', document.baseURI).href + ')' }}
+      >
+        <div className="menu-line" aria-hidden="true">
+          <Icon name="apple" size={17} /> CLAibum <span>9:41</span>
+        </div>
+        <div className="island" data-open={open}>
+          <button
+            className="island-toggle"
+            onClick={() => setOpen(!open)}
+            aria-expanded={open}
+            aria-label={open ? t.compact : t.expand}
+          >
+            <img src={'./music/' + id + '.jpg'} alt="" />
+            <span>{error ? t.retry : title}</span>
+            <span className="meter" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+              <i />
+              <i />
+            </span>
+            <Icon name="down" size={16} />
+          </button>
+          <div className="island-body" inert={!open}>
+            <div className="row">
+              <Transport />
+            </div>
+            <Scrub />
+          </div>
+        </div>
+        <Lyrics />
+      </div>
+      <div className="capabilities">
+        {t.features.map(([name, text]) => (
+          <div key={name}>
+            <h3>{name}</h3>
+            <p>{text}</p>
+          </div>
+        ))}
       </div>
     </section>
   )
@@ -533,7 +893,6 @@ function More() {
 function App() {
   const [mode, setMode] = useState(initialMode)
   const [auto, setAuto] = useState(browserLanguage)
-  const player = useRef(null)
   const lang = mode === 'auto' ? auto : mode
   const t = copy[lang]
   function change(next) {
@@ -556,13 +915,18 @@ function App() {
   }, [])
   return (
     <Locale.Provider value={{ t, mode, lang, change }}>
+      <Cursor />
       <Nav />
-      <main>
-        <Hero player={player} />
-        <Tour />
-        <Listen player={player} />
-        <More />
-      </main>
+      <PreviewProvider>
+        <main>
+          <Hero />
+          <Tour />
+          <Listen />
+          <Space />
+          <Desktop />
+          <More />
+        </main>
+      </PreviewProvider>
     </Locale.Provider>
   )
 }
