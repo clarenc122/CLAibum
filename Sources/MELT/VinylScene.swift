@@ -373,8 +373,9 @@ final class VinylSceneController: ObservableObject {
 
     /// Searches currently visible albums first, then the entire loaded library,
     /// so 3D playback sync NEVER freezes on a stale album when tracks advance.
-    func findAlbum(containingTrackID id: String, providerID: String) -> (album: VinylAlbum, trackIndex: Int, albumIndex: Int)? {
+    func findAlbum(containingTrackID id: String, providerID: String, accountID: UUID? = nil) -> (album: VinylAlbum, trackIndex: Int, albumIndex: Int)? {
         func matches(_ album: VinylAlbum) -> Bool {
+            if let accountID, album.accountID != accountID { return false }
             if providerID == "local" { return album.providerID == "local" }
             if providerID == "apple" { return album.providerID == "apple" }
             return album.providerID != "local" && album.providerID != "apple"

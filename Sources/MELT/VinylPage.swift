@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import Combine
 
 struct VinylSceneView: NSViewRepresentable {
     @ObservedObject var controller: VinylSceneController
@@ -21,11 +22,12 @@ struct VinylPage: View {
     @State private var layout: VinylLayout = .carousel
     @State private var hasLoaded = false
     @Environment(\.colorScheme) private var scheme
+    @State private var compactToolbar = false
     @State private var hoveredSpace: VinylLayout?
-    @State private var previewLayout: VinylLayout?
-    @State private var isSlidingSpace = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @GestureState private var dragPointerX: CGFloat?
+    private var isSlidingSpace: Bool { dragPointerX != nil }
     @State private var isTravellingSpace = false
-    @State private var dragPointerX: CGFloat?
     @State private var spaceFrames: [VinylLayout: CGRect] = [:]
     @State private var shuffleSpinCount = 0
     @State private var formBounceCount = 0
@@ -34,6 +36,7 @@ struct VinylPage: View {
     @State private var volumeValue: Double = 0.74
     @State private var lastNonZeroVolume: Double = 0.74
     @State private var draggingSeekFraction: Double?
+    @State private var isDraggingVolume = false
     @State private var coverArtwork: NSImage?
     @State private var frontCoverArtwork: NSImage?
     @State private var showCustomizer = false
@@ -129,7 +132,7 @@ struct VinylPage: View {
         !vinyl3DAutoHideHUD || topHUDVisible || isTopHUDHovered || showCustomizer || showTutorial || isSlidingSpace
     }
     private var effectiveBottomHUDVisible: Bool {
-        !vinyl3DAutoHideHUD || !controller.phase.isPlaybackStage || !isPlaying || bottomHUDVisible || isBottomHUDHovered || draggingSeekFraction != nil || showCustomizer || showTutorial
+        !vinyl3DAutoHideHUD || !controller.phase.isPlaybackStage || bottomHUDVisible || isBottomHUDHovered || draggingSeekFraction != nil || isDraggingVolume || showCustomizer || showTutorial
     }
 
     var body: some View {
@@ -171,9 +174,9 @@ struct VinylPage: View {
                             .foregroundStyle(.white.opacity(0.76))
                             .padding(.horizontal, 12)
                             .frame(height: 28)
-                            .softLiquidGlass(shape: Capsule(style: .continuous), interactive: true)
+                            .vinylToolbarGlass(radius: 14)
                         }
-                        .buttonStyle(LiquidPressButtonStyle())
+                        .buttonStyle(MeltBouncyButtonStyle())
                         .padding(.top, 28)
                         .padding(.trailing, 24)
                         .transition(.opacity)
@@ -193,22 +196,54 @@ struct VinylPage: View {
 
                 Spacer(minLength: 0)
 
-                // Bottom Home-style Liquid Glass player dock with gentle idle dim during active playback
-                bottomPanel
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, 22)
-                    .opacity(effectiveBottomHUDVisible ? 1.0 : 0.16)
-                    .offset(y: effectiveBottomHUDVisible ? 0 : 8)
-                    .animation(.spring(response: 0.34, dampingFraction: 0.76), value: effectiveBottomHUDVisible)
-                    .contentShape(Rectangle())
-                    .onHover { hovering in
-                        isBottomHUDHovered = hovering
-                        if hovering {
+                // Bottom Home-style QQ-bouncy Liquid Glass player dock (auto-hides smoothly on mouse leave)
+                ZStack(alignment: .bottom) {
+                    bottomPanel
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 22)
+                        .opacity(effectiveBottomHUDVisible ? 1.0 : 0.0)
+                        .offset(y: effectiveBottomHUDVisible ? 0 : 46)
+                        .scaleEffect(
+                            x: effectiveBottomHUDVisible ? 1.0 : 0.94,
+                            y: effectiveBottomHUDVisible ? 1.0 : 0.84,
+                            anchor: .bottom
+                        )
+                        .allowsHitTesting(effectiveBottomHUDVisible)
+                        .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.50), value: effectiveBottomHUDVisible)
+
+                    if !effectiveBottomHUDVisible && controller.phase.isPlaybackStage {
+                        Button {
                             wakeBottomHUD()
-                        } else {
-                            scheduleBottomHUDHide()
+                            scheduleBottomHUDHide(delay: 3.2)
+                        } label: {
+                            Capsule(style: .continuous)
+                                .fill(.white.opacity(0.32))
+                                .overlay {
+                                    Capsule(style: .continuous)
+                                        .strokeBorder(.white.opacity(0.48), lineWidth: 0.5)
+                                }
+                                .frame(width: 60, height: 5)
+                                .shadow(color: .black.opacity(0.35), radius: 4, y: 1)
+                                .padding(.horizontal, 44)
+                                .padding(.vertical, 10)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(LiquidPressButtonStyle())
+                        .padding(.bottom, 4)
+                        .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                        .help(tr("移动鼠标至底部唤出播放控制栏", "Hover bottom edge to reveal player dock"))
                     }
+                }
+                .frame(maxWidth: .infinity, alignment: .bottom)
+                .contentShape(Rectangle())
+                .onHover { hovering in
+                    isBottomHUDHovered = hovering
+                    if hovering {
+                        wakeBottomHUD()
+                    } else {
+                        scheduleBottomHUDHide(delay: 0.75)
+                    }
+                }
             }
             .zIndex(10)
 
@@ -298,17 +333,18 @@ struct VinylPage: View {
                     lastAutoStartedAlbumID = selected.id
                     play(track, in: selected)
                 }
+                wakeBottomHUD()
+                scheduleBottomHUDHide(delay: 2.0)
             } else if newPhase == .discovering {
                 lastAutoStartedAlbumID = nil
                 wakeTopHUD()
+                wakeBottomHUD()
                 scheduleTopHUDHide(delay: 3.0)
             }
         }
         .onChange(of: isPlaying) { _, playing in
-            if playing {
-                scheduleBottomHUDHide(delay: 3.2)
-            } else {
-                wakeBottomHUD()
+            if playing && !isBottomHUDHovered {
+                scheduleBottomHUDHide(delay: 1.6)
             }
         }
         .onChange(of: controller.trackIndex) { _, _ in
@@ -317,7 +353,8 @@ struct VinylPage: View {
         .onChange(of: controller.albums.first?.id) { _, _ in
             loadFrontCoverArtwork()
         }
-        .onChange(of: accounts.accounts.reduce(0) { $0 + $1.importedSongs.count }) { _, _ in
+        .onReceive(accounts.$accounts.map { $0.map(\.updated) }.removeDuplicates().dropFirst()
+            .debounce(for: .milliseconds(500), scheduler: RunLoop.main)) { _ in
             guard controller.phase == .discovering else { return }
             let albums = VinylLibrary.makeAlbums()
             controller.load(albums, layout: layout)
@@ -344,6 +381,9 @@ struct VinylPage: View {
                 controller.setPlaying(playing && player.current?.id == currentTrack?.id)
             }
         }
+        .onChange(of: online.currentAccountID) { _, _ in
+            if online.active { syncToPlayingTrack(id: online.current?.id, providerID: "online") }
+        }
         .onChange(of: online.current?.id) { _, id in
             syncToPlayingTrack(id: id, providerID: "online")
         }
@@ -356,26 +396,41 @@ struct VinylPage: View {
 
     private func installMouseMonitor() {
         guard mouseMonitor == nil else { return }
-        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { event in
+        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .mouseExited]) { event in
+            if event.type == .mouseExited {
+                Task { @MainActor in
+                    if isTopHUDHovered {
+                        isTopHUDHovered = false
+                        scheduleTopHUDHide(delay: 0.9)
+                    }
+                    if isBottomHUDHovered || (bottomHUDVisible && bottomHideTask == nil && controller.phase.isPlaybackStage) {
+                        isBottomHUDHovered = false
+                        scheduleBottomHUDHide(delay: 0.75)
+                    }
+                }
+                return event
+            }
             if let win = event.window, let contentView = win.contentView {
                 let pt = contentView.convert(event.locationInWindow, from: nil)
-                let h = contentView.bounds.height
-                let inTopZone = h > 0 && pt.y >= (h - 135)
-                let inBottomZone = h > 0 && pt.y <= 155
+                let bounds = contentView.bounds
+                let h = bounds.height
+                let inWindow = bounds.contains(pt)
+                let inTopZone = inWindow && h > 0 && pt.y >= (h - 135)
+                let inBottomZone = inWindow && h > 0 && pt.y <= 135
                 Task { @MainActor in
                     if inTopZone {
                         isTopHUDHovered = true
                         wakeTopHUD()
                     } else if isTopHUDHovered {
                         isTopHUDHovered = false
-                        scheduleTopHUDHide(delay: 2.2)
+                        scheduleTopHUDHide(delay: 1.6)
                     }
                     if inBottomZone {
                         isBottomHUDHovered = true
                         wakeBottomHUD()
-                    } else if isBottomHUDHovered {
+                    } else if isBottomHUDHovered || (bottomHUDVisible && bottomHideTask == nil && controller.phase.isPlaybackStage) {
                         isBottomHUDHovered = false
-                        scheduleBottomHUDHide(delay: 2.8)
+                        scheduleBottomHUDHide(delay: 0.75)
                     }
                 }
             }
@@ -389,7 +444,7 @@ struct VinylPage: View {
         if !topHUDVisible { topHUDVisible = true }
     }
 
-    private func scheduleTopHUDHide(delay: TimeInterval = 2.4) {
+    private func scheduleTopHUDHide(delay: TimeInterval = 2.0) {
         topHideTask?.cancel()
         guard vinyl3DAutoHideHUD else { topHUDVisible = true; return }
         topHideTask = Task { @MainActor in
@@ -407,13 +462,13 @@ struct VinylPage: View {
         if !bottomHUDVisible { bottomHUDVisible = true }
     }
 
-    private func scheduleBottomHUDHide(delay: TimeInterval = 3.2) {
+    private func scheduleBottomHUDHide(delay: TimeInterval = 0.85) {
         bottomHideTask?.cancel()
         guard vinyl3DAutoHideHUD else { bottomHUDVisible = true; return }
         bottomHideTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard !Task.isCancelled else { return }
-            if !isBottomHUDHovered && draggingSeekFraction == nil && !showCustomizer && !showTutorial && isPlaying && controller.phase.isPlaybackStage {
+            if !isBottomHUDHovered && draggingSeekFraction == nil && !isDraggingVolume && !showCustomizer && !showTutorial && controller.phase.isPlaybackStage {
                 bottomHUDVisible = false
             }
         }
@@ -421,16 +476,24 @@ struct VinylPage: View {
 
     // MARK: Top Bar (Home / Settings Liquid Glass Style — Top-Right Auto-Hide)
 
-    private var subtitle: String {
+    @ViewBuilder private var toolbarSubtitle: some View {
         if controller.phase.isPlaybackStage, let selected {
-            return "\(selected.artist) · \(selected.sourceName)"
+            Text("\(selected.artist) · \(selected.sourceName)")
+        } else {
+            let count = controller.albumCount
+            let albums = tr("\(count) 张专辑", count == 1 ? "1 album" : "\(count) albums")
+            ViewThatFits(in: .horizontal) {
+                if layout == .carousel {
+                    Text(tr("\(albums) · 移至右上角切换空间 · 点击专辑播放",
+                            "\(albums) · Hover at the top right to switch spaces · Click an album to play"))
+                } else {
+                    Text(tr("\(albums) · 拖动环绕 · 捏合缩放 · 点击专辑播放",
+                            "\(albums) · Drag to orbit · Pinch to zoom · Click an album to play"))
+                }
+                Text(tr("\(albums) · 点击专辑播放", "\(albums) · Click an album to play"))
+                Text(albums)
+            }
         }
-        if layout == .carousel {
-            return tr("共 \(controller.albumCount) 张专辑 · 鼠标移至右上角切换空间与形态 · 点击专辑播放",
-                      "\(controller.albumCount) albums · hover top-right for spaces & particle forms · click to play")
-        }
-        return tr("共 \(controller.albumCount) 张专辑 · 拖动环绕 · 捏合缩放 · 点击专辑播放",
-                  "\(controller.albumCount) albums · drag to orbit · pinch to zoom · click to play")
     }
 
     private var topBar: some View {
@@ -445,7 +508,7 @@ struct VinylPage: View {
                         .foregroundStyle(.white)
                         .lineLimit(1)
                 }
-                Text(subtitle)
+                toolbarSubtitle
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(.white.opacity(0.58))
                     .lineLimit(1)
@@ -454,8 +517,7 @@ struct VinylPage: View {
             .frame(minWidth: 110, maxWidth: .infinity, alignment: .leading)
             .layoutPriority(0)
 
-            // Top-Right Home/Settings-style Liquid Glass Control Bar (always visible & never clipped)
-            HStack(spacing: 7) {
+            HStack(spacing: 8) {
                 shuffleButton
                 spaceSwitcher
                 particleFormButton
@@ -470,11 +532,14 @@ struct VinylPage: View {
         .padding(.trailing, 24)
         .padding(.top, 22)
         .padding(.bottom, 14)
+        .onGeometryChange(for: Bool.self) { proxy in
+            proxy.size.width < (MeltLocale.isEnglish ? 1090 : 1000)
+        } action: { compactToolbar = $0 }
     }
 
     private var particleFormButton: some View {
         Button {
-            withAnimation(.spring(response: 0.38, dampingFraction: 0.48)) {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.8)) {
                 formBounceCount += 1
                 vinyl3DParticleForm = activeParticleForm.next().rawValue
             }
@@ -482,7 +547,7 @@ struct VinylPage: View {
             HStack(spacing: 6) {
                 Image(systemName: activeParticleForm.symbol)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color(red: 0.78, green: 0.86, blue: 1.0))
+                    .foregroundStyle(.white)
                     .rotationEffect(.degrees(Double(formBounceCount) * 360))
                 Text(activeParticleForm.shortTitle)
                     .font(.system(size: 12, weight: .semibold))
@@ -491,10 +556,10 @@ struct VinylPage: View {
             .foregroundStyle(.white.opacity(0.94))
             .padding(.horizontal, 13)
             .frame(height: 38)
-            .softLiquidGlass(shape: Capsule(style: .continuous), interactive: true)
+            .vinylToolbarGlass()
             .contentShape(Capsule(style: .continuous))
         }
-        .buttonStyle(LiquidPressButtonStyle())
+        .buttonStyle(MeltBouncyButtonStyle())
         .help(tr("切换 4 万级 GPU 粒子形态（专辑星尘 / 星系旋臂 / 流光星瀑 / 深空星穹）",
                  "Switch 40K GPU particle form (Album Stardust / Spiral Galaxy / Starlight Flow / Deep Cosmos)"))
         .accessibilityLabel(tr("切换粒子形态", "Switch particle form"))
@@ -502,7 +567,7 @@ struct VinylPage: View {
 
     private var customizeButton: some View {
         Button {
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.56)) {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.8)) {
                 showTutorial = false
                 showCustomizer.toggle()
             }
@@ -517,15 +582,15 @@ struct VinylPage: View {
             .foregroundStyle(showCustomizer ? Color(red: 0.80, green: 0.70, blue: 1.0) : .white.opacity(0.94))
             .padding(.horizontal, 13)
             .frame(height: 38)
-            .softLiquidGlass(shape: Capsule(style: .continuous), interactive: true)
+            .vinylToolbarGlass()
         }
-        .buttonStyle(LiquidPressButtonStyle())
+        .buttonStyle(MeltBouncyButtonStyle())
         .help(tr("自定义黑胶主题、粒子形态、动态歌词与自动隐藏", "Customize vinyl theme, particle forms, lyrics & auto-hide"))
     }
 
     private var tutorialButton: some View {
         Button {
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.56)) {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.8)) {
                 showCustomizer = false
                 showTutorial.toggle()
             }
@@ -534,9 +599,9 @@ struct VinylPage: View {
                 .font(.system(size: 13, weight: .bold))
                 .foregroundStyle(showTutorial ? Color(red: 0.66, green: 0.84, blue: 1.0) : .white.opacity(0.90))
                 .frame(width: 38, height: 38)
-                .softLiquidGlass(shape: Circle(), interactive: true)
+                .vinylToolbarGlass()
         }
-        .buttonStyle(LiquidPressButtonStyle(isCircular: true))
+        .buttonStyle(MeltBouncyButtonStyle())
         .help(tr("使用教程", "Guide & Controls"))
         .accessibilityLabel(tr("使用教程", "Guide"))
     }
@@ -547,18 +612,18 @@ struct VinylPage: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.92))
                 .frame(width: 38, height: 38)
-                .softLiquidGlass(shape: Circle(), interactive: true)
+                .vinylToolbarGlass()
         }
-        .buttonStyle(LiquidPressButtonStyle(isCircular: true))
+        .buttonStyle(MeltBouncyButtonStyle())
         .help(tr("退出黑胶空间", "Exit Vinyl Room"))
         .accessibilityLabel(tr("退出黑胶空间", "Exit Vinyl Room"))
     }
 
-    // MARK: Shuffle button (GPU Liquid Glass pill)
+    // MARK: Shuffle
 
     private var shuffleButton: some View {
         Button {
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.8)) {
                 shuffleSpinCount += 1
             }
             if controller.phase.isPlaybackStage {
@@ -580,19 +645,21 @@ struct VinylPage: View {
             .foregroundStyle(.white.opacity(0.92))
             .padding(.horizontal, 13)
             .frame(height: 38)
-            .softLiquidGlass(shape: Capsule(style: .continuous), interactive: true)
+            .vinylToolbarGlass()
             .contentShape(Capsule(style: .continuous))
         }
-        .buttonStyle(LiquidPressButtonStyle())
+        .buttonStyle(MeltBouncyButtonStyle())
         .help(controller.phase.isPlaybackStage
               ? tr("随机播放另一首歌曲", "Play a random track")
               : tr("从资料库随机切换新专辑（也支持双指左右滑动）", "Shuffle random albums (or two-finger swipe)"))
         .accessibilityLabel(tr("随机切换", "Shuffle"))
     }
 
-    // MARK: Space switcher (120fps GPU Liquid Glass sliding rail)
+    // MARK: Space switcher
 
-    private var displayedLayout: VinylLayout { previewLayout ?? layout }
+    private var displayedLayout: VinylLayout {
+        dragPointerX.flatMap(layoutAtRailX) ?? layout
+    }
 
     private var activeThumbGeometry: (x: CGFloat, width: CGFloat)? {
         guard let current = spaceFrames[displayedLayout] else { return nil }
@@ -610,48 +677,37 @@ struct VinylPage: View {
     }
 
     private var spaceSwitcher: some View {
-        ZStack(alignment: .leading) {
-            if let thumb = activeThumbGeometry {
-                VinylLiquidLensThumb(inMotion: isSlidingSpace || isTravellingSpace)
-                    .frame(width: thumb.width, height: 30)
-                    .offset(x: thumb.x)
-                    .animation(
-                        isSlidingSpace
-                        ? .interactiveSpring(response: 0.14, dampingFraction: 0.78)
-                        : .spring(response: 0.36, dampingFraction: 0.56, blendDuration: 0.05),
-                        value: thumb.x
-                    )
-                    .animation(.spring(response: 0.34, dampingFraction: 0.58), value: thumb.width)
-                    .allowsHitTesting(false)
-            }
-
-            HStack(spacing: 2) {
-                ForEach(VinylLayout.allCases) { option in
-                    spaceSegment(option)
-                }
+        HStack(spacing: 2) {
+            ForEach(VinylLayout.allCases) { option in
+                spaceSegment(option)
             }
         }
         .padding(4)
         .frame(height: 38)
+        // Frames include the track inset. Position the lens in the same
+        // coordinate space so the first and last tabs have equal margins.
+        .background(alignment: .leading) {
+            if let thumb = activeThumbGeometry {
+                VinylLiquidLensThumb(inMotion: isSlidingSpace || isTravellingSpace)
+                    .frame(width: thumb.width, height: 30)
+                    .offset(x: thumb.x)
+                    .animation(reduceMotion ? nil : (isSlidingSpace
+                        ? .interactiveSpring(response: 0.12, dampingFraction: 0.86)
+                        : .spring(response: 0.30, dampingFraction: 0.8)), value: thumb.x)
+                    .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.84), value: thumb.width)
+                    .allowsHitTesting(false)
+            }
+        }
         .coordinateSpace(name: "vinylSpaceRail")
         .onPreferenceChange(VinylSpaceFramePreferenceKey.self) { frames in
             spaceFrames = frames
         }
-        .softLiquidGlass(shape: Capsule(style: .continuous), interactive: false)
+        .vinylToolbarGlass(interactive: false)
         .simultaneousGesture(
             DragGesture(minimumDistance: 4, coordinateSpace: .named("vinylSpaceRail"))
-                .onChanged { value in
-                    if !isSlidingSpace { isSlidingSpace = true }
-                    dragPointerX = value.location.x
-                    if let target = layoutAtRailX(value.location.x) {
-                        previewLayout = target
-                    }
-                }
+                .updating($dragPointerX) { value, x, _ in x = value.location.x }
                 .onEnded { value in
-                    let target = layoutAtRailX(value.location.x) ?? previewLayout ?? layout
-                    isSlidingSpace = false
-                    dragPointerX = nil
-                    previewLayout = nil
+                    guard let target = layoutAtRailX(value.location.x) else { return }
                     commitLayout(target, pulseTravel: false)
                 }
         )
@@ -674,13 +730,13 @@ struct VinylPage: View {
 
     private func commitLayout(_ option: VinylLayout, pulseTravel: Bool) {
         if layout == option && controller.phase == .discovering { return }
-        if pulseTravel {
+        if pulseTravel && !reduceMotion {
             isTravellingSpace = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
                 isTravellingSpace = false
             }
         }
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
+        withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.78)) {
             layout = option
         }
         controller.setLayout(option)
@@ -693,15 +749,19 @@ struct VinylPage: View {
             commitLayout(option, pulseTravel: true)
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: option.symbol)
-                    .font(.system(size: 11.5, weight: .semibold))
+                if !compactToolbar {
+                    Image(systemName: option.symbol)
+                        .font(.system(size: 11.5, weight: .semibold))
+                }
                 Text(option.shortTitle)
-                    .font(.system(size: 11.5, weight: isActive ? .semibold : .medium))
+                    .font(.system(size: 12, weight: .medium))
                     .fixedSize()
             }
-            .foregroundStyle(.white.opacity(isActive ? 0.96 : (isHovered ? 0.82 : 0.56)))
+            .foregroundStyle(.white.opacity(isActive || isHovered ? 1 : 0.77))
             .padding(.horizontal, 10)
             .frame(height: 30)
+            .background(.white.opacity(isHovered && !isActive && !isSlidingSpace ? 0.10 : 0), in: Capsule())
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHovered)
             .background(
                 GeometryReader { geo in
                     Color.clear.preference(
@@ -712,7 +772,7 @@ struct VinylPage: View {
             )
             .contentShape(Capsule(style: .continuous))
         }
-        .buttonStyle(SpaceSegmentButtonStyle())
+        .buttonStyle(.plain)
         .onHover { hovering in
             hoveredSpace = hovering ? option : (hoveredSpace == option ? nil : hoveredSpace)
         }
@@ -735,18 +795,19 @@ struct VinylPage: View {
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.52))
                 } else {
-                    Text(tr("点击一张专辑开始播放", "Click an Album to Play"))
-                        .font(.system(size: 15, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.92))
+                    Label(tr("点击专辑播放", "Click an album to play"), systemImage: "opticaldisc")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
                     Text(layout == .carousel
-                         ? tr("双指横滑换碟 · 按住拖动旋转 · 捏合缩放 · 右上角可切换形态与空间", "Two-finger swipe · Drag to turn · Pinch to zoom · Hover top-right for forms & spaces")
-                         : tr("双指横滑换一批 · 按住拖动环绕 · 捏合缩放 · 点击封面直接播放", "Two-finger swipe · Drag to orbit · Pinch to zoom · Click sleeve to play"))
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.58))
+                         ? tr("双指轻扫换碟  ·  拖动旋转  ·  捏合缩放", "Swipe to switch  ·  Drag to rotate  ·  Pinch to zoom")
+                         : tr("双指轻扫换一批  ·  拖动环绕  ·  捏合缩放", "Swipe to browse  ·  Drag to orbit  ·  Pinch to zoom"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.78))
                 }
             }
-            .padding(.horizontal, 28).padding(.vertical, 14)
-            .softLiquidGlass(shape: Capsule(style: .continuous), interactive: false)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 24).padding(.vertical, 12)
+            .vinylToolbarGlass(radius: 30, interactive: false)
         case .albumSelected, .transitioning, .sleeveFocused, .vinylExtracting:
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small).tint(.white)
@@ -755,7 +816,7 @@ struct VinylPage: View {
                     .foregroundStyle(.white.opacity(0.86))
             }
             .padding(.horizontal, 22).padding(.vertical, 13)
-            .softLiquidGlass(shape: Capsule(style: .continuous), interactive: false)
+            .vinylToolbarGlass(radius: 22, interactive: false)
         case .vinylExtracted, .playing, .paused:
             VStack(spacing: 10) {
                 if let selected, selected.providerID != "local", selected.providerID != "apple",
@@ -797,7 +858,7 @@ struct VinylPage: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
-                    .softLiquidGlass(shape: Capsule(style: .continuous), interactive: false)
+                    .vinylToolbarGlass(radius: 22, interactive: false)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
                 playbackBar
@@ -807,13 +868,16 @@ struct VinylPage: View {
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.white.opacity(0.78))
                 .padding(.horizontal, 22).padding(.vertical, 13)
-                .softLiquidGlass(shape: Capsule(style: .continuous), interactive: false)
+                .vinylToolbarGlass(radius: 22, interactive: false)
         }
     }
 
-    /// 1:1 Home-Style Dark Liquid Glass Player Dock
+    // MARK: Playback controls
     private var playbackBar: some View {
-        HStack(spacing: 22) {
+        // Match the width of the volume and action group on both sides.
+        // At the 960 pt window minimum the seek track can still span 260 pt.
+        let sideWidth: CGFloat = 286
+        return HStack(spacing: 22) {
             // Left: 44x44 rounded-square cover + title + artist · clock
             HStack(spacing: 12) {
                 ZStack {
@@ -835,21 +899,30 @@ struct VinylPage: View {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .strokeBorder(.white.opacity(0.24), lineWidth: 0.8)
                 }
+                .liquidJellySwell(scaleX: 1.07, scaleY: 1.09, lift: -1.5)
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(currentTrack?.title ?? selected?.title ?? "")
+                    let title = currentTrack?.title ?? selected?.title ?? ""
+                    Text(title)
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.96))
                         .lineLimit(1)
-                    Text("\(selected?.artist ?? "") · \(clock(displayedProgress)) / \(clock(duration))")
-                        .font(.system(size: 11, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.60))
-                        .lineLimit(1)
+                        .help(title)
+                    HStack(spacing: 5) {
+                        if let artist = selected?.artist, !artist.isEmpty {
+                            Text(artist).lineLimit(1).help(artist)
+                            Text("·")
+                        }
+                        Text("\(clock(displayedProgress)) / \(clock(duration))")
+                            .monospacedDigit().fixedSize()
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.72))
                 }
             }
-            .frame(minWidth: 185, maxWidth: .infinity, alignment: .leading)
+            .frame(minWidth: sideWidth, maxWidth: .infinity, alignment: .leading)
 
-            // Center: Home-style 5-button Liquid Glass transport pill (with glowing QQ-bouncy Play orb) + gradient seek bar
+            // Keep the controls centered and let the timeline shrink before the side groups clip.
             VStack(spacing: 8) {
                 HStack(spacing: 4) {
                     dockIconButton(
@@ -872,33 +945,15 @@ struct VinylPage: View {
                         step(-1)
                     }
 
-                    // Signature Home QQ-bouncy glowing violet-indigo Play/Pause orb
                     Button(action: togglePlayback) {
                         ZStack {
                             Circle()
-                                .fill(
-                                    LinearGradient(
-                                        colors: [
-                                            Color(red: 0.56, green: 0.34, blue: 0.99),
-                                            Color(red: 0.42, green: 0.24, blue: 0.94)
-                                        ],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                                .overlay {
-                                    Circle()
-                                        .strokeBorder(
-                                            LinearGradient(
-                                                colors: [.white.opacity(0.68), .white.opacity(0.14)],
-                                                startPoint: .topLeading,
-                                                endPoint: .bottomTrailing
-                                            ),
-                                            lineWidth: 0.9
-                                        )
-                                }
-                                .shadow(color: Color(red: 0.52, green: 0.32, blue: 1.0).opacity(0.55), radius: 10, y: 3)
-
+                                .fill(LinearGradient(colors: [
+                                    Color(red: 0.62, green: 0.41, blue: 1),
+                                    Color(red: 0.42, green: 0.23, blue: 0.94)
+                                ], startPoint: .topLeading, endPoint: .bottomTrailing))
+                                .overlay(Circle().strokeBorder(.white.opacity(0.26), lineWidth: 0.65))
+                                .shadow(color: .purple.opacity(0.24), radius: 5, y: 1)
                             if isLoadingCurrentTrack {
                                 ProgressView()
                                     .controlSize(.small)
@@ -908,11 +963,13 @@ struct VinylPage: View {
                                     .font(.system(size: 14, weight: .bold))
                                     .foregroundStyle(.white)
                                     .offset(x: isPlaying ? 0 : 1)
+                                    .contentTransition(.symbolEffect(.replace))
                             }
                         }
                         .frame(width: 34, height: 34)
                     }
-                    .buttonStyle(LiquidPressButtonStyle(isCircular: true))
+                    .buttonStyle(LiquidPressButtonStyle(isCircular: true, prominent: true))
+                    .accessibilityLabel(isPlaying ? tr("暂停", "Pause") : tr("播放", "Play"))
                     .help(isPlaying ? tr("暂停", "Pause") : tr("播放", "Play"))
 
                     dockIconButton(
@@ -937,7 +994,7 @@ struct VinylPage: View {
                 }
                 .padding(.horizontal, 7)
                 .frame(height: 42)
-                .softLiquidGlass(shape: Capsule(style: .continuous), interactive: true)
+                .vinylControlGroup(radius: 21)
 
                 LiquidGlassSlider(
                     value: progressFraction,
@@ -952,17 +1009,22 @@ struct VinylPage: View {
                     ),
                     onChanged: { frac in
                         draggingSeekFraction = frac
+                        wakeBottomHUD()
                     },
                     onEnded: { frac in
                         draggingSeekFraction = nil
                         seek(toFraction: frac)
+                        if !isBottomHUDHovered { scheduleBottomHUDHide(delay: 0.85) }
                     }
                 )
-                .frame(height: 16)
+                .frame(height: 20)
+                .accessibilityLabel(tr("播放进度", "Playback position"))
+                .accessibilityValue(clock(displayedProgress))
             }
-            .frame(width: 420)
+            .frame(minWidth: 204, idealWidth: 420, maxWidth: 420)
+            .layoutPriority(1)
 
-            // Right: Mute/Volume slider + 4-button Home-style Liquid Glass action pill
+            // Right: Mute/Volume droplet slider + 4-button Home-style Liquid Glass action pill
             HStack(spacing: 12) {
                 HStack(spacing: 8) {
                     Button {
@@ -970,16 +1032,17 @@ struct VinylPage: View {
                             lastNonZeroVolume = volumeValue
                             volumeValue = 0
                         } else {
-                            volumeValue = max(0.25, lastNonZeroVolume)
+                            volumeValue = lastNonZeroVolume
                         }
                         CrystalDesktopCenter.shared.setVolume(volumeValue)
                     } label: {
                         Image(systemName: volumeIconName)
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(.white.opacity(volumeValue <= 0.005 ? 0.38 : 0.78))
-                            .frame(width: 22, height: 22)
+                            .frame(width: 24, height: 24)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(LiquidPressButtonStyle(isCircular: true))
+                    .accessibilityLabel(volumeValue <= 0.005 ? tr("恢复音量", "Unmute") : tr("静音", "Mute"))
                     .help(volumeValue <= 0.005 ? tr("恢复音量", "Unmute") : tr("静音", "Mute"))
 
                     LiquidGlassSlider(
@@ -1001,9 +1064,18 @@ struct VinylPage: View {
                             volumeValue = v
                             if v > 0.01 { lastNonZeroVolume = v }
                             CrystalDesktopCenter.shared.setVolume(v)
+                        },
+                        onDragStateChanged: { dragging in
+                            isDraggingVolume = dragging
+                            if dragging {
+                                wakeBottomHUD()
+                            } else if !isBottomHUDHovered {
+                                scheduleBottomHUDHide(delay: 0.85)
+                            }
                         }
                     )
-                    .frame(width: 96, height: 16)
+                    .frame(width: 96, height: 20)
+                    .accessibilityLabel(tr("音量", "Volume"))
                 }
 
                 HStack(spacing: 2) {
@@ -1039,18 +1111,22 @@ struct VinylPage: View {
                 }
                 .padding(.horizontal, 6)
                 .frame(height: 38)
-                .softLiquidGlass(shape: Capsule(style: .continuous), interactive: true)
+                .vinylControlGroup(radius: 19)
             }
-            .frame(maxWidth: .infinity, alignment: .trailing)
+            .frame(minWidth: sideWidth, maxWidth: .infinity, alignment: .trailing)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
         .frame(maxWidth: 1080)
         .background {
-            RoundedRectangle(cornerRadius: 30, style: .continuous)
-                .fill(Color(red: 0.055, green: 0.063, blue: 0.11).opacity(0.66))
+            // Put the lens behind the controls so the buttons and slider
+            // thumbs stay crisp and remain independent hit targets.
+            Color.clear
+                .vinylToolbarGlass(radius: 30, interactive: false)
+                .background(.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+                .allowsHitTesting(false)
         }
-        .softLiquidGlass(shape: RoundedRectangle(cornerRadius: 30, style: .continuous), interactive: false)
+        .environment(\.colorScheme, .dark)
     }
 
     private var volumeIconName: String {
@@ -1074,14 +1150,17 @@ struct VinylPage: View {
                 .font(.system(size: size, weight: prominent ? .bold : .semibold))
                 .foregroundStyle(
                     active
-                    ? Color(red: 0.68, green: 0.54, blue: 1.0)
+                    ? Color(red: 0.80, green: 0.69, blue: 1.0)
                     : .white.opacity(disabled ? 0.28 : (prominent ? 0.98 : 0.86))
                 )
                 .frame(width: prominent ? 36 : 32, height: 32)
+                .background(.white.opacity(active ? 0.10 : 0), in: Circle())
                 .contentShape(Circle())
         }
         .buttonStyle(LiquidPressButtonStyle(isCircular: true))
         .disabled(disabled)
+        .accessibilityLabel(helpText)
+        .accessibilityAddTraits(active ? .isSelected : [])
         .help(helpText)
     }
 
@@ -1155,7 +1234,7 @@ struct VinylPage: View {
             }
         }
         let pool = controller.library.isEmpty ? controller.albums : controller.library
-        let otherAlbums = pool.filter { $0.id != selected.id && !$0.tracks.isEmpty }
+        let otherAlbums = pool.filter { $0.id != selected.id && !$0.tracks.isEmpty && $0.accountID == selected.accountID && $0.providerID == selected.providerID }
         if let nextAlbum = otherAlbums.randomElement() {
             lastAutoStartedAlbumID = nextAlbum.id
             controller.switchPlaybackAlbum(nextAlbum, trackIndex: 0, direction: 1)
@@ -1213,29 +1292,23 @@ struct VinylPage: View {
     /// Strict deterministic ±1 track stepping across the full library (only shuffles when user explicitly enabled Shuffle).
     private func step(_ delta: Int) {
         guard let selected, !selected.tracks.isEmpty else { return }
-        if isShuffle {
-            playRandomTrackInAlbum()
+        if online.active {
+            online.skip(delta, local: player)
             return
         }
+        if apple.active {
+            apple.skip(delta, localPlayer: player)
+            return
+        }
+        if selected.providerID == "local", player.current != nil {
+            if delta > 0 { player.next() } else { player.previous() }
+            return
+        }
+        if isShuffle { playRandomTrackInAlbum(); return }
         let target = controller.trackIndex + delta
         if selected.tracks.indices.contains(target) {
             controller.setTrackIndex(target)
             play(selected.tracks[target], in: selected)
-            return
-        }
-        let sourcePool = controller.library.isEmpty ? controller.albums : controller.library
-        let playableAlbums = sourcePool.filter {
-            !$0.tracks.isEmpty && $0.providerID == selected.providerID && $0.accountID == selected.accountID
-        }
-        let fallbackPool = playableAlbums.count > 1 ? playableAlbums : sourcePool.filter { !$0.tracks.isEmpty }
-        if fallbackPool.count > 1,
-           let idx = fallbackPool.firstIndex(where: { $0.id == selected.id }) {
-            let nextIdx = (idx + delta + fallbackPool.count) % fallbackPool.count
-            let nextAlbum = fallbackPool[nextIdx]
-            let nextTrackIdx = delta >= 0 ? 0 : max(0, nextAlbum.tracks.count - 1)
-            lastAutoStartedAlbumID = nextAlbum.id
-            controller.switchPlaybackAlbum(nextAlbum, trackIndex: nextTrackIdx, direction: delta)
-            play(nextAlbum.tracks[nextTrackIdx], in: nextAlbum)
             return
         }
         if isRepeat {
@@ -1249,13 +1322,15 @@ struct VinylPage: View {
     /// and bottom dock in 100% lockstep with whichever track is playing across the full library.
     private func syncToPlayingTrack(id: String?, providerID: String) {
         guard let id, controller.phase.isPlaybackStage else { return }
-        if let selected, let index = selected.tracks.firstIndex(where: { $0.id == id }) {
+        let accountID = providerID == "online" ? online.currentAccountID : nil
+        if let selected, selected.accountID == accountID || selected.providerID == providerID,
+           let index = selected.tracks.firstIndex(where: { $0.id == id }) {
             if controller.trackIndex != index {
                 controller.setTrackIndex(index)
             }
             return
         }
-        guard let match = controller.findAlbum(containingTrackID: id, providerID: providerID) else { return }
+        guard let match = controller.findAlbum(containingTrackID: id, providerID: providerID, accountID: accountID) else { return }
         let currentIdx = selected.flatMap { sel in controller.library.firstIndex(where: { $0.id == sel.id }) } ?? 0
         let direction = match.albumIndex >= currentIdx ? 1 : -1
         lastAutoStartedAlbumID = match.album.id
@@ -1267,38 +1342,23 @@ struct VinylPage: View {
     }
 
     private func play(_ track: VinylTrack, in album: VinylAlbum) {
-        let sourcePool = controller.library.isEmpty ? controller.albums : controller.library
         if album.providerID == "local" {
             guard let path = track.localPath,
                   let localTrack = tracks.first(where: { $0.path == path }) else { return }
-            var seen = Set<String>()
-            let queue = sourcePool
-                .filter { $0.providerID == "local" }
-                .flatMap(\.tracks)
-                .compactMap { item in tracks.first(where: { $0.path == item.localPath }) }
-                .filter { seen.insert($0.id).inserted }
-            player.play(localTrack, in: queue.isEmpty ? [localTrack] : queue)
+            online.stopForLocal()
+            apple.stopPlayback()
+            player.play(localTrack, in: tracks)
             controller.setPlaying(true)
             return
         }
-        guard let song = track.accountSong else { return }
-        var seen = Set<String>()
+        guard let song = track.accountSong,
+              let account = accounts.accounts.first(where: { $0.id == album.accountID }) else { return }
+        let queue = account.importedSongs
         if album.providerID == "apple" {
-            let queue = sourcePool
-                .filter { $0.providerID == "apple" }
-                .flatMap(\.tracks)
-                .compactMap(\.accountSong)
-                .filter { seen.insert($0.id).inserted }
             apple.play(song, queue: queue.isEmpty ? [song] : queue, localPlayer: player)
             controller.setPlaying(true)
             return
         }
-        guard let account = accounts.accounts.first(where: { $0.id == album.accountID }) else { return }
-        let queue = sourcePool
-            .filter { $0.accountID == album.accountID }
-            .flatMap(\.tracks)
-            .compactMap(\.accountSong)
-            .filter { seen.insert($0.id).inserted }
         apple.stopPlayback()
         online.play(song, account: account, local: player, queue: queue.isEmpty ? [song] : queue)
     }
@@ -1737,153 +1797,236 @@ private extension View {
     }
 }
 
-/// QQ-bouncy sliding Liquid Glass droplet lens.
-private struct VinylLiquidLensThumb: View {
-    let inMotion: Bool
+// Use the shared system material for the entire toolbar. One dark underlay
+// keeps white labels readable as bright particles pass behind the controls.
+private extension View {
+    func vinylToolbarGlass(radius: CGFloat = 19, interactive: Bool = true) -> some View {
+        modifier(VinylToolbarGlass(radius: radius, interactive: interactive))
+    }
 
-    var body: some View {
-        let capsule = Capsule(style: .continuous)
-        ZStack {
-            capsule
-                .fill(
-                    LinearGradient(
-                        stops: [
-                            .init(color: .white.opacity(inMotion ? 0.42 : 0.32), location: 0.0),
-                            .init(color: Color(red: 0.76, green: 0.86, blue: 1.0).opacity(inMotion ? 0.22 : 0.16), location: 0.48),
-                            .init(color: Color(red: 0.68, green: 0.60, blue: 1.0).opacity(inMotion ? 0.26 : 0.18), location: 1.0)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-            capsule
-                .inset(by: 2.0)
-                .strokeBorder(.black.opacity(0.20), lineWidth: 2.2)
-                .blur(radius: 1.8)
-            capsule
-                .inset(by: 0.5)
-                .strokeBorder(
-                    LinearGradient(
-                        stops: [
-                            .init(color: .white.opacity(inMotion ? 0.82 : 0.68), location: 0.0),
-                            .init(color: Color(red: 0.58, green: 0.90, blue: 1.0).opacity(0.24), location: 0.36),
-                            .init(color: Color(red: 0.80, green: 0.64, blue: 1.0).opacity(inMotion ? 0.52 : 0.38), location: 1.0)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 2.1
-                )
-                .blur(radius: 0.9)
+    func vinylControlGroup(radius: CGFloat) -> some View {
+        self.background {
+            Color.clear
+                .vinylToolbarGlass(radius: radius, interactive: false)
+                .background(.white.opacity(0.16), in: Capsule())
+                .allowsHitTesting(false)
         }
-        .clipShape(capsule)
-        .overlay {
-            capsule.strokeBorder(
-                LinearGradient(
-                    colors: [.white.opacity(inMotion ? 0.66 : 0.50), .white.opacity(0.14), .white.opacity(0.36)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                lineWidth: 0.85
-            )
-        }
-        .scaleEffect(x: inMotion ? 1.12 : 1.0, y: inMotion ? 0.90 : 1.0)
-        .shadow(color: .black.opacity(inMotion ? 0.32 : 0.24), radius: inMotion ? 12 : 7, y: 3)
-        .shadow(color: Color(red: 0.56, green: 0.78, blue: 1.0).opacity(inMotion ? 0.28 : 0.14), radius: 8, y: 0)
-        .animation(.spring(response: 0.32, dampingFraction: 0.48), value: inMotion)
+        .liquidJellySwell(scaleX: 1.018, scaleY: 1.035, lift: -0.5)
     }
 }
 
-/// QQ-bouncy jelly squash-and-stretch Liquid Glass button style.
+private struct VinylToolbarGlass: ViewModifier {
+    let radius: CGFloat
+    let interactive: Bool
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        Group {
+            if reduceTransparency || LegacyMacPerf.isSimplifiedActive {
+                content
+                    .background(Color(white: 0.11), in: shape)
+                    .overlay(shape.strokeBorder(.white.opacity(0.18), lineWidth: 0.6).allowsHitTesting(false))
+            } else {
+                content
+                    .background(.black.opacity(contrast == .increased ? 0.58 : 0.24), in: shape)
+                    .background {
+                        shape.fill(LinearGradient(stops: [
+                            .init(color: .white.opacity(0.14), location: 0),
+                            .init(color: .clear, location: 0.30),
+                            .init(color: .clear, location: 0.82),
+                            .init(color: .white.opacity(0.06), location: 1)
+                        ], startPoint: .top, endPoint: .bottom))
+                    }
+                    .meltGlass(.subtle, radius: radius, shadow: false, interactive: interactive)
+            }
+        }
+        .environment(\.colorScheme, .dark)
+        .contentShape(shape)
+    }
+}
+
+// A single highlight travels inside the glass track. Avoid glass-on-glass
+// compositing, which used to put a second bright rim around the selection.
+private struct VinylLiquidLensThumb: View {
+    let inMotion: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let moving = inMotion && !reduceMotion
+        Capsule(style: .continuous)
+            .fill(LinearGradient(colors: [.white.opacity(moving ? 0.38 : 0.28),
+                                          .white.opacity(moving ? 0.24 : 0.17)],
+                                 startPoint: .top, endPoint: .bottom))
+            .scaleEffect(x: moving ? 1.04 : 1, y: moving ? 0.98 : 1)
+            .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.8), value: moving)
+    }
+}
+
+/// Out-of-phase X/Y spring swell matching Home WebUI's liquid-glass physics.ts (HOVER_X vs HOVER_Y):
+/// width and height animate with different speeds & low damping so the glass wobbles like a drop of liquid.
+private struct LiquidJellySwellModifier: ViewModifier {
+    let scaleX: CGFloat
+    let scaleY: CGFloat
+    let lift: CGFloat
+    @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(x: hovering && !reduceMotion ? scaleX : 1.0, y: 1.0)
+            .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.42), value: hovering)
+            .scaleEffect(x: 1.0, y: hovering && !reduceMotion ? scaleY : 1.0)
+            .animation(reduceMotion ? nil : .spring(response: 0.46, dampingFraction: 0.34), value: hovering)
+            .offset(y: hovering && !reduceMotion ? lift : 0)
+            .brightness(hovering ? 0.03 : 0)
+            .onHover { hovering = $0 }
+    }
+}
+
+private extension View {
+    func liquidJellySwell(scaleX: CGFloat = 1.04, scaleY: CGFloat = 1.06, lift: CGFloat = -1.0) -> some View {
+        modifier(LiquidJellySwellModifier(scaleX: scaleX, scaleY: scaleY, lift: lift))
+    }
+}
+
+/// QQ-bouncy jelly squash-and-stretch Liquid Glass button style matching Home WebUI physics.
 private struct LiquidPressButtonStyle: ButtonStyle {
     var isCircular: Bool = false
+    var prominent: Bool = false
 
     func makeBody(configuration: Configuration) -> some View {
-        LiquidPressBody(configuration: configuration, isCircular: isCircular)
+        LiquidPressBody(configuration: configuration, isCircular: isCircular, prominent: prominent)
     }
 
     private struct LiquidPressBody: View {
         let configuration: ButtonStyleConfiguration
         let isCircular: Bool
+        let prominent: Bool
         @State private var hovering = false
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
         var body: some View {
-            let scaleX: CGFloat = configuration.isPressed ? (isCircular ? 0.90 : 1.045) : (hovering ? 1.055 : 1.0)
-            let scaleY: CGFloat = configuration.isPressed ? (isCircular ? 0.90 : 0.885) : (hovering ? 1.045 : 1.0)
+            let pressed = configuration.isPressed
+            let sx: CGFloat = pressed ? (prominent ? 1.15 : (isCircular ? 1.13 : 1.09)) : (hovering ? (prominent ? 1.12 : 1.08) : 1.0)
+            let sy: CGFloat = pressed ? (prominent ? 0.84 : (isCircular ? 0.85 : 0.86)) : (hovering ? (prominent ? 1.10 : 1.06) : 1.0)
             configuration.label
-                .scaleEffect(x: scaleX, y: scaleY)
-                .offset(y: configuration.isPressed ? 1.2 : (hovering ? -1.0 : 0))
-                .brightness(configuration.isPressed ? 0.06 : (hovering ? 0.04 : 0))
+                .background {
+                    if isCircular && !prominent {
+                        Circle()
+                            .fill(.white.opacity(pressed ? 0.22 : (hovering ? 0.13 : 0.0)))
+                            .overlay {
+                                Circle()
+                                    .strokeBorder(.white.opacity(hovering || pressed ? 0.24 : 0.0), lineWidth: 0.6)
+                            }
+                            .animation(.easeOut(duration: 0.16), value: hovering)
+                            .animation(.easeOut(duration: 0.10), value: pressed)
+                    }
+                }
+                .scaleEffect(x: reduceMotion ? 1.0 : sx, y: 1.0)
+                .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.38), value: pressed)
+                .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.42), value: hovering)
+                .scaleEffect(x: 1.0, y: reduceMotion ? 1.0 : sy)
+                .animation(reduceMotion ? nil : .spring(response: 0.40, dampingFraction: 0.32), value: pressed)
+                .animation(reduceMotion ? nil : .spring(response: 0.46, dampingFraction: 0.34), value: hovering)
+                .offset(y: reduceMotion ? 0 : (pressed ? 1.4 : (hovering ? -1.2 : 0)))
+                .brightness(pressed ? 0.08 : (hovering ? 0.05 : 0))
                 .onHover { hovering = $0 }
-                .animation(.spring(response: 0.32, dampingFraction: 0.44, blendDuration: 0.05), value: configuration.isPressed)
-                .animation(.spring(response: 0.28, dampingFraction: 0.56), value: hovering)
         }
     }
 }
 
-private struct SpaceSegmentButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(x: configuration.isPressed ? 1.04 : 1.0, y: configuration.isPressed ? 0.90 : 1.0)
-            .animation(.spring(response: 0.30, dampingFraction: 0.46), value: configuration.isPressed)
-    }
-}
-
-/// Pure-GPU Liquid Glass interactive slider matching Home's droplet-thumb RangeSlider.
+// The thumb becomes a native, transparent lens while tracking.
 private struct LiquidGlassSlider: View {
     let value: Double
     let gradient: LinearGradient
     let onChanged: (Double) -> Void
     let onEnded: (Double) -> Void
+    var onDragStateChanged: ((Bool) -> Void)? = nil
 
     @State private var isDragging = false
+    @State private var isHovering = false
+    @State private var dragStretch: CGFloat = 0
+    @State private var lastDragX: CGFloat?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    @ViewBuilder private var thumb: some View {
+        let shape = Capsule(style: .continuous)
+        if #available(macOS 26, *), isDragging, !reduceTransparency, !LegacyMacPerf.isSimplifiedActive {
+            shape.fill(.white.opacity(0.18))
+                .glassEffect(.clear.interactive(), in: shape)
+        } else {
+            shape.fill(.white.opacity(reduceTransparency ? 1 : 0.93))
+        }
+    }
 
     var body: some View {
         GeometryReader { geo in
             let width = max(1, geo.size.width)
-            let thumbW: CGFloat = isDragging ? 26 : 22
-            let thumbH: CGFloat = isDragging ? 14 : 12
+            let thumbW: CGFloat = isDragging ? 34 : (isHovering ? 25 : 22)
+            let thumbH: CGFloat = isDragging ? 19 : (isHovering ? 13.5 : 12)
             let clamped = min(1, max(0, value))
-            let fillWidth = max(thumbW * 0.5, width * clamped)
+            let fillWidth = width * clamped
             let thumbX = min(width - thumbW, max(0, width * clamped - thumbW * 0.5))
+            let stretchX: CGFloat = reduceMotion ? 1.0 : (1.0 + abs(dragStretch))
+            let stretchY: CGFloat = reduceMotion ? 1.0 : (1.0 - abs(dragStretch) * 0.45)
 
             ZStack(alignment: .leading) {
                 Capsule(style: .continuous)
-                    .fill(.white.opacity(0.14))
-                    .frame(height: 5)
+                    .fill(.white.opacity(isHovering || isDragging ? 0.19 : 0.14))
+                    .frame(height: isDragging ? 6.5 : 5)
+                    .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.78), value: isDragging)
 
                 Capsule(style: .continuous)
                     .fill(gradient)
-                    .frame(width: fillWidth, height: 5)
+                    .frame(width: fillWidth, height: isDragging ? 6.5 : 5)
+                    .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.78), value: isDragging)
 
-                Capsule(style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [.white.opacity(0.92), .white.opacity(0.72)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .overlay {
-                        Capsule(style: .continuous)
-                            .strokeBorder(.white.opacity(0.75), lineWidth: 0.7)
-                    }
-                    .shadow(color: .black.opacity(0.32), radius: 5, y: 2)
+                thumb
+                    .shadow(color: .black.opacity(0.22), radius: 3, y: 1)
                     .frame(width: thumbW, height: thumbH)
+                    .scaleEffect(x: stretchX, y: stretchY)
+                    .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.42), value: isDragging)
+                    .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.46), value: isHovering)
+                    .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.7), value: dragStretch)
                     .offset(x: thumbX)
-                    .animation(.interactiveSpring(response: 0.16, dampingFraction: 0.82), value: isDragging)
+                    .allowsHitTesting(false)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .contentShape(Rectangle())
+            .accessibilityElement(children: .ignore)
+            .accessibilityValue(Text(clamped, format: .percent.precision(.fractionLength(0))))
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: onEnded(min(1, clamped + 0.05))
+                case .decrement: onEnded(max(0, clamped - 0.05))
+                @unknown default: break
+                }
+            }
+            .onHover { isHovering = $0 }
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { drag in
-                        isDragging = true
+                        if !isDragging {
+                            isDragging = true
+                            onDragStateChanged?(true)
+                        }
+                        if let prevX = lastDragX {
+                            let delta = drag.location.x - prevX
+                            dragStretch = max(-0.14, min(0.14, delta * 0.012))
+                        }
+                        lastDragX = drag.location.x
                         let frac = min(1, max(0, Double(drag.location.x / width)))
                         onChanged(frac)
                     }
                     .onEnded { drag in
                         isDragging = false
+                        lastDragX = nil
+                        dragStretch = 0
+                        onDragStateChanged?(false)
                         let frac = min(1, max(0, Double(drag.location.x / width)))
                         onEnded(frac)
                     }

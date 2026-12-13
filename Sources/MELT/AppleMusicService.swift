@@ -48,14 +48,27 @@ private struct ITLibrarySnapshot: Sendable {
     private var avPlayer: AVPlayer?
     private var avEndObserver: NSObjectProtocol?
     private weak var boundLocalPlayer: Player?
-    private var lastAutoAdvanceAt: Date = .distantPast
+    private var selection = UUID()
+    private var queuePosition = 0
+    private var musicTask: Task<Void, Never>?
+    private var musicKitPositions: [String: Int] = [:]
+    private let musicCommands = DispatchQueue(label: "CLAibum.MusicCommands", qos: .userInitiated)
+    private let musicScript: @Sendable (String) -> Data?
+    private var commandRevision = 0
+    private var musicAppWasPlaying = false
     private var pausedByUser = false
     private var pollTask: Task<Void, Never>?
     private var seekLockUntil: Date = .distantPast
     private var seekTarget: Double = 0
 
+    init(localURLs: [String: URL] = [:], musicScript: @escaping @Sendable (String) -> Data? = AppleMusicSyncManager.runScript) {
+        itLocalURLs = localURLs
+        self.musicScript = musicScript
+    }
+
     var index: Int {
         guard let currentSong else { return 0 }
+        if queue.indices.contains(queuePosition), queue[queuePosition].id == currentSong.id { return queuePosition }
         return queue.firstIndex(where: { $0.id == currentSong.id }) ?? 0
     }
 
@@ -340,7 +353,20 @@ private struct ITLibrarySnapshot: Sendable {
 
     // MARK: - Playback Control
 
-    func play(_ song: AccountSong, queue requested: [AccountSong], localPlayer: Player) {
+    func play(_ song: AccountSong, queue requested: [AccountSong], localPlayer: Player, position: Int? = nil) {
+        localPlayer.stepUnified = nil
+        musicTask?.cancel()
+        let generation = UUID()
+        selection = generation
+        if active, let prior = currentSong, mkSongs[prior.id] != nil, mkSongs[song.id] == nil {
+            ApplicationMusicPlayer.shared.pause()
+        }
+        if active, currentSong?.id.hasPrefix("melt://apple/musicapp/") == true,
+           !song.id.hasPrefix("melt://apple/musicapp/") {
+            sendMusicCommand("m.pause();")
+        }
+        musicAppWasPlaying = false
+        musicKitPositions.removeAll(keepingCapacity: true)
         localPlayer.pause()
         OnlinePlayback.shared.stopForLocal()
         pollTask?.cancel()
@@ -355,6 +381,18 @@ private struct ITLibrarySnapshot: Sendable {
         active = true
         currentSong = song
         queue = requested.isEmpty ? [song] : requested
+        if let position, queue.indices.contains(position), queue[position].id == song.id {
+            queuePosition = position
+        } else if let first = queue.firstIndex(where: { $0.id == song.id }) {
+            queuePosition = first
+        } else {
+            queue = [song]
+            queuePosition = 0
+        }
+        seekLockUntil = .distantPast
+        seekTarget = 0
+        error = nil
+        duration = 0
         progress = 0
         playing = false
 
@@ -364,37 +402,45 @@ private struct ITLibrarySnapshot: Sendable {
             avPlayer?.volume = Float(volume)
             avPlayer?.replaceCurrentItem(with: item)
             avEndObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] note in
-                let finishedItem = note.object as? AVPlayerItem
-                Task { @MainActor [weak self] in
-                    guard let self, self.active, !self.pausedByUser,
-                          finishedItem === self.avPlayer?.currentItem,
-                          Date().timeIntervalSince(self.lastAutoAdvanceAt) > 2.0 else { return }
-                    self.lastAutoAdvanceAt = Date()
-                    let nextIdx = self.index + 1
-                    if self.queue.indices.contains(nextIdx), let local = self.boundLocalPlayer {
-                        self.play(self.queue[nextIdx], queue: self.queue, localPlayer: local)
-                    } else if self.repeatAll, let first = self.queue.first, let local = self.boundLocalPlayer {
-                        self.play(first, queue: self.queue, localPlayer: local)
-                    } else {
-                        self.playing = false
-                        self.progress = self.duration
+                guard let finished = note.object as? AVPlayerItem else { return }
+                MainActor.assumeIsolated {
+                    guard let self, self.active, self.selection == generation, !self.pausedByUser,
+                          finished === self.avPlayer?.currentItem else { return }
+                    let end = finished.duration.seconds
+                    if end.isFinite {
+                        guard finished.currentTime().seconds >= end - 0.1 else { return }
+                        self.duration = end
                     }
+                    self.advanceAfterEnd()
                 }
             }
-            avPlayer?.play()
+            avPlayer?.automaticallyWaitsToMinimizeStalling = false
+            avPlayer?.playImmediately(atRate: 1)
             playing = true
             startPoller(mode: .avPlayer)
             return
         }
 
-        if let mkSong = mkSongs[song.id] {
-            let mkQueueList = queue.compactMap { mkSongs[$0.id] }
-            Task {
+        if mkSongs[song.id] != nil {
+            // Use entry identifiers to distinguish two occurrences of the same song.
+            var entries: [MusicKit.MusicPlayer.Queue.Entry] = []
+            var start: MusicKit.MusicPlayer.Queue.Entry?
+            for (offset, track) in queue.enumerated() {
+                guard let item = mkSongs[track.id] else { continue }
+                let entry = MusicKit.MusicPlayer.Queue.Entry(item)
+                musicKitPositions[entry.id] = offset
+                if offset == queuePosition { start = entry }
+                entries.append(entry)
+            }
+            musicTask = Task {
+                guard !Task.isCancelled, self.selection == generation else { return }
                 do {
-                    ApplicationMusicPlayer.shared.queue = .init(for: mkQueueList.isEmpty ? [mkSong] : mkQueueList, startingAt: mkSong)
+                    ApplicationMusicPlayer.shared.queue = .init(entries, startingAt: start)
                     try await ApplicationMusicPlayer.shared.play()
+                    guard !Task.isCancelled, self.selection == generation, self.active, !self.pausedByUser else { return }
                     self.playing = true
                 } catch {
+                    guard !Task.isCancelled, self.selection == generation else { return }
                     self.error = error.localizedDescription
                 }
             }
@@ -405,19 +451,71 @@ private struct ITLibrarySnapshot: Sendable {
         if song.id.hasPrefix("melt://apple/musicapp/"),
            let dbID = Int(song.id.replacingOccurrences(of: "melt://apple/musicapp/", with: "")) {
             playing = true
-            Task.detached {
-                let script = "const m = Application('Music'); const ts = m.tracks.whose({databaseID: \(dbID)})(); if (ts.length) m.play(ts[0]);"
-                let p = Process()
-                p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-                p.arguments = ["-l", "JavaScript", "-e", script]
-                try? p.run()
-                p.waitUntilExit()
-            }
+            // Let Music stop at the real end. Its own library order may differ from this playlist.
+            sendMusicCommand("const ts = m.tracks.whose({databaseID: \(dbID)})(); if (ts.length) m.play(ts[0], {once: true});")
             startPoller(mode: .musicApp)
             return
         }
 
         error = tr("未找到此 Apple Music 曲目资源，请先点击同步资料库。")
+    }
+
+    private func sendMusicCommand(_ command: String) {
+        // Do not let a slow earlier play/seek command overtake pause or skip.
+        commandRevision &+= 1
+        musicCommands.async { [musicScript] in
+            _ = musicScript("const m = Application('Music'); " + command)
+        }
+    }
+
+    private nonisolated static func runScript(_ script: String) -> Data? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-l", "JavaScript", "-e", script]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return process.terminationStatus == 0 ? data : nil
+    }
+
+    private func musicAppSnapshot() async -> (time: Double, duration: Double, state: String, id: Int?)? {
+        let script = """
+        const m = Application('Music');
+        const st = String(m.playerState());
+        let pos = 0, dur = 0, id = null;
+        try { pos = Number(m.playerPosition() || 0); } catch (_) {}
+        try {
+          const track = m.currentTrack();
+          id = track.databaseID();
+          dur = Number(track.duration() || 0);
+        } catch (_) {}
+        JSON.stringify({ pos, dur, st, id });
+        """
+        let data: Data? = await withCheckedContinuation { continuation in
+            musicCommands.async { [musicScript] in
+                continuation.resume(returning: musicScript(script))
+            }
+        }
+        guard let data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let state = obj["st"] as? String else { return nil }
+        return (obj["pos"] as? Double ?? 0, obj["dur"] as? Double ?? 0, state, obj["id"] as? Int)
+    }
+
+    private func advanceAfterEnd() {
+        guard let local = boundLocalPlayer else { return }
+        let next = index + 1
+        let stop = local.shouldStopOnAutomaticTrackEnd?() == true
+        if !stop, local.stepUnified?(1) == true { return }
+        if !stop, local.stepUnified == nil, queue.indices.contains(next) || repeatAll, !queue.isEmpty {
+            let position = queue.indices.contains(next) ? next : 0
+            play(queue[position], queue: queue, localPlayer: local, position: position)
+        } else {
+            playing = false
+            progress = duration
+        }
     }
 
     func play(_ song: MusicKit.Song) async {
@@ -457,51 +555,65 @@ private struct ITLibrarySnapshot: Sendable {
     func toggle() {
         if let song = currentSong, itLocalURLs[song.id] != nil, let avPlayer {
             if playing { pausedByUser = true; avPlayer.pause(); playing = false }
-            else { pausedByUser = false; avPlayer.play(); playing = true }
+            else {
+                pausedByUser = false
+                if duration > 0, progress >= duration { seek(0) }
+                avPlayer.play()
+                playing = true
+            }
             return
         }
         if let song = currentSong, song.id.hasPrefix("melt://apple/musicapp/") {
-            playing.toggle()
-            pausedByUser = !playing
-            Task.detached {
-                let p = Process()
-                p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-                p.arguments = ["-l", "JavaScript", "-e", "Application('Music').playpause();"]
-                try? p.run()
-                p.waitUntilExit()
+            if playing {
+                pause()
+            } else if progress >= duration, duration > 0, let local = boundLocalPlayer {
+                play(song, queue: queue, localPlayer: local, position: index)
+            } else {
+                pausedByUser = false
+                playing = true
+                sendMusicCommand("m.play();")
             }
             return
         }
         if playing {
-            pausedByUser = true
-            ApplicationMusicPlayer.shared.pause()
-            playing = false
+            pause()
         } else {
             pausedByUser = false
-            Task {
-                try? await ApplicationMusicPlayer.shared.play()
-                self.playing = true
+            musicTask?.cancel()
+            let generation = selection
+            musicTask = Task {
+                guard !Task.isCancelled, self.selection == generation else { return }
+                do {
+                    try await ApplicationMusicPlayer.shared.play()
+                    guard !Task.isCancelled, self.selection == generation, self.active, !self.pausedByUser else { return }
+                    self.playing = true
+                } catch {
+                    guard !Task.isCancelled, self.selection == generation else { return }
+                    self.error = error.localizedDescription
+                }
             }
         }
     }
 
     func pause() {
+        musicTask?.cancel()
         pausedByUser = true
         avPlayer?.pause()
-        ApplicationMusicPlayer.shared.pause()
+        if currentSong.map({ itLocalURLs[$0.id] == nil && !$0.id.hasPrefix("melt://apple/musicapp/") }) ?? true {
+            ApplicationMusicPlayer.shared.pause()
+        }
         if let song = currentSong, song.id.hasPrefix("melt://apple/musicapp/") {
-            Task.detached {
-                let p = Process()
-                p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-                p.arguments = ["-l", "JavaScript", "-e", "Application('Music').pause();"]
-                try? p.run()
-                p.waitUntilExit()
-            }
+            musicAppWasPlaying = false
+            sendMusicCommand("m.pause();")
         }
         playing = false
     }
 
     func stopPlayback() {
+        guard active else { return }
+        selection = UUID()
+        if let avEndObserver { NotificationCenter.default.removeObserver(avEndObserver) }
+        avEndObserver = nil
         pollTask?.cancel()
         pollTask = nil
         pause()
@@ -509,6 +621,7 @@ private struct ITLibrarySnapshot: Sendable {
     }
 
     func skip(_ delta: Int, localPlayer: Player) {
+        if localPlayer.stepUnified?(delta) == true { return }
         guard !queue.isEmpty else { return }
         let next: Int
         if shuffle && delta > 0 && queue.count > 1 {
@@ -524,7 +637,7 @@ private struct ITLibrarySnapshot: Sendable {
             } else if repeatAll {
                 next = ((candidate % queue.count) + queue.count) % queue.count
             } else {
-                next = ((candidate % queue.count) + queue.count) % queue.count
+                return
             }
         }
         let targetSong = queue[next]
@@ -533,25 +646,34 @@ private struct ITLibrarySnapshot: Sendable {
         // deck and caused the multi-second blackout).
         let literalNext = delta == 1 && next == index + 1
         let usesSystemQueue = active && !shuffle && literalNext
-            && !itLocalURLs.keys.contains(targetSong.id)
+            && mkSongs[targetSong.id] != nil
+            && currentSong.map { mkSongs[$0.id] != nil } == true
             && ApplicationMusicPlayer.shared.queue.currentEntry != nil
         if usesSystemQueue {
+            musicTask?.cancel()
+            selection = UUID()
+            queuePosition = next
+            pausedByUser = false
+            seekLockUntil = .distantPast
             currentSong = targetSong
             progress = 0
             duration = 0
             playing = true
-            Task {
+            musicTask = Task {
+                guard !Task.isCancelled else { return }
                 do {
                     try await ApplicationMusicPlayer.shared.skipToNextEntry()
+                    guard !Task.isCancelled else { return }
                     self.playing = ApplicationMusicPlayer.shared.state.playbackStatus == .playing
                 } catch {
-                    self.error = error.localizedDescription
+                    guard !Task.isCancelled else { return }
+                    self.play(targetSong, queue: self.queue, localPlayer: localPlayer, position: next)
                 }
             }
             startPoller(mode: .musicKit)
             return
         }
-        play(targetSong, queue: queue, localPlayer: localPlayer)
+        play(targetSong, queue: queue, localPlayer: localPlayer, position: next)
     }
 
     func seek(_ value: Double) {
@@ -565,14 +687,8 @@ private struct ITLibrarySnapshot: Sendable {
             return
         }
         if let song = currentSong, song.id.hasPrefix("melt://apple/musicapp/") {
-            let pos = target
-            Task.detached {
-                let p = Process()
-                p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-                p.arguments = ["-l", "JavaScript", "-e", "Application('Music').playerPosition = \(pos);"]
-                try? p.run()
-                p.waitUntilExit()
-            }
+            musicAppWasPlaying = false
+            sendMusicCommand("m.playerPosition = \(target);")
             return
         }
         ApplicationMusicPlayer.shared.playbackTime = target
@@ -606,11 +722,20 @@ private struct ITLibrarySnapshot: Sendable {
                         self.playing = av.timeControlStatus == .playing
                     }
                 case .musicKit:
-                    if case let .song(mkSong) = ApplicationMusicPlayer.shared.queue.currentEntry?.item {
+                    if self.boundLocalPlayer?.stepUnified != nil, self.playing, !self.pausedByUser,
+                       self.duration > 0, self.progress > 0, self.progress >= self.duration - 1.25,
+                       ApplicationMusicPlayer.shared.state.playbackStatus == .stopped {
+                        self.advanceAfterEnd()
+                        return
+                    }
+                    if let entry = ApplicationMusicPlayer.shared.queue.currentEntry, case let .song(mkSong) = entry.item {
                         let liveID = "melt://apple/mk/\(mkSong.id.rawValue)"
-                        if self.currentSong?.id != liveID {
-                            if let matched = self.queue.first(where: { $0.id == liveID }) {
-                                self.currentSong = matched
+                        let pos = self.musicKitPositions[entry.id] ?? self.queue.firstIndex(where: { $0.id == liveID })
+                        if self.currentSong?.id != liveID || (pos != nil && pos != self.queuePosition) {
+                            self.seekLockUntil = .distantPast
+                            if let pos, self.queue.indices.contains(pos), self.queue[pos].id == liveID {
+                                self.queuePosition = pos
+                                self.currentSong = self.queue[pos]
                             } else {
                                 self.currentSong = AccountSong(
                                     title: mkSong.title,
@@ -635,36 +760,33 @@ private struct ITLibrarySnapshot: Sendable {
                     }
                     self.playing = ApplicationMusicPlayer.shared.state.playbackStatus == .playing
                 case .musicApp:
-                    let res = await Task.detached { () -> (Double, Double, Bool)? in
-                        let script = """
-                        const m = Application('Music');
-                        const st = String(m.playerState());
-                        const pos = Number(m.playerPosition() || 0);
-                        let dur = 0;
-                        try { dur = Number(m.currentTrack().duration() || 0); } catch (_) {}
-                        JSON.stringify({ pos, dur, playing: st === 'playing' });
-                        """
-                        let p = Process()
-                        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-                        p.arguments = ["-l", "JavaScript", "-e", script]
-                        let pipe = Pipe()
-                        p.standardOutput = pipe
-                        p.standardError = Pipe()
-                        do { try p.run() } catch { return nil }
-                        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                        p.waitUntilExit()
-                        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-                        return (obj["pos"] as? Double ?? 0, obj["dur"] as? Double ?? 0, obj["playing"] as? Bool ?? false)
-                    }.value
-                    if let res {
-                        if Date() < self.seekLockUntil && abs(res.0 - self.seekTarget) > 1.5 {
-                            self.progress = self.seekTarget
-                        } else {
-                            self.progress = res.0
+                    let revision = self.commandRevision
+                    guard !self.pausedByUser else { continue }
+                    let res = await self.musicAppSnapshot()
+                    guard !Task.isCancelled, self.active else { return }
+                    guard let res, revision == self.commandRevision, !self.pausedByUser else { continue }
+                    if res.state == "stopped" {
+                        let ended = self.musicAppWasPlaying && self.duration > 0 &&
+                            self.progress > 0 && self.progress >= self.duration - 1.5
+                        self.musicAppWasPlaying = false
+                        self.playing = false
+                        if ended {
+                            self.advanceAfterEnd()
+                            return
                         }
-                        if res.1 > 0 { self.duration = res.1 }
-                        self.playing = res.2
+                        continue
                     }
+                    guard let id = res.id, self.currentSong?.id == "melt://apple/musicapp/\(id)" else {
+                        self.musicAppWasPlaying = false
+                        self.playing = false
+                        continue
+                    }
+                    if Date() >= self.seekLockUntil || abs(res.time - self.seekTarget) <= 1.5 {
+                        self.progress = res.time
+                    }
+                    if res.duration > 0 { self.duration = res.duration }
+                    self.playing = res.state == "playing"
+                    self.musicAppWasPlaying = self.playing
                 }
             }
         }

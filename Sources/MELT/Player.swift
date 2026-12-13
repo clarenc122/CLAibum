@@ -18,7 +18,6 @@ import UniformTypeIdentifiers
     private var fadeTask: Task<Void, Never>?
     private var orderedQueue: [Track] = []
     private var wantsPlayback = false
-    private var reportedError: String?
     private var seekLockUntil: Date = .distantPast
     private var seekTarget: Double = 0
     var saveLibrary: (() throws -> Void)?
@@ -26,60 +25,111 @@ import UniformTypeIdentifiers
     var state = QueueState()
     var error: String?
     var importing = false
-    var shouldStopOnAutomaticTrackEnd: (() -> Bool)?
-    private let audio = AVPlayer()
+    var shouldStopOnAutomaticTrackEnd: (() -> Bool)? { didSet { updateEndPolicy() } }
+    var canAdvanceDirectly: (() -> Bool)? { didSet { updateEndPolicy() } }
+    var stepUnified: ((Int) -> Bool)?
+    private var observedItem: AVPlayerItem?
+    private var preparedItem: AVPlayerItem?
+    private var itemObservation: NSKeyValueObservation?
+    private var statusObservation: NSKeyValueObservation?
+    private var retryTask: Task<Void, Never>?
+    private var hasRetried = false
+    private var failedEnd: NSObjectProtocol?
+    // Prepare one neighbour, but keep the end decision (including sleep) here.
+    private let audio = AVQueuePlayer()
+    private var historySave: Task<Void, Never>?
     private var observer: Any?
     private var ending: NSObjectProtocol?
     init() {
         audio.volume = 0.8
         audio.automaticallyWaitsToMinimizeStalling = false
+        audio.actionAtItemEnd = .pause
         if let savedDevice = UserDefaults.standard.string(forKey: "audioOutputDeviceUID"), !savedDevice.isEmpty {
             outputDeviceUID = savedDevice
             audio.audioOutputDeviceUniqueID = savedDevice
         }
-        observer = audio.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] time in
-            Task { @MainActor in
+        itemObservation = audio.observe(\.currentItem, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor in self?.acceptNativeTransition() }
+        }
+        failedEnd = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: nil, queue: .main) { [weak self] note in
+            let item = note.object as? AVPlayerItem
+            MainActor.assumeIsolated {
+                guard let self, let item, item === self.observedItem else { return }
+                self.recover(item)
+            }
+        }
+        observer = audio.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                // A periodic callback queued by the old item may run after a skip.
                 guard let self else { return }
-                let seconds = time.seconds.isFinite ? time.seconds : 0
+                self.acceptNativeTransition()
+                guard let item = self.audio.currentItem, item === self.observedItem else { return }
+                let seconds = item.currentTime().seconds
+                guard seconds.isFinite else { return }
                 if abs(seconds - self.progress) > 0.01 {
                     if Date() >= self.seekLockUntil || abs(seconds - self.seekTarget) <= 1.2 {
                         self.progress = seconds
                     }
                 }
-                let running = self.audio.timeControlStatus == .playing
+                let running = self.wantsPlayback && self.audio.timeControlStatus == .playing
                 if running != self.playing { self.playing = running }
                 if let d = self.audio.currentItem?.duration.seconds, d.isFinite, abs(d - self.duration) > 0.01 { self.duration = d }
-                if let e = self.audio.currentItem?.error, self.reportedError != e.localizedDescription { self.reportedError = e.localizedDescription; self.error = e.localizedDescription; self.pause() }
+                if item.status == .failed { self.recover(item) }
                 self.publish()
             }
         }
         ending = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] note in
             let item = note.object as? AVPlayerItem
             MainActor.assumeIsolated {
-                guard let self, item === self.audio.currentItem else { return }
+                guard let self, let item, item === self.observedItem, self.wantsPlayback else { return }
+                if self.audio.actionAtItemEnd == .advance {
+                    self.acceptNativeTransition()
+                    return
+                }
+                guard item === self.audio.currentItem else { return }
+                let time = item.currentTime().seconds, end = item.duration.seconds
+                guard !end.isFinite || !time.isFinite || time >= end - 0.1 else { return }
                 self.next(automatic: true)
             }
         }
     }
-    func play(_ track: Track, in tracks: [Track]? = nil) {
+    func play(_ track: Track, in tracks: [Track]? = nil, position: Int? = nil) {
         guard FileManager.default.fileExists(atPath: track.path) else { error = localized("文件已移动或删除，请重新导入。"); return }
+        stepUnified = nil
         if let tracks {
             orderedQueue = tracks
-            if shuffle { queue = [track] + tracks.filter { $0.id != track.id }.shuffled() }
-            else { queue = tracks }
+            if shuffle {
+                var rest = tracks
+                if let match = rest.firstIndex(where: { $0.id == track.id }) { rest.remove(at: match) }
+                queue = [track] + rest.shuffled()
+            } else { queue = tracks }
         }
         if !queue.contains(where: { $0.id == track.id }) { queue.append(track); orderedQueue.append(track) }
         state.ids = queue.map(\.id)
-        play(at: queue.firstIndex(where: { $0.id == track.id }) ?? 0)
+        if !shuffle, let position, queue.indices.contains(position), queue[position].id == track.id {
+            play(at: position)
+        } else {
+            play(at: queue.firstIndex(where: { $0.id == track.id }) ?? 0)
+        }
     }
     func play(at index: Int) {
         guard queue.indices.contains(index) else { return }
         let track = queue[index]
         guard FileManager.default.fileExists(atPath: track.path) else { pause(); error = localized("文件已移动或删除，请重新导入。"); return }
-        state.index = index; current = track; track.lastPlayed = Date(); progress = 0; duration = track.duration
-        reportedError = nil
-        do { try saveLibrary?() } catch { self.error = error.localizedDescription }
-        audio.replaceCurrentItem(with: AVPlayerItem(url: URL(fileURLWithPath: track.path)))
+        retryTask?.cancel()
+        retryTask = nil
+        preparedItem = nil
+        audio.actionAtItemEnd = .pause
+        let url = URL(fileURLWithPath: track.path)
+        if let prepared = audio.items().dropFirst().first,
+           (prepared.asset as? AVURLAsset)?.url == url, prepared.status != .failed {
+            audio.advanceToNextItem()
+        } else {
+            audio.removeAllItems()
+            audio.insert(AVPlayerItem(url: url), after: nil)
+        }
+        observedItem = audio.currentItem
+        markCurrent(track, at: index)
         fadeTask?.cancel()
         if crossfadeSeconds > 0 {
             let steps = 15
@@ -99,16 +149,111 @@ import UniformTypeIdentifiers
         }
         wantsPlayback = true
         audio.playImmediately(atRate: 1.0)
+        prepareNextItem()
+    }
+
+    private func markCurrent(_ track: Track, at index: Int) {
+        statusObservation = observedItem?.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+            if item.status == .failed {
+                Task { @MainActor [weak self, weak item] in
+                    guard let self, let item, item === self.observedItem else { return }
+                    self.recover(item)
+                }
+            }
+        }
+        state.index = index
+        current = track
+        track.lastPlayed = Date()
+        progress = 0
+        duration = track.duration
+        seekLockUntil = .distantPast
+        seekTarget = 0
+        hasRetried = false
+        // Saving the entire library (including artwork) must not delay audio startup.
+        historySave?.cancel()
+        if saveLibrary != nil {
+            historySave = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                guard let self, !Task.isCancelled else { return }
+                do { try self.saveLibrary?() } catch { self.error = error.localizedDescription }
+            }
+        }
+    }
+    // AVQueuePlayer schedules the boundary in its audio pipeline. The end notification
+    // and KVO can arrive in either order. Only the prepared object can commit it.
+    private func acceptNativeTransition() {
+        guard let item = preparedItem, audio.currentItem === item, observedItem !== item,
+              queue.indices.contains(state.index + 1) else { return }
+        observedItem = item
+        preparedItem = nil
+        let next = state.index + 1
+        markCurrent(queue[next], at: next)
+        fadeTask?.cancel()
+        audio.volume = Float(volume)
+        playing = wantsPlayback
+        prepareNextItem()
+        publish(force: true)
+    }
+
+    func updateEndPolicy() {
+        let allowed = canAdvanceDirectly?() ?? (shouldStopOnAutomaticTrackEnd == nil)
+        audio.actionAtItemEnd = allowed && preparedItem != nil ? .advance : .pause
+    }
+
+    private func recover(_ item: AVPlayerItem) {
+        guard wantsPlayback, retryTask == nil, let track = current else { return }
+        guard !hasRetried, FileManager.default.fileExists(atPath: track.path) else {
+            pause()
+            error = item.error?.localizedDescription ?? tr("无法继续播放此曲。", "This track cannot continue playing.")
+            return
+        }
+        hasRetried = true
+        let offset = progress
+        retryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard let self, !Task.isCancelled, self.wantsPlayback, self.observedItem === item else { return }
+            self.retryTask = nil
+            self.play(at: self.state.index)
+            self.hasRetried = true
+            if offset > 0 { self.seek(offset) }
+        }
+    }
+
+    private func prepareNextItem() {
+        guard let currentItem = audio.currentItem else { return }
+        preparedItem = nil
+        defer { updateEndPolicy() }
+        let next = state.index + 1
+        let target = queue.indices.contains(next) ? queue[next].path : nil
+        for pending in audio.items().dropFirst() {
+            if let target, (pending.asset as? AVURLAsset)?.url.path == target, pending.status != .failed {
+                preparedItem = pending
+                return
+            }
+            audio.remove(pending)
+        }
+        guard let target, FileManager.default.fileExists(atPath: target) else { return }
+        let item = AVPlayerItem(url: URL(fileURLWithPath: target))
+        if audio.canInsert(item, after: currentItem) {
+            audio.insert(item, after: currentItem)
+            preparedItem = item
+        }
     }
     func resume() {
         if current == nil { if !queue.isEmpty { play(at: 0) }; return }
-        if duration > 0 && progress >= duration - 0.05 { seek(0) }
+        if audio.currentItem?.status == .failed {
+            let offset = progress
+            play(at: state.index)
+            if offset > 0, wantsPlayback { seek(offset) }
+            return
+        }
+        if duration > 0 && progress >= duration { seek(0) }
         wantsPlayback = true
         playing = true
         audio.playImmediately(atRate: 1.0)
         publish()
     }
-    func pause() { wantsPlayback = false; audio.pause(); playing = false; publish() }
+    func pause() { retryTask?.cancel(); retryTask = nil; wantsPlayback = false; audio.pause(); playing = false; publish() }
     func toggle() { (playing || wantsPlayback) ? pause() : resume() }
     func seek(_ value: Double) {
         guard current != nil, value.isFinite else { return }
@@ -128,6 +273,7 @@ import UniformTypeIdentifiers
         guard !queue.isEmpty else { return }
         let nextIndex = state.index + 1
         guard nextIndex < queue.count else {
+            if stepUnified?(1) == true { return }
             if automatic {
                 pause()
                 progress = duration
@@ -137,18 +283,28 @@ import UniformTypeIdentifiers
         play(at: nextIndex)
     }
     func previous() {
+        if let stepUnified { _ = stepUnified(-1); return }
         if progress > 3 { seek(0); return }
         guard !queue.isEmpty else { return }
         let index = state.index > 0 ? state.index - 1 : (state.repeatMode == .all ? queue.count - 1 : 0)
         play(at: index)
     }
-    func enqueue(_ track: Track) { queue.append(track); orderedQueue.append(track); state.ids = queue.map(\.id) }
+    func replaceFollowing(with tracks: [Track]) {
+        guard current != nil else { return }
+        queue = Array(queue.prefix(state.index + 1)) + tracks
+        orderedQueue = queue
+        state.ids = queue.map(\.id)
+        prepareNextItem()
+    }
+
+    func enqueue(_ track: Track) { queue.append(track); orderedQueue.append(track); state.ids = queue.map(\.id); prepareNextItem() }
     func remove(at index: Int) {
         guard queue.indices.contains(index), current == nil || index != state.index else { return }
         let removed = queue.remove(at: index)
         if let original = orderedQueue.firstIndex(where: { $0.id == removed.id }) { orderedQueue.remove(at: original) }
         if index < state.index { state.index -= 1 }; state.ids = queue.map(\.id)
         state.index = min(state.index, max(0, queue.count - 1))
+        prepareNextItem()
     }
     private func reorderRemaining() {
         let split = current == nil ? 0 : min(queue.count, state.index + 1)
@@ -156,6 +312,7 @@ import UniformTypeIdentifiers
         if shuffle { tail.shuffle() }
         else { tail.sort { left, right in (orderedQueue.firstIndex(where: { $0.id == left.id }) ?? 0) < (orderedQueue.firstIndex(where: { $0.id == right.id }) ?? 0) } }
         queue = prefix + tail; state.ids = queue.map(\.id)
+        prepareNextItem()
     }
     private var lastPublished = Date.distantPast
     private var publishedTrack: String?

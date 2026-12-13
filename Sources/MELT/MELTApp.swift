@@ -47,7 +47,10 @@ private struct MainWindowSizeProbe: NSViewRepresentable {
     }
 }
 
-@main struct MELTApp: App {
+#if !PLAYBACK_VERIFICATION
+@main
+#endif
+struct MELTApp: App {
     @NSApplicationDelegateAdaptor(MELTSingleInstanceDelegate.self) private var singleInstance
     @State private var player = Player()
     @AppStorage("appearance") private var appearance = "system"
@@ -247,6 +250,8 @@ struct RootView: View {
     private func handleLaunchHooks() {
         syncAura()
         MeltSpectraAnalyzer.shared.prepare(localTrack: player.current, isOnline: online.active, enabled: spectraEnabled)
+        player.canAdvanceDirectly = { MeltSleepTimer.shared.mode != .endOfTrack }
+        MeltSleepTimer.shared.endPolicyChanged = { [weak player] in player?.updateEndPolicy() }
         player.shouldStopOnAutomaticTrackEnd = {
             let stop = (MeltSleepTimer.shared.mode == .endOfTrack)
             if stop { MeltSleepTimer.shared.notifyTrackEnded(player: player) }

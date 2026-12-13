@@ -7,14 +7,18 @@ import WebKit
     static let shared = PlaylistImportService()
     private var running: Set<UUID> = []
     private var attempted: Set<UUID> = []
+    private var pendingRefresh: Set<UUID> = []
 
     func importMissing(accountID: UUID, force: Bool = false) {
         if force {
             attempted.remove(accountID)
         }
         guard force || !attempted.contains(accountID) else { return }
-        guard !running.contains(accountID),
-              let account = MusicAccounts.shared.accounts.first(where: { $0.id == accountID }),
+        if running.contains(accountID) {
+            if force { pendingRefresh.insert(accountID) }
+            return
+        }
+        guard let account = MusicAccounts.shared.accounts.first(where: { $0.id == accountID }),
               account.providerID == "qq" || account.providerID == "netease" else { return }
         let pending = account.playlists.filter { pl in
             guard pl.url.hasPrefix("https://") else { return false }
@@ -25,14 +29,18 @@ import WebKit
         running.insert(accountID)
         attempted.insert(accountID)
         Task {
+            defer {
+                self.running.remove(accountID)
+                if self.pendingRefresh.remove(accountID) != nil { self.importMissing(accountID: accountID, force: true) }
+            }
             var done = 0
             var totalSongs = 0
             for playlist in pending {
                 if Task.isCancelled { break }
                 MusicAccounts.shared.note(tr("正在读取歌单 \(done + 1)/\(pending.count)…", "Reading playlist \(done + 1)/\(pending.count)…"), accountID: accountID)
                 let songs = await self.fetch(playlist, account: account)
-                if !songs.isEmpty {
-                    MusicAccounts.shared.storePlaylistSongs(songs, playlist: playlist, accountID: accountID)
+                guard MusicAccounts.shared.matches(account) else { return }
+                if MusicAccounts.shared.storePlaylistSongs(songs, playlist: playlist, expected: account) {
                     totalSongs += songs.count
                     done += 1
                 }
@@ -42,7 +50,6 @@ import WebKit
             } else {
                 MusicAccounts.shared.note(tr("部分歌单未能读取，可打开账号页登录后重试"), accountID: accountID)
             }
-            self.running.remove(accountID)
         }
     }
 
@@ -84,6 +91,7 @@ import WebKit
             }
             guard let nickname = res["nickname"] as? String, !nickname.isEmpty,
                   let _ = res["profile"] as? String else { continue }
+            guard MusicAccounts.shared.matches(account) else { break }
             ServiceBrowserModel.apply(res, to: account)
             importMissing(accountID: account.id, force: true)
             synced = true
@@ -166,6 +174,11 @@ import WebKit
             if title.isEmpty, let raw = try? await browser.evaluateJavaScript(Self.titleScript) as? String {
                 title = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             }
+            guard let landed = browser.url else { continue }
+            if host == "y.qq.com", let id = Self.extractQQPlaylistID(url),
+               landed.host != host || Self.extractQQPlaylistID(landed) != id { break }
+            if host == "music.163.com", let id = Self.extractNeteasePlaylistID(url),
+               landed.host != host || Self.extractNeteasePlaylistID(landed) != id { break }
             guard let rows = try? await browser.evaluateJavaScript(Self.extractScript) as? [[String: String]] else { continue }
             for row in rows {
                 guard let name = row["title"], !name.isEmpty, let link = row["url"], URL(string: link) != nil else { continue }
@@ -240,32 +253,15 @@ import WebKit
         let uid = (window.GUser && Number(window.GUser.userId)) || 0;
         let nick = (window.GUser && window.GUser.nickname) || '';
         let avatar = (window.GUser && window.GUser.avatarUrl) || '';
-        const collectDocs = [document];
-        try {
-          const f = document.querySelector('iframe#g_iframe');
-          if (f && f.contentDocument) collectDocs.push(f.contentDocument);
-        } catch (_) {}
-        if (!uid) {
-          for (const d of collectDocs) {
-            const link = d.querySelector('a[href*="/user/home?id="]');
-            if (link) {
-              const m = link.href.match(/id=(\d+)/);
-              if (m) { uid = Number(m[1]); break; }
-            }
-          }
-        }
-        if (!uid) return { loggedIn: false };
+        if (location.hostname !== 'music.163.com' || !Number.isSafeInteger(uid) || uid <= 0) return { loggedIn: false };
         const resp = await fetch('/api/user/playlist?uid=' + uid + '&limit=100&offset=0', { credentials: 'include' });
         const json = await resp.json();
-        const rawLists = Array.isArray(json.playlist) ? json.playlist : [];
+        if (Number(json.code) !== 200 || !Array.isArray(json.playlist) || Number(window.GUser?.userId) !== uid) return { loggedIn: false };
+        const rawLists = json.playlist.filter(p => Number(p.id) > 0);
         const playlists = rawLists.map(p => ({
           title: String(p.name || '歌单'),
           url: 'https://music.163.com/#/playlist?id=' + p.id
         }));
-        if (!nick && rawLists[0] && rawLists[0].creator) {
-          nick = rawLists[0].creator.nickname || '';
-          avatar = avatar || rawLists[0].creator.avatarUrl || '';
-        }
         if (!nick) nick = '网易云用户 ' + uid;
         return {
           loggedIn: true,
@@ -282,7 +278,7 @@ import WebKit
     })();
     """#
 
-    private static let neteasePlaylistAPIScript = #"""
+    static let neteasePlaylistAPIScript = #"""
     return (async () => {
       try {
         const id = playlistId;
@@ -304,11 +300,11 @@ import WebKit
             }
           } catch (_) {}
         }
-        if (!data) return { songs: [] };
+        if (!data || String(data.id) !== String(id)) return { songs: [] };
         let tracks = Array.isArray(data.tracks) ? [...data.tracks] : [];
         const trackIds = Array.isArray(data.trackIds) ? data.trackIds.map(x => Number(x.id)).filter(Boolean) : [];
         const haveIds = new Set(tracks.map(t => Number(t.id)));
-        const missing = trackIds.filter(tid => !haveIds.has(tid)).slice(0, 300 - tracks.length);
+        const missing = trackIds.slice(0, 300).filter(tid => !haveIds.has(tid));
         for (let i = 0; i < missing.length; i += 100) {
           const chunk = missing.slice(i, i + 100);
           try {
@@ -316,6 +312,10 @@ import WebKit
             const j2 = await r2.json();
             if (Array.isArray(j2.songs)) tracks = tracks.concat(j2.songs);
           } catch (_) {}
+        }
+        if (trackIds.length) {
+          const byID = new Map(tracks.map(t => [Number(t.id), t]));
+          tracks = trackIds.slice(0, 300).map(id => byID.get(id)).filter(Boolean);
         }
         const songs = tracks.slice(0, 300).map(t => {
           const artists = Array.isArray(t.ar) ? t.ar : (Array.isArray(t.artists) ? t.artists : []);
@@ -341,7 +341,8 @@ import WebKit
       try {
         const init = window.__INITIAL_DATA__;
         const initList = init && init.detail && Array.isArray(init.songlist) ? init.songlist : null;
-        if (initList && initList.length > 10) {
+        const detailID = init?.detail?.disstid ?? init?.detail?.id ?? init?.detail?.dirid;
+        if (initList && initList.length > 10 && String(detailID) === String(disstid)) {
           return {
             title: String((init.detail && (init.detail.title || init.detail.dissname)) || ''),
             songs: initList.slice(0, 300).map(s => ({
@@ -370,6 +371,7 @@ import WebKit
         const data = json && json.req_0 && json.req_0.data;
         const list = (data && Array.isArray(data.songlist)) ? data.songlist : [];
         const dir = (data && data.dirinfo) || {};
+        if (dir.disstid != null && String(dir.disstid) !== String(disstid)) return {songs: []};
         const songs = list.slice(0, 300).map(s => {
           const mid = s.mid || s.songmid || '';
           const albMid = (s.album && s.album.mid) || s.albummid || '';
@@ -435,7 +437,11 @@ import WebKit
       };
       const matches = (href, patterns) => patterns.some(p => href.includes(p));
       const rows = [];
-      for (const a of [...doc.querySelectorAll('a[href]')]) {
+      const selector = host === 'y.qq.com' ? '.mod_songlist .songlist__item a[href],.songlist__list .songlist__item a[href]'
+        : host === 'music.163.com' ? '#song-list-pre-cache .m-table tbody tr a[href],.m-table tbody tr[id] a[href]' : 'a[href]';
+      for (const a of doc.querySelectorAll(selector)) {
+        if (a.closest('aside,.mod_other,[class*="recommend"]')) continue;
+        if (selector !== 'a[href]' && a.hostname !== host) continue;
         if (!matches(a.href, songPatterns)) continue;
         let title = a.textContent.trim().replace(/\s+/g, ' ').replace(/^\d+\s+/, '');
         let artist = '';
@@ -615,7 +621,7 @@ struct OnlineLibraryView: View {
         loading.insert(list.id)
         Task {
             let songs = await PlaylistImportService.shared.fetch(list, account: account)
-            if !songs.isEmpty { store.storePlaylistSongs(songs, playlist: list, accountID: account.id) }
+            if !songs.isEmpty { store.storePlaylistSongs(songs, playlist: list, expected: account) }
             loading.remove(list.id)
         }
     }
@@ -791,6 +797,7 @@ struct PlaylistLinkSheet: View {
         }
     }
 
+    @State private var previewAccount: MusicAccount?
     private func read() {
         guard let url = URL(string: normalized), let id = providerID else { return }
         let store = MusicAccounts.shared
@@ -807,16 +814,21 @@ struct PlaylistLinkSheet: View {
             previewTitle = page.title.isEmpty ? tr("\(providerName) 歌单", "\(providerName) playlist") : page.title
             previewSongs = page.songs
             parsedURL = url
+            previewAccount = account
         }
     }
 
     private func commit() {
         guard let id = providerID, let url = parsedURL else { return }
         let store = MusicAccounts.shared
-        let account = store.current(id) ?? store.add(id)
+        guard let account = previewAccount, account.providerID == id, store.current(id)?.id == account.id,
+              store.matches(account) else {
+            note = tr("账号已切换，请重新读取歌单。", "Account changed. Read the playlist again.")
+            return
+        }
         let list = AccountPlaylist(title: previewTitle, url: url.absoluteString)
         store.addPlaylist(list, accountID: account.id)
-        store.storePlaylistSongs(previewSongs, playlist: list, accountID: account.id)
+        store.storePlaylistSongs(previewSongs, playlist: list, expected: account)
         store.select(account.id, provider: id)
         store.note(tr("已导入 \(previewSongs.count) 首歌 · 仅可浏览", "Imported \(previewSongs.count) songs · read-only"), accountID: account.id)
         onImported(account.id)

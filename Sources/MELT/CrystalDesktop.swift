@@ -135,6 +135,8 @@ final class CrystalDesktopCenter: NSObject {
     var onAudioDevicesChanged: ((String?) -> Void)?
     /// Set by the WebUI host: returns true when 3D Vinyl Room is covering the window.
     var isVinyl3DActive: (() -> Bool)?
+    /// Set by the WebUI host: opens 3D Vinyl Room from the Menu Bar mini player.
+    var onOpenVinyl3D: (() -> Void)?
 
     // MARK: Menu bar
 
@@ -164,12 +166,43 @@ final class CrystalDesktopCenter: NSObject {
 
     func attach(player: Player) {
         self.player = player
+        wireV19Engines()
         installMenuBarIfNeeded()
         installMediaKeysIfNeeded()
         installInputMonitorsIfNeeded()
         installAudioDeviceListenersIfNeeded()
         installSleepWakeObserversIfNeeded()
         startClock()
+    }
+
+    private func wireV19Engines() {
+        let lyrics = DesktopLyricsController.shared
+        lyrics.onTogglePlay = { [weak self] in self?.playPause() }
+        lyrics.onPrevious = { [weak self] in self?.previous() }
+        lyrics.onNext = { [weak self] in self?.next() }
+
+        let mini = MenuBarMiniPlayerController.shared
+        mini.onTogglePlay = { [weak self] in self?.playPause() }
+        mini.onPrevious = { [weak self] in self?.previous() }
+        mini.onNext = { [weak self] in self?.next() }
+        mini.onSeek = { [weak self] sec in self?.seek(to: sec) }
+        mini.onVolumeChange = { [weak self] vol in self?.setVolume(vol) }
+        mini.onOpenMainWindow = { [weak self] in self?.menuShowApp() }
+        mini.onOpenVinyl3D = { [weak self] in
+            self?.menuShowApp()
+            self?.onOpenVinyl3D?()
+        }
+        mini.onQuit = { NSApp.terminate(nil) }
+
+        let lab = SoundLabEngine.shared
+        lab.onSleepPause = { [weak self] in self?.pause() }
+        lab.onSetVolume = { [weak self] vol in self?.setVolume(vol) }
+        lab.onGetVolume = { [weak self] in
+            guard let self else { return 0.75 }
+            if self.appleActive { return self.apple.volume }
+            if self.onlineActive { return self.online.volume }
+            return self.player?.volume ?? 0.75
+        }
     }
 
     /// Called by Player.publish() so CrystalDesktopCenter remains the single
@@ -404,13 +437,17 @@ final class CrystalDesktopCenter: NSObject {
             button.imagePosition = .imageLeft
             button.imageScaling = .scaleProportionallyDown
             button.font = .systemFont(ofSize: 11, weight: .medium)
-            button.toolTip = tr("CLAibum 实时播放", "CLAibum now playing")
+            button.toolTip = tr("CLAibum 迷你播放器", "CLAibum Mini Player")
+            button.target = self
+            button.action = #selector(toggleMenuBarPopover(_:))
         }
-        let menu = NSMenu()
-        menu.delegate = self
-        menu.autoenablesItems = false
-        item.menu = menu
         statusItem = item
+    }
+
+    @objc private func toggleMenuBarPopover(_ sender: AnyObject?) {
+        guard let button = statusItem?.button else { return }
+        refresh(force: true)
+        MenuBarMiniPlayerController.shared.toggle(relativeTo: button)
     }
 
     func setMenuBarVisible(_ visible: Bool) {
@@ -448,14 +485,23 @@ final class CrystalDesktopCenter: NSObject {
         return result
     }
 
+    private var cachedStatusIcon: NSImage?
+    private var lastStatusBarText = ""
+    private var cachedMPArtworkKey = ""
+    private var cachedMPArtwork: MPMediaItemArtwork?
+
     private func statusIcon() -> NSImage? {
+        if let cachedStatusIcon { return cachedStatusIcon }
         if let url = Bundle.main.url(forResource: "BrandIcon", withExtension: "png"),
            let image = NSImage(contentsOf: url) {
             let copy = image.copy() as? NSImage
             copy?.size = NSSize(width: 14, height: 14)
+            cachedStatusIcon = copy
             return copy
         }
-        return NSImage(systemSymbolName: "waveform", accessibilityDescription: "CLAibum")
+        let fallback = NSImage(systemSymbolName: "waveform", accessibilityDescription: "CLAibum")
+        cachedStatusIcon = fallback
+        return fallback
     }
 
     private func startClock() {
@@ -486,12 +532,46 @@ final class CrystalDesktopCenter: NSObject {
         if let item = statusItem, let button = item.button {
             let mark = info.playing ? "▶︎" : "❚❚"
             let shortTitle = info.title.count > 18 ? String(info.title.prefix(18)) + "…" : info.title
-            button.image = nil
-            button.attributedTitle = statusAttributed("\(mark) \(shortTitle) · \(elapsed)")
-            button.toolTip = "\(info.title) — \(info.artist) · \(elapsed) / \(total)"
+            let barText = "\(mark) \(shortTitle) · \(elapsed)"
+            if force || barText != lastStatusBarText {
+                lastStatusBarText = barText
+                button.image = nil
+                button.attributedTitle = statusAttributed(barText)
+                button.toolTip = "\(info.title) — \(info.artist) · \(elapsed) / \(total)"
+            }
         }
 
-        let signature = "\(info.engine)|\(info.title)|\(info.artist)|\(info.playing)|\(elapsed)"
+        let vol: Double = appleActive ? apple.volume : (onlineActive ? online.volume : (player?.volume ?? 0.74))
+        MenuBarMiniPlayerController.shared.state.update(
+            title: info.title,
+            artist: info.artist,
+            album: info.album,
+            playing: info.playing,
+            progress: info.progress,
+            duration: info.duration,
+            volume: vol,
+            artworkData: info.artworkData,
+            artworkURL: info.artworkURL,
+            sleepRemainingSec: SoundLabEngine.shared.sleepRemainingSec
+        )
+
+        PlaybackIsland.shared.update(hasTrack: appleActive || onlineActive || player?.current != nil)
+        LyricsEngine.shared.updatePlayback(
+            trackID: (appleActive ? apple.currentSong?.id : (onlineActive ? online.current?.id : player?.current?.id)) ?? "",
+            title: info.title,
+            artist: info.artist,
+            album: info.album,
+            filePath: info.engine == "local" ? player?.current?.path : nil,
+            time: info.progress,
+            duration: info.duration,
+            playing: info.playing,
+            domLyrics: onlineActive ? online.domLyrics : [],
+            domIndex: onlineActive ? online.domLyricIndex : -1
+        )
+
+        // Only push MPNowPlayingInfoCenter when track, playback state, or duration changes (or on forced seek/update).
+        // macOS extrapolates elapsed time automatically via playbackRate, avoiding 1Hz TIFF encoding on the main thread.
+        let signature = "\(info.engine)|\(info.title)|\(info.artist)|\(info.playing)|\(Int(info.duration.rounded()))|\(info.artworkURL?.absoluteString ?? "")"
         if force || signature != lastMenuSignature {
             lastMenuSignature = signature
             updateNowPlayingInfo(info)
@@ -515,13 +595,27 @@ final class CrystalDesktopCenter: NSObject {
             nowPlayingArtworkTask?.cancel()
             nowPlayingArtworkTask = nil
         }
+        let artKey = "\(info.title)|\(info.artworkURL?.absoluteString ?? "")|\(info.artworkData?.count ?? 0)"
         var pendingArtworkURL: URL?
-        if let data = info.artworkData, let image = NSImage(data: data) {
-            payload[MPMediaItemPropertyArtwork] = nowPlayingArtwork(image)
+        if artKey == cachedMPArtworkKey, let cached = cachedMPArtwork {
+            payload[MPMediaItemPropertyArtwork] = cached
+        } else if let data = info.artworkData, let image = NSImage(data: data) {
+            let mpArt = nowPlayingArtwork(image)
+            cachedMPArtworkKey = artKey
+            cachedMPArtwork = mpArt
+            payload[MPMediaItemPropertyArtwork] = mpArt
         } else if let url = info.artworkURL, let image = ArtworkStore.shared.cached(url) {
-            payload[MPMediaItemPropertyArtwork] = nowPlayingArtwork(image)
+            let mpArt = nowPlayingArtwork(image)
+            cachedMPArtworkKey = artKey
+            cachedMPArtwork = mpArt
+            payload[MPMediaItemPropertyArtwork] = mpArt
         } else if let url = info.artworkURL {
+            cachedMPArtworkKey = ""
+            cachedMPArtwork = nil
             pendingArtworkURL = url
+        } else {
+            cachedMPArtworkKey = ""
+            cachedMPArtwork = nil
         }
 
         MPNowPlayingInfoCenter.default().nowPlayingInfo = payload
@@ -531,8 +625,11 @@ final class CrystalDesktopCenter: NSObject {
             nowPlayingArtworkTask = Task { [weak self] in
                 guard let image = await ArtworkStore.shared.image(for: url, maxPixel: 720) else { return }
                 guard !Task.isCancelled, let self, self.nowPlayingArtworkURL == url else { return }
+                let mpArt = nowPlayingArtwork(image)
+                self.cachedMPArtworkKey = artKey
+                self.cachedMPArtwork = mpArt
                 var current = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
-                current[MPMediaItemPropertyArtwork] = nowPlayingArtwork(image)
+                current[MPMediaItemPropertyArtwork] = mpArt
                 MPNowPlayingInfoCenter.default().nowPlayingInfo = current
             }
         }

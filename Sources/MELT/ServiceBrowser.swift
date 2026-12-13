@@ -50,16 +50,54 @@ import WebKit
         loading = false; message = error.localizedDescription
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { loading = false; message = tr("页面进程已停止，请重新加载。") }
+    private var popupWindow: NSWindow?
+
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
         guard let url = navigationAction.request.url else { decisionHandler(.cancel); return }
-        guard ["https", "about", "blob"].contains(url.scheme?.lowercased() ?? "") else {
+        guard ["https", "http", "about", "blob"].contains(url.scheme?.lowercased() ?? "") else {
             message = tr("此链接需要外部应用。请使用‘浏览器打开’继续。"); decisionHandler(.cancel); return
         }
         decisionHandler(.allow)
     }
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if navigationAction.targetFrame == nil, navigationAction.request.url?.scheme == "https" { webView.load(navigationAction.request) }
+        guard navigationAction.targetFrame == nil,
+              let url = navigationAction.request.url,
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http" else { return nil }
+        let host = url.host?.lowercased() ?? ""
+        let isOAuthPopup = host.contains("weixin.qq.com")
+            || host.contains("ptlogin2.qq.com")
+            || host.contains("graph.qq.com")
+            || host.contains("open.weixin")
+        if isOAuthPopup {
+            // Preserve window.opener so WeChat / QQ OAuth QR scan callbacks
+            // complete cleanly instead of breaking in single-tab reload.
+            let popup = WKWebView(frame: NSRect(x: 0, y: 0, width: 520, height: 640), configuration: configuration)
+            popup.navigationDelegate = self
+            popup.uiDelegate = self
+            let win = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 520, height: 640),
+                styleMask: [.titled, .closable, .resizable],
+                backing: .buffered,
+                defer: false
+            )
+            win.title = tr("微信 / 平台扫码登录", "Platform Sign-In")
+            win.isReleasedWhenClosed = false
+            win.contentView = popup
+            win.center()
+            win.makeKeyAndOrderFront(nil)
+            popupWindow?.close()
+            popupWindow = win
+            return popup
+        }
+        webView.load(navigationAction.request)
         return nil
+    }
+    func webViewDidClose(_ webView: WKWebView) {
+        if webView !== self.webView {
+            popupWindow?.close()
+            popupWindow = nil
+        }
     }
 
     private var boundNickname: String? {
@@ -80,13 +118,21 @@ import WebKit
                     self.autoBindDone = true
                     return
                 }
+                // Never interrupt an active WeChat / QQ OAuth login page or popup.
+                let currentHost = self.webView.url?.host?.lowercased() ?? ""
+                if self.popupWindow?.isVisible == true
+                    || currentHost.contains("weixin.qq.com")
+                    || currentHost.contains("ptlogin2.qq.com")
+                    || currentHost.contains("graph.qq.com") {
+                    continue
+                }
                 guard await self.hasProviderSessionCookie() else { continue }
 
                 if self.provider.id == "qq" {
                     let profile = URL(string: "https://y.qq.com/n/ryqq_v2/profile")!
                     let onProfile = (self.webView.url?.path ?? "").contains("/n/ryqq_v2/profile")
                     if !onProfile {
-                        if Date().timeIntervalSince(self.autoGuidanceAt) > 2.0 {
+                        if Date().timeIntervalSince(self.autoGuidanceAt) > 2.5 {
                             self.autoGuidanceAt = Date()
                             self.webView.load(URLRequest(url: profile))
                         }
@@ -114,14 +160,27 @@ import WebKit
 
     private func hasProviderSessionCookie() async -> Bool {
         let store = webView.configuration.websiteDataStore.httpCookieStore
-        let names: Set<String> = provider.id == "qq"
-            ? ["qqmusic_key", "qm_keyst", "skey", "uin", "p_uin"]
-            : ["MUSIC_U", "__csrf", "NMTID"]
         let host = provider.id == "qq" ? "qq.com" : "163.com"
         return await withCheckedContinuation { continuation in
             store.getAllCookies { cookies in
-                let found = cookies.contains { cookie in
-                    cookie.domain.contains(host) && names.contains(cookie.name)
+                let found: Bool
+                if self.provider.id == "qq" {
+                    // Require a real non-empty QQ or WeChat auth token (never bare guest uin=0).
+                    let authNames: Set<String> = ["qqmusic_key", "qm_keyst", "wxrefresh_token", "p_skey"]
+                    found = cookies.contains { cookie in
+                        let val = cookie.value.trimmingCharacters(in: .whitespacesAndNewlines)
+                        return cookie.domain.contains(host)
+                            && authNames.contains(cookie.name)
+                            && !val.isEmpty && val != "0"
+                    }
+                } else {
+                    let names: Set<String> = ["MUSIC_U", "__csrf"]
+                    found = cookies.contains { cookie in
+                        let val = cookie.value.trimmingCharacters(in: .whitespacesAndNewlines)
+                        return cookie.domain.contains(host)
+                            && names.contains(cookie.name)
+                            && !val.isEmpty
+                    }
                 }
                 continuation.resume(returning: found)
             }
@@ -139,12 +198,15 @@ import WebKit
             return
         }
         do {
+            guard let snapshot = MusicAccounts.shared.accounts.first(where: { $0.id == account.id }) else { return }
+            let page = webView.url
             guard let payload = try await webView.evaluateJavaScript(Self.profileScript) as? [String: Any],
                   let nickname = payload["nickname"] as? String, !nickname.isEmpty,
                   let _ = payload["profile"] as? String else {
                 if !silent { message = tr("未读到个人资料。请先登录并打开自己的个人主页，等待页面加载后重试。") }
                 return
             }
+            guard MusicAccounts.shared.matches(snapshot), webView.url == page else { return }
             Self.apply(payload, to: account)
             if provider.id == "netease" && !didAutoSyncNetease {
                 didAutoSyncNetease = true
@@ -174,26 +236,13 @@ import WebKit
             playlists: [],
             songs: []
           };
-          try {
-            const frame = document.querySelector('iframe#g_iframe');
-            if (frame && frame.contentDocument) doc = frame.contentDocument;
-          } catch (_) {}
-          const safeURL = raw => { try { const u = new URL(raw, 'https://music.163.com'); return u.protocol === 'https:' ? u.href : null; } catch (_) { return null; } };
-          const seen = new Set();
-          for (const a of [...doc.querySelectorAll('a[href]')]) {
-            const href = safeURL(a.href), title = a.textContent.trim();
-            if (!href || !title || seen.has(href)) continue;
-            if (/\/playlist\?id=/.test(href)) { seen.add(href); base.playlists.push({ title, url: href }); }
-            if (/\/song\?id=/.test(href)) { seen.add(href); base.songs.push({ title, url: href, artist: '', album: '' }); }
-          }
           return base;
         }
-        try { const frame = document.querySelector('iframe#g_iframe'); if (frame?.contentDocument) { doc = frame.contentDocument; url = new URL(frame.contentWindow.location.href); } } catch (_) { return null; }
+        return null;
       }
-      if (qq ? !url.pathname.startsWith('/n/ryqq_v2/profile') : !(url.hostname === 'music.163.com' && url.pathname === '/user/home')) return null;
+      if (!qq || !/^\/n\/ryqq(?:_v2)?\/profile(?:\/(?:like\/(?:song|playlist)|create))?\/?$/.test(url.pathname)) return null;
       const visible = el => el && el.getClientRects().length > 0;
-      const headings = [...doc.querySelectorAll('h1,h2')].filter(visible);
-      const heading = qq ? headings.find(el => el.textContent.trim() && el.textContent.trim() !== 'QQ音乐') : doc.querySelector('.name .tit');
+      const heading = [...doc.querySelectorAll('.mod_profile h1,.profile__tit,.profile__name,h1.name__tit')].find(visible);
       if (!heading) return null;
       const clone = heading.cloneNode(true); clone.querySelectorAll('img,svg,button').forEach(el => el.remove());
       const nickname = clone.textContent.trim(); if (!nickname || /登录|扫码/.test(nickname)) return null;
@@ -210,7 +259,8 @@ import WebKit
       }
       const playlists = [], songs = [], seen = new Set();
       for (const a of links) {
-        const href = safeURL(a.href), title = a.textContent.trim(); if (!href || !title || seen.has(href)) continue;
+        if (a.hostname !== 'y.qq.com' || !a.closest('.mod_playlist,.mod_songlist,.playlist__item,.songlist__item') || a.closest('aside,[class*="recommend"],.mod_other')) continue;
+        const href = safeURL(a.origin + a.pathname), title = a.textContent.trim(); if (!href || !title || seen.has(href)) continue;
         if ((qq && /\/playlist\//.test(href)) || (!qq && /\/playlist\?id=/.test(href))) { seen.add(href); playlists.push({title, url:href}); }
         if ((qq && /\/songDetail\//.test(href)) || (!qq && /\/song\?id=/.test(href))) {
           let row = a.parentElement;
@@ -246,7 +296,6 @@ import WebKit
     func refreshQQ() async {
         guard !syncing else { return }; syncing = true
         defer { syncing = false }
-        let localOK = await QQMusicLocal.importIntoAsync(accountID: account.id)
         for path in ["like/song", "like/playlist", "create"] {
             if Task.isCancelled { return }
             let url = URL(string: "https://y.qq.com/n/ryqq_v2/profile/" + path)!
@@ -260,9 +309,7 @@ import WebKit
                 if ready { loaded = true; break }
             }
             guard loaded else {
-                message = localOK
-                    ? tr("已同步本地 QQ 音乐歌单；网页账号未登录，如有云端歌单可登录后重试。")
-                    : tr("资料刷新未完成，请确认已登录并稍后重试；之前读取的资料已保留。")
+                message = tr("资料刷新未完成，请确认已登录并稍后重试；之前读取的资料已保留。")
                 return
             }
             await readProfile(silent: true)
@@ -276,6 +323,7 @@ import WebKit
         defer { syncing = false }
         didAutoSyncNetease = true
 
+        guard let snapshot = MusicAccounts.shared.accounts.first(where: { $0.id == account.id }) else { return }
         guard let res = try? await webView.callAsyncJavaScript(
             PlaylistImportService.neteaseAccountPlaylistsScript,
             arguments: [:],
@@ -286,6 +334,7 @@ import WebKit
             return
         }
 
+        guard MusicAccounts.shared.matches(snapshot) else { return }
         if (res["loggedIn"] as? Bool) == true {
             Self.apply(res, to: account)
             let count = (res["playlists"] as? [[String: String]])?.count ?? 0

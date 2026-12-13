@@ -2,13 +2,15 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import {
   MinimizeScreenIcon,
 } from '@hugeicons/core-free-icons'
-import { memo, useEffect, useRef } from 'react'
+import { memo } from 'react'
 
+import { SyncedLyrics } from '@/components/SyncedLyrics'
+import type { LyricCue } from '@/lib/nativeBridge'
 import { AlbumArtwork } from '@/components/CoverFlow'
 import { RefractionGrid } from '@/components/RefractionGrid'
 import {
   GlassButton,
-  GlassCard,
+
 } from '@/components/liquid-glass'
 import type { AlbumTrack, ThemeAccent } from '@/data/albums'
 import type { AdaptiveLayoutMode } from '@/lib/adaptive-layout'
@@ -19,6 +21,10 @@ type TheaterViewProps = {
   album: AlbumTrack
   playing: boolean
   lyricIndex?: number
+  cues: LyricCue[]
+  position: number
+  duration: number
+  onSeek: (seconds: number) => void
   onTogglePlay: () => void
   onPrev: () => void
   onNext: () => void
@@ -33,6 +39,7 @@ export const TheaterView = memo(function TheaterView({
   lang,
   album,
   lyricIndex = -1,
+  cues, position, duration, playing, onSeek,
   onExit,
   onOpenGuide: _onOpenGuide,
   accent,
@@ -42,45 +49,8 @@ export const TheaterView = memo(function TheaterView({
   const compact = layoutMode !== 'expanded'
   const minimal = layoutMode === 'minimum'
   const artworkSize = minimal ? 190 : compact ? 270 : 340
-  const activeLineRef = useRef<HTMLDivElement | null>(null)
-  const lyricsRef = useRef<HTMLDivElement | null>(null)
-  const resolvedIdx =
-    lyricIndex >= 0 && lyricIndex < album.lyrics.length
-      ? lyricIndex
-      : Math.min(1, Math.max(0, album.lyrics.length - 1))
-
-  useEffect(() => {
-    const box = lyricsRef.current
-    const line = activeLineRef.current
-    if (!box || !line) return
-    const half = box.clientHeight / 2
-    box.style.paddingTop = `${half}px`
-    box.style.paddingBottom = `${half}px`
-    const frame = window.requestAnimationFrame(() => {
-      const target = line.offsetTop - half + line.offsetHeight / 2
-      box.scrollTo({ top: Math.max(0, target), behavior: 'smooth' })
-    })
-    return () => window.cancelAnimationFrame(frame)
-  }, [resolvedIdx, album.id])
-
-  useEffect(() => {
-    const box = lyricsRef.current
-    if (!box) return
-    let timer: number | undefined
-    const onWheel = () => {
-      box.classList.add('is-user-scrolling')
-      window.clearTimeout(timer)
-      timer = window.setTimeout(() => box.classList.remove('is-user-scrolling'), 1400)
-    }
-    box.addEventListener('wheel', onWheel, { passive: true })
-    return () => {
-      box.removeEventListener('wheel', onWheel)
-      window.clearTimeout(timer)
-    }
-  }, [])
-
   return (
-    <section className={`relative flex min-h-0 flex-col overflow-hidden ${minimal ? 'pl-12 pr-6 pt-3 pb-2' : compact ? 'pl-10 pr-6 pt-5 pb-4' : 'px-12 pt-8 pb-6'}`}>
+    <section className={`relative flex min-h-0 flex-1 flex-col overflow-hidden ${minimal ? 'pl-12 pr-6 pt-3 pb-2' : compact ? 'pl-10 pr-6 pt-5 pb-4' : 'px-12 pt-8 pb-6'}`}>
       {showGrid && <RefractionGrid className="absolute bottom-2 left-1/2 -z-10 -translate-x-1/2" />}
 
       {/* Top Exit Bar */}
@@ -140,36 +110,12 @@ export const TheaterView = memo(function TheaterView({
           <div>
             <h2 className={`${minimal ? 'text-[22px]' : compact ? 'text-[27px]' : 'text-[32px]'} font-bold tracking-tight`}>{album.title}</h2>
             <p className={`mt-1 opacity-65 ${minimal ? 'text-[13px]' : 'text-[15px]'}`}>
-              {album.artist} · {album.album}（{album.year}）
+              {[album.artist, album.album].filter(Boolean).join(' · ')}
             </p>
           </div>
 
-          <div ref={lyricsRef}
-            data-tour="tour-theater-lyrics"
-            className={`lyrics-scroll relative flex flex-col overflow-y-auto rounded-[26px] border border-white/10 bg-white/[0.04]  ${minimal ? 'max-h-[240px] gap-2 px-3' : compact ? 'max-h-[250px] gap-2.5 px-4' : 'max-h-[260px] gap-3 px-5'}`}>
-            {album.lyrics.map((item, idx) => {
-              const active = idx === resolvedIdx
-              return (
-                <div
-                  key={`${idx}-${item.time}`}
-                  ref={active ? activeLineRef : undefined}
-                  className={`flex items-baseline gap-4 transition-all duration-300 ${
-                    active ? `${minimal ? 'text-[16px]' : 'text-[18px]'} font-semibold opacity-100` : `${minimal ? 'text-[13px]' : 'text-[15px]'} opacity-55`
-                  }`}
-                >
-                  <span className="w-10 shrink-0 text-[12px] tabular-nums opacity-60">{item.time}</span>
-                  <span>{item.line}</span>
-                </div>
-              )
-            })}
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <GlassCard className="px-4 py-2.5 text-[12px] font-medium">
-              {album.format} · {album.bitrate} · {album.dynamicRange}
-            </GlassCard>
-
-          </div>
+          <SyncedLyrics key={album.id} cues={cues} position={position} duration={duration}
+            playing={playing} pageIndex={lyricIndex} lang={lang} compact={compact} onSeek={onSeek} />
         </div>
       </div>
       </div>

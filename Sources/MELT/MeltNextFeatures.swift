@@ -298,7 +298,10 @@ final class MeltSleepTimer: ObservableObject {
         case endOfTrack
     }
 
-    @Published private(set) var mode: Mode = .off
+    var endPolicyChanged: (() -> Void)?
+    @Published private(set) var mode: Mode = .off {
+        didSet { if (oldValue == .endOfTrack) != (mode == .endOfTrack) { endPolicyChanged?() } }
+    }
     private var tickTask: Task<Void, Never>?
 
     var isActive: Bool { mode != .off }

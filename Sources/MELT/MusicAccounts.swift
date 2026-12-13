@@ -75,26 +75,31 @@ struct MusicAccount: Codable, Identifiable {
 
     func update(_ id: UUID, nickname: String, profileURL: String, avatar: String?, playlists: [AccountPlaylist], songs: [AccountSong], counts: [String: String]) {
         guard let index = accounts.firstIndex(where: { $0.id == id }) else { return }
-        // Only clear cached library if switching from an already-bound distinct identity.
-        let prevNick = accounts[index].nickname
-        let prevURL = normalizedIdentityURL(accounts[index].profileURL)
-        let nextURL = normalizedIdentityURL(profileURL)
-        let differentNick = prevNick != nil && prevNick != nickname
-        let differentURL = !prevURL.isEmpty && !nextURL.isEmpty && prevURL != nextURL && differentNick
-        if differentNick || differentURL {
-            accounts[index].playlists = []
-            accounts[index].songs = []
-            accounts[index].counts = [:]
-            accounts[index].playlistSongs = [:]
+        var account = accounts[index]
+        let previous = normalizedIdentityURL(account.profileURL)
+        let next = normalizedIdentityURL(profileURL)
+        let changed = account.providerID == "netease" && !previous.isEmpty && !next.isEmpty
+            ? previous != next
+            : account.nickname != nil && account.nickname != nickname
+        if changed {
+            account = MusicAccount(id: id, providerID: account.providerID, label: account.label)
         }
-        accounts[index].nickname = String(nickname.prefix(100))
-        accounts[index].profileURL = profileURL
-        if let avatar { accounts[index].avatarURL = avatar }
-        for list in playlists where !accounts[index].playlists.contains(where: { $0.id == list.id }) { accounts[index].playlists.append(list) }
-        for song in songs where !accounts[index].songs.contains(where: { $0.id == song.id }) { accounts[index].songs.append(song) }
-        accounts[index].counts.merge(counts) { _, new in new }
-        accounts[index].updated = Date(); accounts[index].status = tr("已读取个人主页 · 网页会话")
+        account.nickname = String(nickname.prefix(100))
+        account.profileURL = profileURL
+        if let avatar { account.avatarURL = avatar }
+        var listIDs = Set(account.playlists.map(\.id))
+        var songIDs = Set(account.songs.map(\.id))
+        account.playlists += playlists.filter { listIDs.insert($0.id).inserted }
+        account.songs += songs.filter { songIDs.insert($0.id).inserted }
+        account.counts.merge(counts) { _, new in new }
+        account.updated = Date()
+        account.status = tr("已读取个人主页 · 网页会话")
+        accounts[index] = account
         save()
+    }
+    func matches(_ snapshot: MusicAccount) -> Bool {
+        accounts.contains { $0.id == snapshot.id && $0.providerID == snapshot.providerID &&
+            $0.profileURL == snapshot.profileURL && $0.nickname == snapshot.nickname }
     }
     func clear(_ id: UUID) {
         guard let index = accounts.firstIndex(where: { $0.id == id }) else { return }
@@ -106,33 +111,36 @@ struct MusicAccount: Codable, Identifiable {
         if !accounts[index].playlists.contains(where: { $0.id == playlist.id }) { accounts[index].playlists.append(playlist) }
         save()
     }
-    func storePlaylistSongs(_ songs: [AccountSong], playlist: AccountPlaylist, accountID: UUID) {
-        guard let index = accounts.firstIndex(where: { $0.id == accountID }) else { return }
-        accounts[index].playlistSongs = accounts[index].playlistSongs ?? [:]
-        accounts[index].playlistSongs?[playlist.id] = songs
-        if accounts[index].songs.isEmpty {
-            accounts[index].songs = songs
-        }
-        if accounts[index].updated == nil { accounts[index].updated = Date() }
+    @discardableResult
+    func storePlaylistSongs(_ songs: [AccountSong], playlist: AccountPlaylist, expected: MusicAccount) -> Bool {
+        guard !songs.isEmpty, matches(expected),
+              let index = accounts.firstIndex(where: { $0.id == expected.id }),
+              accounts[index].playlists.contains(where: { $0.id == playlist.id }) else { return false }
+        var account = accounts[index]
+        if account.playlistSongs?[playlist.id] == songs { return true }
+        if account.playlistSongs == nil { account.playlistSongs = [:] }
+        account.playlistSongs?[playlist.id] = songs
+        account.updated = Date()
+        accounts[index] = account
         save()
+        return true
     }
-    func applyLocalQQ(playlists: [AccountPlaylist], songsByPlaylist: [String: [AccountSong]], allSongs: [AccountSong]) {
-        guard let index = accounts.firstIndex(where: { $0.providerID == "qq" }) else { return }
-        let webPlaylists = accounts[index].playlists.filter { $0.url.hasPrefix("http") }
-        var merged = playlists
-        for list in webPlaylists where !merged.contains(where: { $0.title == list.title }) { merged.append(list) }
-        accounts[index].playlists = merged
-        accounts[index].playlistSongs = (accounts[index].playlistSongs ?? [:])
-        for (key, songs) in songsByPlaylist { accounts[index].playlistSongs?[key] = songs }
-        accounts[index].songs = allSongs
-        if accounts[index].nickname == nil || accounts[index].nickname == "QQ 音乐 · 本机" || accounts[index].nickname == "QQ Music · Local" { accounts[index].nickname = tr("QQ 音乐 · 本机") }
-        accounts[index].counts["歌曲"] = String(allSongs.count)
-        accounts[index].counts["歌单"] = String(playlists.count)
-        accounts[index].updated = Date()
-        accounts[index].status = tr("已从 QQ 音乐读取 \(playlists.count) 个歌单 · \(allSongs.count) 首歌",
-                                     "Read \(playlists.count) playlists · \(allSongs.count) songs from QQ Music")
-        active["qq"] = accounts[index].id
+    @discardableResult
+    func applyLocalQQ(accountID: UUID, playlists: [AccountPlaylist], songsByPlaylist: [String: [AccountSong]], allSongs: [AccountSong]) -> Bool {
+        guard let index = accounts.firstIndex(where: { $0.id == accountID && $0.providerID == "qq" && $0.profileURL == nil }) else { return false }
+        var account = accounts[index]
+        account.playlists = playlists + account.playlists.filter { $0.url.hasPrefix("http") }
+        account.playlistSongs = (account.playlistSongs ?? [:]).merging(songsByPlaylist) { _, new in new }
+        account.songs = allSongs
+        account.nickname = tr("QQ 音乐 · 本机")
+        account.counts["歌曲"] = String(allSongs.count)
+        account.counts["歌单"] = String(playlists.count)
+        account.updated = Date()
+        account.status = tr("已从 QQ 音乐读取 \(playlists.count) 个歌单 · \(allSongs.count) 首歌",
+                            "Read \(playlists.count) playlists · \(allSongs.count) songs from QQ Music")
+        accounts[index] = account
         save()
+        return true
     }
     func applyAppleMusic(nickname: String, playlists: [AccountPlaylist], songsByPlaylist: [String: [AccountSong]], allSongs: [AccountSong], status: String) {
         let index: Int
@@ -156,7 +164,9 @@ struct MusicAccount: Codable, Identifiable {
     }
     func note(_ text: String, accountID: UUID) {
         guard let index = accounts.firstIndex(where: { $0.id == accountID }) else { return }
-        accounts[index].status = text; save()
+        guard accounts[index].status != text else { return }
+        accounts[index].status = text
+        if !text.hasSuffix("…") { save() }
     }
     private func save() {
         do {
@@ -173,11 +183,6 @@ extension MusicAccount {
         let map = playlistSongs ?? [:]
         for pl in playlists {
             for song in (map[pl.id] ?? []) where seen.insert(song.id).inserted {
-                result.append(song)
-            }
-        }
-        for key in map.keys.sorted() {
-            for song in (map[key] ?? []) where seen.insert(song.id).inserted {
                 result.append(song)
             }
         }

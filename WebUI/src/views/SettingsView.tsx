@@ -27,7 +27,7 @@ import { toast } from '@/components/liquid-glass/glass-toast'
 import { THEME_ACCENTS, type ThemeAccent, type ThemeAccentKey } from '@/data/albums'
 import { t, type AppLanguage } from '@/lib/i18n'
 import { updateAdaptivePreferences, useAdaptiveLayout, type SidebarPreference } from '@/lib/adaptive-layout'
-import type { NativeAudioDevice, NativeUpdateState } from '@/lib/nativeBridge'
+import { postNative, type IslandDisplays, type IslandMode, type IslandStyle, type NativeAudioDevice, type NativeUpdateState } from '@/lib/nativeBridge'
 
 export type CoverSpacingMode = 'compact' | 'medium' | 'wide'
 export type CoverTiltMode = 'subtle' | 'classic' | 'dramatic'
@@ -46,6 +46,7 @@ export type SettingsCategoryId =
   | 'studio'
   | 'appearance'
   | 'layout'
+  | 'island'
   | 'audio'
   | 'trackpad'
   | 'general'
@@ -205,6 +206,16 @@ function AppleBadgeIcon({
         </svg>
       ),
     },
+    island: {
+      bg: 'from-indigo-400 to-violet-700',
+      glyph: (
+        <svg viewBox="0 0 20 20" fill="none" className={svgDim} aria-hidden>
+          <rect x="2" y="3.5" width="16" height="11.5" rx="2.5" stroke="currentColor" strokeWidth="1.5" />
+          <path d="M7 4h6v1.6c0 1-.6 1.5-1.5 1.5h-3C7.6 7.1 7 6.6 7 5.6z" fill="currentColor" />
+          <path d="M7 17.4h6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"/>
+        </svg>
+      ),
+    },
     audio: {
       bg: 'from-rose-500 to-pink-600',
       glyph: (
@@ -357,6 +368,49 @@ function AppleRow({
   )
 }
 
+function NotchGlassSettings({ lang, displays, accent }: {
+  lang: AppLanguage
+  displays: IslandDisplays
+  accent: string
+}) {
+  const { glassEnabled, glassHeight } = displays
+  const start = 100 - glassHeight
+  return (
+    <div className="flex items-center gap-4 py-3">
+      <div aria-hidden className="relative h-[76px] w-[104px] shrink-0 overflow-hidden rounded-[10px] shadow-sm"
+        style={{ background: 'radial-gradient(ellipse at 88% 105%, #76cff8, transparent 50%), linear-gradient(150deg,#d6e2ff 4%,#65b2e1 37%,#343ece 59%,#161853 81%)' }}>
+        <div className="absolute inset-x-3 top-0 h-[55px] rounded-b-[10px]"
+          style={{
+            background: glassEnabled
+              ? `linear-gradient(180deg, black ${start}%, rgba(0,0,0,0.75) ${start + glassHeight * 0.45}%, rgba(0,0,0,0.08))`
+              : 'black',
+            boxShadow: glassEnabled ? 'inset 0 -1px 0 #c7edff, inset 0 -4px 6px -3px #c2aaff' : undefined,
+          }}>
+          <span className="absolute left-2 top-[11px] size-4 rounded-[4px] bg-gradient-to-br from-violet-300 to-indigo-700" />
+          <span className="absolute left-[30px] top-[13px] h-[4px] w-9 rounded-full bg-white/90" />
+          <span className="absolute left-[30px] top-[21px] h-[3px] w-5 rounded-full bg-white/45" />
+          <span className="absolute inset-x-2 top-[32px] h-[2px] rounded-full bg-white/25">
+            <span className="block h-full w-1/3 rounded-full bg-white" />
+          </span>
+        </div>
+      </div>
+      <div className="min-w-0 flex-1 space-y-2">
+        <div className="[&>div]:w-full [&>div]:justify-between">
+          <Switch name="notchGlass" size="sm" labelSide="left" color={accent}
+            label={t(lang, '刘海底部液态玻璃', 'Liquid Glass at the bottom')}
+            description={t(lang, '展开时顶部保持纯黑，底部渐变为透明玻璃。', 'The expanded notch fades from solid black to clear glass.')}
+            checked={glassEnabled} onChange={glassEnabled => postNative({ type: 'configureIsland', glassEnabled })} />
+        </div>
+        {glassEnabled && (
+          <RangeSlider size="sm" name="notchGlassHeight" color={accent} min={15} max={45} step={5}
+            label={t(lang, '玻璃高度', 'Glass height') + ' · ' + glassHeight + '%'} showValue={false}
+            value={glassHeight} onChange={glassHeight => postNative({ type: 'configureIsland', glassHeight })} />
+        )}
+      </div>
+    </div>
+  )
+}
+
 function AppearancePreviewCard({
   mode,
   label,
@@ -493,6 +547,9 @@ export type SettingsViewProps = {
   onAutoPauseOnDisconnectChange: (v: boolean) => void
   autoPauseOnSleep: boolean
   onAutoPauseOnSleepChange: (v: boolean) => void
+  islandDisplays: IslandDisplays
+  showIsland: boolean
+  onShowIslandChange: (value: boolean) => void
   showMenuBarStatus: boolean
   onShowMenuBarStatusChange: (v: boolean) => void
   trackpadSwipeEnabled: boolean
@@ -618,6 +675,9 @@ export const SettingsView = memo(function SettingsView({
   onAutoPauseOnDisconnectChange,
   autoPauseOnSleep,
   onAutoPauseOnSleepChange,
+  islandDisplays,
+  showIsland,
+  onShowIslandChange,
   showMenuBarStatus,
   onShowMenuBarStatusChange,
   trackpadSwipeEnabled,
@@ -737,6 +797,13 @@ export const SettingsView = memo(function SettingsView({
           label: t(lang, '布局与封面流', 'Layout & Flow'),
           subtitle: t(lang, '封面间距、景深倾斜角度、侧边栏与控件密度', 'Cover spacing, tilt angle, sidebar & control density'),
           keywords: '布局 封面流 间距 倾斜 侧边栏 紧凑 工具栏 动画 网格 layout coverflow spacing tilt sidebar compact toolbar animation grid',
+        },
+        {
+          id: 'island' as const,
+          group: 1,
+          label: t(lang, '刘海与显示器', 'Notch & Displays'),
+          subtitle: t(lang, '选择播放器出现的屏幕和外观', 'Choose where and how the player appears'),
+          keywords: '刘海 灵动岛 显示器 外接 屏幕 主屏 播放器 胶囊 液态玻璃 渐变 反光 透明 notch island display monitor screen pill liquid glass reflection opacity',
         },
         {
           id: 'audio' as const,
@@ -1803,6 +1870,98 @@ export const SettingsView = memo(function SettingsView({
               </>
             )}
 
+            {activeCategory === 'island' && (
+              <>
+                <AppleGroup darkMode={darkMode}>
+                  <AppleRow
+                    title={t(lang, '屏幕顶部播放器', 'Top-edge player')}
+                    description={t(lang, '播放时显示。将指针停在封面上可展开控制。', 'Appears during playback. Hover over the cover to expand.')}
+                  >
+                    <Switch label="" size="sm" checked={showIsland} onChange={onShowIslandChange} color={accent.hex} />
+                  </AppleRow>
+                  <div className="flex flex-wrap items-center justify-between gap-2 py-3">
+                    <span className="text-[13px] font-medium">{t(lang, '显示位置', 'Placement')}</span>
+                    <GlassTabs<IslandMode>
+                      aria-label={t(lang, '显示位置', 'Placement')} size="sm" value={islandDisplays.mode}
+                      onValueChange={mode => postNative({ type: 'configureIsland', mode })}
+                      options={[
+                        { value: 'auto', label: t(lang, '自动', 'Auto') },
+                        { value: 'primary', label: t(lang, '主显示器', 'Main') },
+                        { value: 'all', label: t(lang, '全部', 'All') },
+                        { value: 'custom', label: t(lang, '自定义', 'Custom') },
+                      ]}
+                    />
+                  </div>
+                </AppleGroup>
+                <AppleGroup darkMode={darkMode}>
+                  <NotchGlassSettings lang={lang} displays={islandDisplays} accent={accent.hex} />
+                </AppleGroup>
+                <AppleGroup darkMode={darkMode}
+                  title={t(lang, '已连接的显示器', 'Connected displays')}
+                  footer={islandDisplays.mode === 'custom' && islandDisplays.offline > 0
+                    ? t(lang, '已记住断开的显示器，重新连接后将恢复显示。', 'Disconnected displays will return to your selection when reconnected.')
+                    : t(lang, '单独切换屏幕会启用自定义模式。每块屏幕的外观会分别保存。', 'Switch a screen on or off to customize placement. Each screen remembers its style.')}
+                >
+                  {islandDisplays.screens.length === 0 && (
+                    <p className="py-5 text-sm opacity-60">{t(lang, '请在 Mac 客户端中选择显示器。', 'Choose displays in the Mac app.')}</p>
+                  )}
+                  {islandDisplays.screens.map((screen, i) => {
+                    const name = screen.builtin ? t(lang, '内建显示器', 'Built-in display') : screen.name
+                    const attached = !screen.native && screen.style === 'notch'
+                    const active = screen.native || (screen.selected && showIsland)
+                    return (
+                      <div key={screen.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 py-4">
+                        <div aria-hidden className="flex w-[98px] shrink-0 flex-col items-center gap-0.5">
+                          <div className="relative h-[59px] w-full overflow-hidden rounded-[7px] border-[3px] border-zinc-950 shadow-md"
+                            style={{ background: active
+                              ? 'linear-gradient(145deg, #79bcfb, #7479cd 43%, #5c47a1 45%, #2b2762 72%, #181b35)'
+                              : 'linear-gradient(160deg, #898f9c, #464a59)' }}>
+                            {(active || screen.notched) && (
+                              <span className={`absolute left-1/2 -translate-x-1/2 bg-black ${attached || (!active && screen.notched) ? 'top-0 h-[6px] rounded-b-[3px]' : 'top-1 h-[5px] rounded-full'} ${active ? 'w-8' : 'w-5'}`}>
+                                {active && <span className="absolute left-[3px] top-[1px] size-[3px] rounded-sm bg-violet-300" />}
+                              </span>
+                            )}
+                            <span className="absolute inset-x-0 top-5 text-center text-[14px] font-semibold text-white">{i + 1}</span>
+                          </div>
+                          <span className={screen.builtin ? 'h-[3px] w-[104px] rounded-b-full bg-zinc-400' : 'h-1.5 w-6 rounded-b-sm bg-zinc-400'} />
+                        </div>
+                        <div className="flex min-w-0 flex-1 basis-[205px] flex-col gap-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="truncate text-[14px] font-semibold" title={name}>{name}</p>
+                              <p className="mt-0.5 text-[11.5px] tabular-nums opacity-60">
+                                {screen.primary && t(lang, '主显示器 · ', 'Main · ')}{screen.width} × {screen.height}
+                              </p>
+                            </div>
+                            {!screen.native && <Switch size="sm" label="" checked={screen.selected}
+                              onChange={visible => postNative({ type: 'configureIsland', display: screen.id, visible })}
+                              color={accent.hex} />}
+                          </div>
+                          {screen.native ? (
+                            <p className="text-[12px] leading-relaxed opacity-65">{t(lang, '此屏幕使用系统灵动岛，CLAibum 不会叠加播放器。', 'The system Dynamic Island stays clear of CLAibum overlays.')}</p>
+                          ) : (
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <GlassTabs<IslandStyle> size="sm" aria-label={name + t(lang, '外观', ' style')} value={screen.style}
+                                options={[
+                                  { value: 'notch', label: screen.notched ? t(lang, '贴合刘海', 'Fit notch') : t(lang, '贴顶刘海', 'Notch') },
+                                  { value: 'pill', label: t(lang, '悬浮胶囊', 'Pill') },
+                                ]}
+                                onValueChange={style => postNative({ type: 'configureIsland', display: screen.id, style })}
+                              />
+                              <GlassButton size="sm" material="clear"
+                                onClick={() => postNative({ type: 'configureIsland', display: screen.id, preview: true })}>
+                                {t(lang, '预览', 'Preview')}
+                              </GlassButton>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </AppleGroup>
+              </>
+            )}
+
             {/* ==================== 3. AUDIO & SOUND ==================== */}
             {activeCategory === 'audio' && (
               <>
@@ -1904,6 +2063,15 @@ export const SettingsView = memo(function SettingsView({
                       onChange={onAutoPauseOnSleepChange}
                       color={accent.hex}
                     />
+                  </AppleRow>
+
+                  <AppleRow
+                    title={t(lang, '刘海播放器', 'Notch player')}
+                    description={t(lang, '自定义显示器与顶部播放控件', 'Choose displays and player style')}
+                  >
+                    <GlassButton size="sm" onClick={() => setActiveCategory('island')}>
+                      {t(lang, '显示器设置', 'Display settings')}
+                    </GlassButton>
                   </AppleRow>
 
                   <AppleRow

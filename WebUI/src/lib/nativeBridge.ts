@@ -1,3 +1,9 @@
+export type LyricCue = {
+  text: string
+  time?: number
+  words?: { time: number; text: string }[]
+}
+
 export type NativePlaylistPayload = {
   value: string
   label: string
@@ -40,13 +46,36 @@ export type NativeAudioDevice = {
   label: string
 }
 
+export type IslandMode = 'auto' | 'primary' | 'all' | 'custom'
+export type IslandStyle = 'notch' | 'pill'
+export type IslandDisplays = {
+  mode: IslandMode
+  glassEnabled: boolean
+  glassHeight: number
+  offline: number
+  screens: {
+    id: string
+    name: string
+    width: number
+    height: number
+    primary: boolean
+    builtin: boolean
+    native: boolean
+    notched: boolean
+    selected: boolean
+    style: IslandStyle
+  }[]
+}
+
 export type NativeSyncPayload = {
+  islandDisplays?: IslandDisplays
   language?: 'zh' | 'en'
   playlists?: NativePlaylistPayload[]
   selectedPlaylistId?: string
   hasRealTracks?: boolean
   tracks?: NativeTrackPayload[]
   activeTrackId?: string
+  activeQueueIndex?: number
   playing?: boolean
   progressSec?: number
   durationSec?: number
@@ -57,7 +86,7 @@ export type NativeSyncPayload = {
   darkMode?: boolean
   appearanceMode?: 'system' | 'light' | 'dark'
   statusMessage?: string | null
-  lyrics?: string[]
+  lyricCues?: LyricCue[]
   lyricIndex?: number
   cacheCount?: number
   cacheLabel?: string
@@ -97,6 +126,8 @@ export type NativeSyncPayload = {
   particleAudioReactive?: boolean
   autoPauseOnDisconnect?: boolean
   autoPauseOnSleep?: boolean
+  showIsland?: boolean
+  unifiedTrackIds?: string[]
   showMenuBarStatus?: boolean
   trackpadSwipeEnabled?: boolean
   pinchToTheater?: boolean
@@ -106,18 +137,25 @@ export type NativeSyncPayload = {
   macOSMajorVersion?: number
   macOSVersionLabel?: string
   isLegacyMacOS?: boolean
+  desktopLyricsVisible?: boolean
+  eqPreset?: string
+  eqBands?: number[]
+  sleepTimerRemainingSec?: number
 }
 
 export type NativeTickPayload = {
   activeTrackId?: string
+  activeQueueIndex?: number
   activeArtworkUrl?: string
   playing?: boolean
   progressSec?: number
   durationSec?: number
   volume?: number
   statusMessage?: string | null
-  lyrics?: string[]
+  lyricCues?: LyricCue[]
   lyricIndex?: number
+  desktopLyricsVisible?: boolean
+  sleepTimerRemainingSec?: number
 }
 
 export type NativeAlbumScroll = {

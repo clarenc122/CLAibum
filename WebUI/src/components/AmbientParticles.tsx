@@ -55,12 +55,14 @@ export const AmbientParticles = memo(function AmbientParticles({
     if (style === 'off') return
     const canvas = canvasRef.current
     if (!canvas) return
-    const ctx = canvas.getContext('2d')
+    const ctx = canvas.getContext('2d', { alpha: true })
     if (!ctx) return
 
     let width = window.innerWidth
     let height = window.innerHeight
-    const dpr = Math.min(2, window.devicePixelRatio || 1)
+    // 1x backing store cuts pixel fill by 4x on Retina displays; soft ambient
+    // particles look identical while dramatically reducing backdrop-blur invalidation cost.
+    const dpr = 1
 
     const resize = () => {
       width = window.innerWidth
@@ -109,8 +111,46 @@ export const AmbientParticles = memo(function AmbientParticles({
     }
 
     const palette = palettes[style]
-    const baseCount = style === 'aurora' ? 16 : style === 'sakura' ? 38 : 64
-    const count = Math.max(8, Math.round((density / 100) * baseCount))
+    const baseCount =
+      style === 'aurora'
+        ? 8
+        : style === 'sakura'
+          ? 18
+          : style === 'prism'
+            ? 20
+            : style === 'sparks'
+              ? 24
+              : 26
+    const count = Math.max(6, Math.round((density / 100) * baseCount))
+
+    // Pre-render radial glow sprites once per palette color so the draw loop
+    // never allocates CanvasGradient objects per frame.
+    const glowSprites: HTMLCanvasElement[] =
+      style === 'starlight' || style === 'aurora'
+        ? palette.map(([r, g, b]) => {
+            const sprSize = style === 'aurora' ? 128 : 48
+            const off = document.createElement('canvas')
+            off.width = sprSize
+            off.height = sprSize
+            const octx = off.getContext('2d')
+            if (octx) {
+              const half = sprSize / 2
+              const grad = octx.createRadialGradient(half, half, 0, half, half, half)
+              if (style === 'starlight') {
+                grad.addColorStop(0, `rgba(${r},${g},${b},1)`)
+                grad.addColorStop(0.4, `rgba(${r},${g},${b},0.35)`)
+                grad.addColorStop(1, `rgba(${r},${g},${b},0)`)
+              } else {
+                grad.addColorStop(0, `rgba(${r},${g},${b},0.24)`)
+                grad.addColorStop(0.55, `rgba(${r},${g},${b},0.08)`)
+                grad.addColorStop(1, `rgba(${r},${g},${b},0)`)
+              }
+              octx.fillStyle = grad
+              octx.fillRect(0, 0, sprSize, sprSize)
+            }
+            return off
+          })
+        : []
 
     const spawn = (randomY = true): Particle => {
       const x = Math.random() * width
@@ -153,8 +193,11 @@ export const AmbientParticles = memo(function AmbientParticles({
 
     const particles: Particle[] = Array.from({ length: count }, () => spawn(true))
     let rafId = 0
+    let lastDraw = 0
     let lastTs = performance.now()
     let time = 0
+    // Cap ambient background animation at ~24fps to avoid re-blurring glass layers 60 times/sec
+    const FRAME_INTERVAL_MS = 42
 
     const draw = (now: number) => {
       rafId = requestAnimationFrame(draw)
@@ -162,9 +205,12 @@ export const AmbientParticles = memo(function AmbientParticles({
         lastTs = now
         return
       }
-      const dt = Math.min(0.05, (now - lastTs) / 1000)
+      if (now - lastDraw < FRAME_INTERVAL_MS) return
+      lastDraw = now
+
+      const dt = Math.min(0.08, (now - lastTs) / 1000)
       lastTs = now
-      const boost = playingRef.current && reactiveRef.current ? 1.42 : 1.0
+      const boost = playingRef.current && reactiveRef.current ? 1.35 : 1.0
       const spd = speedRef.current * boost
       time += dt * spd
 
@@ -195,14 +241,18 @@ export const AmbientParticles = memo(function AmbientParticles({
         const a = Math.min(0.92, p.alpha * pulse * alphaScale * (boost > 1 ? 1.15 : 1.0))
 
         if (style === 'starlight') {
-          const glow = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.size * 3.4)
-          glow.addColorStop(0, `rgba(${r},${g},${b},${a})`)
-          glow.addColorStop(0.4, `rgba(${r},${g},${b},${a * 0.35})`)
-          glow.addColorStop(1, `rgba(${r},${g},${b},0)`)
-          ctx.fillStyle = glow
-          ctx.beginPath()
-          ctx.arc(p.x, p.y, p.size * 3.4, 0, Math.PI * 2)
-          ctx.fill()
+          const radius = p.size * 3.4
+          const sprite = glowSprites[p.colorIdx]
+          if (sprite) {
+            ctx.globalAlpha = a
+            ctx.drawImage(sprite, p.x - radius, p.y - radius, radius * 2, radius * 2)
+          }
+        } else if (style === 'aurora') {
+          const sprite = glowSprites[p.colorIdx]
+          if (sprite) {
+            ctx.globalAlpha = a
+            ctx.drawImage(sprite, p.x - p.size, p.y - p.size, p.size * 2, p.size * 2)
+          }
         } else if (style === 'sakura') {
           ctx.save()
           ctx.translate(p.x, p.y)
@@ -230,17 +280,7 @@ export const AmbientParticles = memo(function AmbientParticles({
           ctx.fill()
           ctx.stroke()
           ctx.restore()
-        } else if (style === 'aurora') {
-          const grad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.size)
-          grad.addColorStop(0, `rgba(${r},${g},${b},${a * 0.24})`)
-          grad.addColorStop(0.55, `rgba(${r},${g},${b},${a * 0.08})`)
-          grad.addColorStop(1, `rgba(${r},${g},${b},0)`)
-          ctx.fillStyle = grad
-          ctx.beginPath()
-          ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2)
-          ctx.fill()
         } else if (style === 'sparks') {
-          ctx.save()
           ctx.strokeStyle = `rgba(${r},${g},${b},${a * 0.55})`
           ctx.lineWidth = p.size * 0.7
           ctx.lineCap = 'round'
@@ -252,8 +292,10 @@ export const AmbientParticles = memo(function AmbientParticles({
           ctx.beginPath()
           ctx.arc(p.x, p.y, p.size * 0.8, 0, Math.PI * 2)
           ctx.fill()
-          ctx.restore()
         }
+      }
+      if (style === 'starlight' || style === 'aurora') {
+        ctx.globalAlpha = 1
       }
     }
 

@@ -302,6 +302,7 @@ struct MeltMaterialResolution {
 
 /// The one glass surface used by every panel, popover, card and transport bar.
 struct MeltGlassSurface: ViewModifier {
+    var interactive: Bool = false
     var level: MeltGlassLevel = .subtle
     var radius: CGFloat = MeltRadius.card
     var tint: Color? = nil
@@ -370,7 +371,7 @@ struct MeltGlassSurface: ViewModifier {
                             .allowsHitTesting(false)
                         }
                     }
-                    .glassEffect(styledGlass, in: shape)
+                    .glassEffect(interactive ? styledGlass.interactive() : styledGlass, in: shape)
             } else {
                 content
                     .background {
@@ -612,8 +613,9 @@ extension View {
     func meltGlass(_ level: MeltGlassLevel = .subtle,
                    radius: CGFloat = MeltRadius.card,
                    tint: Color? = nil,
-                   shadow: Bool = true) -> some View {
-        modifier(MeltGlassSurface(level: level, radius: radius, tint: tint, shadow: shadow))
+                   shadow: Bool = true,
+                   interactive: Bool = false) -> some View {
+        modifier(MeltGlassSurface(interactive: interactive, level: level, radius: radius, tint: tint, shadow: shadow))
     }
 }
 

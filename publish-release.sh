@@ -60,8 +60,8 @@ print "==> [1/5] 更新版本号: v${VERSION} (Build ${NEXT_BUILD})"
 print "==> [2/5] 编译 WebUI + macOS 应用并生成发布包 (.zip + .dmg)"
 APP_NAME="$APP_NAME" OUT_DIR="$OUT_DIR" ./package-release.sh --rebuild-webui
 
-print "==> [3/5] 提交版本信息并推送 Git 标签 ${TAG}"
-git add Info.plist
+print "==> [3/5] 提交代码与版本信息并推送到 GitHub (${TAG})"
+git add -A
 if ! git diff --cached --quiet; then
   git commit -m "release: ${TAG}"
 fi

@@ -1,6 +1,7 @@
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
   Album02Icon,
+  HeartAddIcon, Tick02Icon, ArrowLeft01Icon, ArrowRight01Icon,
   CdIcon,
   CommandIcon,
   GridViewIcon,
@@ -48,6 +49,7 @@ import {
   type TourScope,
 } from '@/components/SpotlightTour'
 import {
+  GlassButton,
   GlassActionButton,
   GlassButtonGroup,
   GlassButtonGroupItem,
@@ -84,10 +86,15 @@ import {
   postNative,
   subscribeNativeSync,
   type NativeAudioDevice,
+  type IslandDisplays,
+  type LyricCue,
   type NativeTrackPayload,
   type NativeUpdateState,
   type NativeVoiceState,
 } from '@/lib/nativeBridge'
+import { SoundLabSheet, EQ_PRESETS } from '@/components/SoundLabSheet'
+import { MoodRadioSheet, type MoodRadioId, type MoodRadioPreset } from '@/components/MoodRadioSheet'
+import { ListeningInsightsModal, EMPTY_STATS, type ListeningStatsStore } from '@/components/ListeningInsightsModal'
 import { GuideView } from '@/views/GuideView'
 import { LibraryView } from '@/views/LibraryView'
 import { ServicesView } from '@/views/ServicesView'
@@ -217,15 +224,38 @@ const progressListeners = new Set<() => void>()
 let seekDragging = false
 let pendingSeekSec: number | null = null
 let seekHoldUntil = 0
+let clockTrackId: string | undefined
+let clockQueueIndex: number | undefined
+let cancelledDrag = false
+
+// Progress and drag state belong to one queue occurrence, not to the slider.
+function syncClockTrack(trackId?: string, position?: number) {
+  if (trackId === undefined || (trackId === clockTrackId && position === clockQueueIndex)) return false
+  clockTrackId = trackId
+  clockQueueIndex = position
+  pendingSeekSec = null
+  seekHoldUntil = 0
+  if (seekDragging) cancelledDrag = true
+  return true
+}
+
+function queueIndex(tracks: AlbumTrack[], trackId: string, position?: number) {
+  return position != null && tracks[position]?.id === trackId
+    ? position
+    : tracks.findIndex((entry) => entry.id === trackId)
+}
 
 function commitPendingSeek() {
   if (!seekDragging && pendingSeekSec === null) return
   seekDragging = false
+  cancelledDrag = false
+  window.removeEventListener('pointerup', commitPendingSeek)
+  window.removeEventListener('pointercancel', commitPendingSeek)
   if (pendingSeekSec !== null) {
     const finalSec = pendingSeekSec
     pendingSeekSec = null
     seekHoldUntil = Date.now() + 2500
-    if (isNativeHost) postNative({ type: 'seek', seconds: finalSec })
+    if (isNativeHost) postNative({ type: 'seek', trackId: clockTrackId, queueIndex: clockQueueIndex, seconds: finalSec })
   }
 }
 
@@ -432,6 +462,21 @@ function usePlaybackProgress(): ProgressState {
   )
 }
 
+function PlaybackTheater(props: Omit<React.ComponentProps<typeof TheaterView>, 'position' | 'duration' | 'onSeek'>) {
+  const { progressSec, durationOverrideSec } = usePlaybackProgress()
+  const id = clockTrackId
+  const index = clockQueueIndex
+  return <TheaterView {...props} position={progressSec} duration={durationOverrideSec ?? props.album.durationSec}
+    onSeek={seconds => {
+      if (isNativeHost && (id !== props.album.id || clockTrackId !== id || index !== clockQueueIndex)) return
+      setProgressSnapshot({ progressSec: seconds })
+      if (isNativeHost) {
+        seekHoldUntil = Date.now() + 1200
+        postNative({ type: 'seek', trackId: id, queueIndex: index, seconds })
+      }
+    }} />
+}
+
 function PlaybackClockLine({
   artist,
   statusMessage,
@@ -464,6 +509,7 @@ function PlaybackSeekBar({
     durationOverrideSec && durationOverrideSec > 0 ? durationOverrideSec : baseDurationSec
   const handlePointerDownCapture = () => {
     seekDragging = true
+    cancelledDrag = false
     pendingSeekSec = null
     window.addEventListener('pointerup', commitPendingSeek, { once: true })
     window.addEventListener('pointercancel', commitPendingSeek, { once: true })
@@ -476,6 +522,7 @@ function PlaybackSeekBar({
       onPointerCancelCapture={commitPendingSeek}
     >
       <RangeSlider
+        key={JSON.stringify([clockTrackId, clockQueueIndex])}
         label=""
         showValue={false}
         size="sm"
@@ -483,12 +530,13 @@ function PlaybackSeekBar({
         max={effDur}
         value={Math.min(progressSec, effDur)}
         onChange={(sec) => {
+          if (cancelledDrag) return
           setProgressSnapshot({ progressSec: sec })
           if (seekDragging) {
             pendingSeekSec = sec
           } else if (isNativeHost) {
             seekHoldUntil = Date.now() + 2500
-            postNative({ type: 'seek', seconds: sec })
+            postNative({ type: 'seek', trackId: clockTrackId, queueIndex: clockQueueIndex, seconds: sec })
           }
         }}
         color={accentHex}
@@ -670,6 +718,7 @@ function compactPlaylistLabel(label: string) {
     .replace(/\s*·\s*/g, ' · ')
     .trim()
   const [head, ...rest] = cleaned.split(' · ')
+  if (head === 'Unified Playlist') return head
   const shortHead = head.length > 9 ? `${head.slice(0, 9)}…` : head
   return [shortHead, ...rest].filter(Boolean).join(' · ')
 }
@@ -823,6 +872,11 @@ export function App() {
   const [autoPauseOnSleep, setAutoPauseOnSleep] = useState(() => {
     try { return localStorage.getItem('crystal.autoPauseOnSleep') !== 'false' } catch { return true }
   })
+  const [islandDisplays, setIslandDisplays] = useState<IslandDisplays>({
+    mode: 'auto', offline: 0, screens: [], glassEnabled: true, glassHeight: 30,
+  })
+  const [showIsland, setShowIsland] = useState(true)
+  const [unifiedIds, setUnifiedIds] = useState<string[]>([])
   const [showMenuBarStatus, setShowMenuBarStatus] = useState(() => {
     try { return localStorage.getItem('crystal.showMenuBarStatus') !== 'false' } catch { return true }
   })
@@ -848,7 +902,9 @@ export function App() {
   const [volume, setVolume] = useState(74)
   const [playCount, setPlayCount] = useState(0)
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
+  const [timing, setTiming] = useState<{ id: string; cues: LyricCue[] }>({ id: '', cues: [] })
   const [lyricIndex, setLyricIndex] = useState(-1)
+  const latestLyricIndexRef = useRef(-1)
   const [voiceFilter, setVoiceFilter] = useState('')
   const [cacheCount, setCacheCount] = useState<number | undefined>(undefined)
   const [cacheLabel, setCacheLabel] = useState<string | undefined>(undefined)
@@ -891,6 +947,24 @@ export function App() {
     message: '准备就绪',
   })
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(null)
+  const [desktopLyricsVisible, setDesktopLyricsVisible] = useState(false)
+  const [eqPreset, setEqPreset] = useState<string>('flat')
+  const [eqBands, setEqBands] = useState<number[]>(EQ_PRESETS.flat.bands)
+  const [sleepRemainingSec, setSleepRemainingSec] = useState(0)
+  const [showSoundLab, setShowSoundLab] = useState(false)
+  const [showMoodRadio, setShowMoodRadio] = useState(false)
+  const [showInsights, setShowInsights] = useState(false)
+  const [activeMood, setActiveMood] = useState<MoodRadioId | null>(null)
+  const listeningStatsRef = useRef<ListeningStatsStore>((() => {
+    try {
+      const raw = localStorage.getItem('crystal.listeningStats')
+      if (raw) {
+        const parsed = JSON.parse(raw) as ListeningStatsStore
+        if (parsed && typeof parsed.totalSeconds === 'number') return parsed
+      }
+    } catch { /* ignore */ }
+    return EMPTY_STATS
+  })())
   const [settingsInitialCategory, setSettingsInitialCategory] = useState<SettingsCategoryId | undefined>(undefined)
   const [hasCustomBg, setHasCustomBg] = useState(false)
   const [customBgVersion, setCustomBgVersion] = useState(0)
@@ -1017,6 +1091,7 @@ export function App() {
   const effectiveSimplified =
     legacyPerfMode === 'simplified' || (legacyPerfMode === 'auto' && isLegacyMacOS)
 
+  const lastPlaylistRef = useRef<string | undefined>(undefined)
   const lastSyncedTrackIdRef = useRef<string | undefined>(undefined)
   const lastStatusToastRef = useRef<string | null>(null)
   const searchContainerRef = useRef<HTMLDivElement | null>(null)
@@ -1030,6 +1105,9 @@ export function App() {
   navRef.current = nav
   const immersiveRef = useRef(immersive)
   immersiveRef.current = immersive
+  useEffect(() => {
+    if (immersive) setLyricIndex(latestLyricIndexRef.current)
+  }, [immersive])
   const gridIndicesRef = useRef(gridIndices)
   gridIndicesRef.current = gridIndices
   const viewModeRef = useRef(viewMode)
@@ -1048,6 +1126,11 @@ export function App() {
   const safeIndex = Math.min(Math.max(0, activeIndex), Math.max(0, albums.length - 1))
   const currentAlbum =
     albums[safeIndex] ?? albums[0] ?? (hasRealSource ? EMPTY_TRACK : ALBUMS[0])
+  const selectedIsPlaying = playing && (!isNativeHost || currentAlbum.id === clockTrackId)
+  const savedToUnified = unifiedIds.includes(currentAlbum.id)
+  const unifiedSource = currentAlbum.source === 'qq' ? t(language, 'QQ 音乐', 'QQ Music')
+    : currentAlbum.source === 'netease' ? t(language, '网易云音乐', 'NetEase')
+    : currentAlbum.source === 'apple' ? 'Apple Music' : t(language, '本地', 'Local')
   const currentPlaylist =
     playlists.find((p) => p.value === playlist) ?? playlists[0] ?? PLAYLIST_OPTIONS[0]
   const accent = THEME_ACCENTS[themeAccentKey]
@@ -1200,6 +1283,7 @@ export function App() {
 
     const unsub = subscribeNativeSync(
       (payload) => {
+        const changed = syncClockTrack(payload.activeTrackId, payload.activeQueueIndex)
         if (payload.language === 'zh' || payload.language === 'en') {
           setLanguage(payload.language)
           try { localStorage.setItem('crystal.language', payload.language) } catch { /* ignore */ }
@@ -1207,22 +1291,34 @@ export function App() {
         if (payload.playlists && payload.playlists.length > 0) {
           setPlaylists(payload.playlists)
         }
+        const playlistChanged = payload.selectedPlaylistId !== undefined && payload.selectedPlaylistId !== lastPlaylistRef.current
         if (payload.selectedPlaylistId !== undefined) {
+          lastPlaylistRef.current = payload.selectedPlaylistId
           setPlaylist(payload.selectedPlaylistId)
+          if (playlistChanged) setActiveIndex(0)
         }
         if (payload.hasRealTracks !== undefined) {
           setHasRealSource(payload.hasRealTracks)
         }
         if (payload.tracks) {
           if (payload.tracks.length > 0) {
+            const prior = albumsRef.current
             const mapped = payload.tracks.map(mapNativeTrack)
             albumsRef.current = mapped
             setAlbums(mapped)
             if (payload.activeTrackId) {
-              const foundIdx = mapped.findIndex((t) => t.id === payload.activeTrackId)
+              const foundIdx = queueIndex(mapped, payload.activeTrackId, payload.activeQueueIndex)
               if (foundIdx >= 0) {
-                if (lastSyncedTrackIdRef.current !== payload.activeTrackId) {
+                if (playlistChanged || changed || lastSyncedTrackIdRef.current !== payload.activeTrackId) {
                   setActiveIndex(foundIdx)
+                } else {
+                  // Keep the same selection if a background import inserts rows before it.
+                  setActiveIndex((idx) => {
+                    const id = prior[idx]?.id
+                    if (!id || mapped[idx]?.id === id) return idx
+                    const moved = mapped.findIndex((track) => track.id === id)
+                    return moved >= 0 ? moved : foundIdx
+                  })
                 }
                 lastSyncedTrackIdRef.current = payload.activeTrackId
               }
@@ -1233,10 +1329,10 @@ export function App() {
             albumsRef.current = payload.hasRealTracks ? [] : ALBUMS
             setAlbums(payload.hasRealTracks ? [] : ALBUMS)
           }
-        } else if (payload.activeTrackId && lastSyncedTrackIdRef.current !== payload.activeTrackId) {
+        } else if (payload.activeTrackId && (changed || lastSyncedTrackIdRef.current !== payload.activeTrackId)) {
           // Paint the new song's zeroed clock before any later field can arrive,
           // so the progress bar never shows the previous track's position.
-          const foundIdx = albumsRef.current.findIndex((t) => t.id === payload.activeTrackId)
+          const foundIdx = queueIndex(albumsRef.current, payload.activeTrackId, payload.activeQueueIndex)
           if (foundIdx >= 0) {
             setProgressSnapshot({ progressSec: 0, durationOverrideSec: null })
             setActiveIndex(foundIdx)
@@ -1246,7 +1342,7 @@ export function App() {
         if (payload.playing !== undefined) setPlaying(payload.playing)
         if (payload.progressSec !== undefined || payload.durationSec !== undefined) {
           const holdActive =
-            seekDragging ||
+            (seekDragging && !cancelledDrag) ||
             (Date.now() < seekHoldUntil &&
               payload.progressSec !== undefined &&
               Math.abs(payload.progressSec - progressState.progressSec) > 2.5)
@@ -1312,19 +1408,19 @@ export function App() {
         if (payload.isLegacyMacOS !== undefined) setIsLegacyMacOS(payload.isLegacyMacOS)
         if (payload.autoPauseOnDisconnect !== undefined) setAutoPauseOnDisconnect(payload.autoPauseOnDisconnect)
         if (payload.autoPauseOnSleep !== undefined) setAutoPauseOnSleep(payload.autoPauseOnSleep)
+        if (payload.islandDisplays) setIslandDisplays(payload.islandDisplays)
+        if (payload.showIsland !== undefined) setShowIsland(payload.showIsland)
+        if (payload.unifiedTrackIds) setUnifiedIds(payload.unifiedTrackIds)
         if (payload.showMenuBarStatus !== undefined) setShowMenuBarStatus(payload.showMenuBarStatus)
         if (payload.trackpadSwipeEnabled !== undefined) setTrackpadSwipeEnabled(payload.trackpadSwipeEnabled)
         if (payload.pinchToTheater !== undefined) setPinchToTheater(payload.pinchToTheater)
         if (payload.skipInterval !== undefined && payload.skipInterval >= 5) setSkipInterval(payload.skipInterval)
-        if (payload.lyricIndex !== undefined) setLyricIndex(payload.lyricIndex)
-        if (payload.lyrics && payload.lyrics.length > 0 && payload.activeTrackId) {
-          const lines = payload.lyrics.map((line, i) => ({
-            time: formatTime(i * 14),
-            line,
-          }))
-          setAlbums((cur) =>
-            cur.map((a) => (a.id === payload.activeTrackId ? { ...a, lyrics: lines } : a)),
-          )
+        if (payload.lyricIndex !== undefined) {
+          latestLyricIndexRef.current = payload.lyricIndex
+          if (immersiveRef.current) setLyricIndex((prev) => (prev === payload.lyricIndex ? prev : payload.lyricIndex!))
+        }
+        if (payload.lyricCues !== undefined) {
+          setTiming({ id: payload.activeTrackId ?? '', cues: payload.lyricCues })
         }
         if (payload.statusMessage !== undefined) {
           setStatusMessage(payload.statusMessage)
@@ -1338,11 +1434,16 @@ export function App() {
             })
           }
         }
+        if (payload.desktopLyricsVisible !== undefined) setDesktopLyricsVisible(payload.desktopLyricsVisible)
+        if (payload.eqPreset) setEqPreset(payload.eqPreset)
+        if (payload.eqBands && payload.eqBands.length === 10) setEqBands(payload.eqBands)
+        if (payload.sleepTimerRemainingSec !== undefined) setSleepRemainingSec(payload.sleepTimerRemainingSec)
       },
       (tick) => {
+        const changed = syncClockTrack(tick.activeTrackId, tick.activeQueueIndex)
         if (tick.progressSec !== undefined || tick.durationSec !== undefined) {
           const holdActive =
-            seekDragging ||
+            (seekDragging && !cancelledDrag) ||
             (Date.now() < seekHoldUntil &&
               tick.progressSec !== undefined &&
               Math.abs(tick.progressSec - progressState.progressSec) > 2.5)
@@ -1359,8 +1460,8 @@ export function App() {
         if (tick.playing !== undefined) {
           setPlaying((prev) => (prev === tick.playing ? prev : Boolean(tick.playing)))
         }
-        if (tick.activeTrackId && lastSyncedTrackIdRef.current !== tick.activeTrackId) {
-          const foundIdx = albumsRef.current.findIndex((t) => t.id === tick.activeTrackId)
+        if (tick.activeTrackId && (changed || lastSyncedTrackIdRef.current !== tick.activeTrackId)) {
+          const foundIdx = queueIndex(albumsRef.current, tick.activeTrackId, tick.activeQueueIndex)
           if (foundIdx >= 0) {
             lastSyncedTrackIdRef.current = tick.activeTrackId
             setActiveIndex(foundIdx)
@@ -1389,14 +1490,14 @@ export function App() {
             })
           }
         }
-        if (tick.lyricIndex !== undefined) setLyricIndex(tick.lyricIndex)
-        if (tick.lyrics && tick.lyrics.length > 0 && tick.activeTrackId) {
-          const targetId = tick.activeTrackId
-          const lines = tick.lyrics.map((line, i) => ({
-            time: formatTime(i * 14),
-            line,
-          }))
-          setAlbums((cur) => cur.map((a) => (a.id === targetId ? { ...a, lyrics: lines } : a)))
+        if (tick.desktopLyricsVisible !== undefined) setDesktopLyricsVisible(tick.desktopLyricsVisible)
+        if (tick.sleepTimerRemainingSec !== undefined) setSleepRemainingSec(tick.sleepTimerRemainingSec)
+        if (tick.lyricIndex !== undefined) {
+          latestLyricIndexRef.current = tick.lyricIndex
+          if (immersiveRef.current) setLyricIndex((prev) => (prev === tick.lyricIndex ? prev : tick.lyricIndex!))
+        }
+        if (tick.lyricCues !== undefined) {
+          setTiming({ id: tick.activeTrackId ?? '', cues: tick.lyricCues })
         }
       },
       (cmd) => {
@@ -1487,6 +1588,8 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
+      if (e.defaultPrevented || (e.target instanceof Element && e.target.closest('[role="slider"]'))) return
+      if ((e.metaKey || e.ctrlKey || e.altKey) && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return
       if (e.key === 'ArrowLeft' && albums.length > 0) {
         const nextIdx = (safeIndex - 1 + albums.length) % albums.length
         setActiveIndex(nextIdx)
@@ -1497,10 +1600,11 @@ export function App() {
         setActiveIndex(nextIdx)
         setProgressSnapshot({ progressSec: 0 })
       }
+      if (e.code === 'Space' && e.repeat) { e.preventDefault(); return }
       if (e.code === 'Space' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault()
         if (isNativeHost) {
-          if (!hasRealSource && !playing) {
+          if (!hasRealSource && !playing && !clockTrackId) {
             postNative({ type: 'loadDemo', autoPlay: true })
           } else {
             postNative({ type: 'togglePlay', trackId: currentAlbum.id })
@@ -1548,7 +1652,7 @@ export function App() {
           if (!hasRealSource) {
             postNative({ type: 'loadDemo', autoPlay: true })
           } else {
-            postNative({ type: 'playTrack', trackId: target.id })
+            postNative({ type: 'playTrack', trackId: target.id, queueIndex: clamped })
           }
         } else {
           setPlaying(true)
@@ -1605,7 +1709,7 @@ export function App() {
 
   const handleTogglePlay = useCallback(() => {
     if (isNativeHost) {
-      if (!hasRealSource && !playing) {
+      if (!hasRealSource && !playing && !clockTrackId) {
         postNative({ type: 'loadDemo', autoPlay: true })
       } else {
         postNative({ type: 'togglePlay', trackId: currentAlbum.id })
@@ -1616,44 +1720,26 @@ export function App() {
   }, [hasRealSource, playing, currentAlbum.id])
 
   const handlePrev = useCallback(() => {
-    if (albums.length === 0 || safeIndex <= 0) return
-    const prevIdx = safeIndex - 1
-    const target = albums[prevIdx]
-    if (isNativeHost) {
-      if (!hasRealSource) {
-        selectAlbum(prevIdx, true)
-      } else if (!shuffle && target) {
-        lastSyncedTrackIdRef.current = target.id
-        setActiveIndex(prevIdx)
-        setProgressSnapshot({ progressSec: 0, durationOverrideSec: null })
-        postNative({ type: 'prev', trackId: target.id })
-      } else {
-        postNative({ type: 'prev' })
-      }
-    } else {
-      selectAlbum(prevIdx)
+    const index = safeIndex - 1
+    const target = albums[index]
+    if (isNativeHost && (hasRealSource || clockTrackId)) {
+      // Swift owns the live queue. The visible list can change during a sync.
+      postNative({ type: 'prev', trackId: target?.id, queueIndex: index })
+    } else if (target) {
+      selectAlbum(index, isNativeHost)
     }
-  }, [albums, safeIndex, hasRealSource, shuffle, selectAlbum])
+  }, [albums, safeIndex, hasRealSource, selectAlbum])
 
   const handleNext = useCallback(() => {
-    if (albums.length === 0 || safeIndex >= albums.length - 1) return
-    const nextIdx = safeIndex + 1
-    const target = albums[nextIdx]
-    if (isNativeHost) {
-      if (!hasRealSource) {
-        selectAlbum(nextIdx, true)
-      } else if (!shuffle && target) {
-        lastSyncedTrackIdRef.current = target.id
-        setActiveIndex(nextIdx)
-        setProgressSnapshot({ progressSec: 0, durationOverrideSec: null })
-        postNative({ type: 'next', trackId: target.id })
-      } else {
-        postNative({ type: 'next' })
-      }
-    } else {
-      selectAlbum(nextIdx)
+    const index = safeIndex + 1
+    const target = albums[index]
+    if (isNativeHost && (hasRealSource || clockTrackId)) {
+      // Swift owns the live queue. The visible list can change during a sync.
+      postNative({ type: 'next', trackId: target?.id, queueIndex: index })
+    } else if (target) {
+      selectAlbum(index, isNativeHost)
     }
-  }, [albums, safeIndex, hasRealSource, shuffle, selectAlbum])
+  }, [albums, safeIndex, hasRealSource, selectAlbum])
 
   handleNextRef.current = handleNext
   handlePrevRef.current = handlePrev
@@ -1708,6 +1794,90 @@ export function App() {
       })
     }
   }, [language])
+
+  const handleToggleDesktopLyrics = useCallback(() => {
+    const next = !desktopLyricsVisible
+    setDesktopLyricsVisible(next)
+    if (isNativeHost) {
+      postNative({ type: 'toggleDesktopLyrics', visible: next })
+    } else {
+      toast.info(next ? t(language, '已开启桌面悬浮液态歌词', 'Desktop lyrics enabled') : t(language, '已关闭桌面悬浮歌词', 'Desktop lyrics hidden'))
+    }
+  }, [desktopLyricsVisible, language])
+
+  const handleSelectMood = useCallback((preset: MoodRadioPreset) => {
+    setActiveMood(preset.id)
+    setThemeAccentKey(preset.accent)
+    setAuraIntensity(preset.auraIntensity)
+    setParticleStyle(preset.particleStyle)
+    setEqPreset(preset.eqPreset)
+    setEqBands(EQ_PRESETS[preset.eqPreset]?.bands ?? EQ_PRESETS.flat.bands)
+    try {
+      localStorage.setItem('crystal.accent', preset.accent)
+      localStorage.setItem('crystal.auraIntensity', String(preset.auraIntensity))
+      localStorage.setItem('crystal.particleStyle', preset.particleStyle)
+    } catch { /* ignore */ }
+    if (isNativeHost) {
+      postNative({ type: 'setEqPreset', preset: preset.eqPreset })
+      postNative({ type: 'setSetting', key: 'particleStyle', value: preset.particleStyle })
+    }
+    const pool = albumsRef.current
+    if (pool.length > 0) {
+      const matched = pool
+        .map((a, idx) => {
+          const hay = `${a.title} ${a.artist} ${a.album}`.toLowerCase()
+          const hits = preset.keywords.reduce((acc, kw) => acc + (hay.includes(kw) ? 1 : 0), 0)
+          return { idx, hits }
+        })
+        .filter((x) => x.hits > 0)
+      const pickIdx = matched.length > 0
+        ? matched[Math.floor(Math.random() * matched.length)].idx
+        : Math.floor(Math.random() * pool.length)
+      const picked = pool[pickIdx]
+      if (picked) {
+        setActiveIndex(pickIdx)
+        setPlaying(true)
+        if (isNativeHost) {
+          postNative({ type: 'playTrack', trackId: picked.id })
+        }
+      }
+    }
+    toast.success(
+      t(language, `已切换至「${preset.zh}」情绪电台`, `Switched to ${preset.en} Radio`),
+      { description: t(language, preset.subtitleZh, preset.subtitleEn) },
+    )
+  }, [language])
+
+  useEffect(() => {
+    if (!playing || !currentAlbum) return
+    const timer = window.setInterval(() => {
+      const prev = listeningStatsRef.current
+      const hour = new Date().getHours()
+      const nextHist = prev.hourHistogram.length === 24 ? [...prev.hourHistogram] : new Array(24).fill(0)
+      nextHist[hour] = (nextHist[hour] ?? 0) + 5
+      const existing = prev.tracks[currentAlbum.id]
+      const nextTrack = existing
+        ? { ...existing, seconds: existing.seconds + 5 }
+        : {
+            id: currentAlbum.id,
+            title: currentAlbum.title,
+            artist: currentAlbum.artist,
+            album: currentAlbum.album,
+            artwork: currentAlbum.artworkUrl,
+            plays: 1,
+            seconds: 5,
+          }
+      const updated: ListeningStatsStore = {
+        totalSeconds: prev.totalSeconds + 5,
+        totalPlays: existing ? prev.totalPlays : prev.totalPlays + 1,
+        hourHistogram: nextHist,
+        tracks: { ...prev.tracks, [currentAlbum.id]: nextTrack },
+      }
+      listeningStatsRef.current = updated
+      try { localStorage.setItem('crystal.listeningStats', JSON.stringify(updated)) } catch { /* ignore */ }
+    }, 5000)
+    return () => window.clearInterval(timer)
+  }, [playing, currentAlbum?.id])
 
   const handleInstallUpdate = useCallback(
     (downloadUrl: string, version?: string) => {
@@ -1773,6 +1943,10 @@ export function App() {
   )
 
   const handlePlayAction = async () => {
+    if (isNativeHost && hasRealSource && currentAlbum.id !== clockTrackId && albums.length) {
+      selectAlbum(safeIndex, true)
+      return
+    }
     const willPause = playing
     if (willPause) {
       handleTogglePlay()
@@ -1781,7 +1955,7 @@ export function App() {
       return
     }
     if (isNativeHost) {
-      if (!hasRealSource) {
+      if (!hasRealSource && !clockTrackId) {
         postNative({ type: 'loadDemo', autoPlay: true })
       } else {
         postNative({ type: 'togglePlay', trackId: currentAlbum.id })
@@ -2183,7 +2357,7 @@ export function App() {
                     if (found) toast(`${t(language, '已切换歌单：', 'Playlist: ')}${found.label}`)
                   }}
                   options={playlists.map((p) => ({ value: p.value, label: compactPlaylistLabel(p.label) }))}
-                  className={`${isMinimum ? 'w-[168px]' : isCompact ? 'w-[176px]' : 'w-60'} shrink-0 !gap-0`}
+                  className={`${isMinimum ? 'w-[192px]' : isCompact ? 'w-[204px]' : 'w-60'} shrink-0 !gap-0`}
                 />
               </div>
             </div>
@@ -2258,7 +2432,11 @@ export function App() {
 
         {/* Active View Stage */}
         {immersive ? (
-          <TheaterView
+          <PlaybackTheater
+            cues={isNativeHost ? (timing.id === currentAlbum.id ? timing.cues : []) : currentAlbum.lyrics.map(row => {
+              const [minutes, seconds] = row.time.split(':').map(Number)
+              return { text: row.line, time: minutes * 60 + seconds }
+            })}
             lang={language}
             album={currentAlbum}
             playing={playing}
@@ -2281,6 +2459,15 @@ export function App() {
               <RefractionGrid className="absolute bottom-4 left-1/2 -z-10 -translate-x-1/2" />
             )}
 
+            {playlist === 'unified' && !albums.length ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">
+                <HugeiconsIcon icon={HeartAddIcon} size={50} className="opacity-60" />
+                <h2 className="text-2xl font-semibold">{t(language, '统一歌单', 'Unified Playlist')}</h2>
+                <p className="max-w-sm text-sm leading-6 opacity-65">
+                  {t(language, '从上方切换到本地音乐或已连接的音源，点歌曲旁的爱心。收藏的歌曲会按顺序在这里播放。', 'Choose a source above, then use the heart beside a track. Songs from all your sources play here in order.')}
+                </p>
+              </div>
+            ) : <>
             <div data-tour="tour-coverflow" className="flex min-h-0 w-full flex-1 items-center justify-center">
               <CoverFlow
                 albums={albums.length > 0 ? albums : [currentAlbum]}
@@ -2306,6 +2493,7 @@ export function App() {
                 {currentAlbum.title}
               </h2>
               <p className={`${isMinimum ? 'mt-0.5 text-[11px]' : 'mt-1 text-[13px]'} max-w-full truncate px-2 opacity-60`}>
+                {playlist === 'unified' && <span className="font-semibold">{unifiedSource} · </span>}
                 {currentAlbum.artist} · {currentAlbum.album}
               </p>
 
@@ -2314,17 +2502,46 @@ export function App() {
                   size={isMinimum ? 'md' : 'lg'}
                   material="tinted"
                   className={accent.buttonBgClass}
-                  icon={<HugeiconsIcon icon={playing ? PauseIcon : PlayIcon} />}
-                  pendingLabel={playing ? t(language, '暂停中', 'Pausing') : t(language, '缓冲中', 'Loading')}
-                  successLabel={playing ? t(language, '已暂停', 'Paused') : t(language, '正在播放', 'Playing')}
+                  icon={<HugeiconsIcon icon={selectedIsPlaying ? PauseIcon : PlayIcon} />}
+                  pendingLabel={selectedIsPlaying ? t(language, '暂停中', 'Pausing') : t(language, '缓冲中', 'Loading')}
+                  successLabel={selectedIsPlaying ? t(language, '已暂停', 'Paused') : t(language, '正在播放', 'Playing')}
                   resetAfter={1400}
                   resetKey={`${currentAlbum.id}-${playCount}`}
                   onAction={handlePlayAction}
                 >
-                  {playing
+                  {selectedIsPlaying
                     ? (isMinimum ? t(language, '暂停', 'Pause') : t(language, '暂停播放', 'Pause'))
                     : (isMinimum ? t(language, '播放', 'Play') : t(language, '播放此曲', 'Play Track'))}
                 </GlassActionButton>
+
+                {isNativeHost && hasRealSource && albums.length > 0 && (
+                  <GlassButton
+                    size={isMinimum ? 'md' : 'lg'}
+                    icon={<HugeiconsIcon icon={savedToUnified ? Tick02Icon : HeartAddIcon} />}
+                    material={savedToUnified ? 'tinted' : 'clear'}
+                    className={savedToUnified ? 'bg-rose-500 text-white' : ''}
+                    aria-pressed={savedToUnified}
+                    aria-label={savedToUnified ? t(language, '从统一歌单移除', 'Remove from Unified Playlist') : t(language, '加入统一歌单', 'Add to Unified Playlist')}
+                    title={savedToUnified ? t(language, '从统一歌单移除', 'Remove from Unified Playlist') : t(language, '加入统一歌单', 'Add to Unified Playlist')}
+                    onClick={() => postNative({ type: 'toggleUnified', trackId: currentAlbum.id })}
+                  >
+                    {savedToUnified ? t(language, '已收藏', 'Saved') : t(language, '加入统一歌单', 'Save to Unified')}
+                  </GlassButton>
+                )}
+                {playlist === 'unified' && albums.length > 1 && (
+                  <GlassButtonGroup aria-label={t(language, '调整歌单顺序', 'Reorder tracks')} size={isMinimum ? 'md' : 'lg'} material="clear">
+                    {[-1, 1].map(delta => {
+                      const label = delta < 0 ? t(language, '向前移动', 'Move earlier') : t(language, '向后移动', 'Move later')
+                      return <GlassButtonGroupItem key={delta} aria-label={label} title={label}
+                        disabled={!albums[safeIndex + delta]} onClick={() => {
+                          setActiveIndex(safeIndex + delta)
+                          postNative({ type: 'moveUnified', trackId: currentAlbum.id, delta })
+                        }}>
+                        <HugeiconsIcon icon={delta < 0 ? ArrowLeft01Icon : ArrowRight01Icon} />
+                      </GlassButtonGroupItem>
+                    })}
+                  </GlassButtonGroup>
+                )}
 
                 <GlassPopover from="bottom">
                   <GlassPopoverTrigger
@@ -2374,6 +2591,7 @@ export function App() {
                 </span>
               </div>
             </div>
+            </>}
           </section>
         ) : nav === 'library' ? (
           <LibraryView
@@ -2674,6 +2892,12 @@ export function App() {
               try { localStorage.setItem('crystal.autoPauseOnSleep', String(v)) } catch { /* ignore */ }
               if (isNativeHost) postNative({ type: 'setSetting', key: 'autoPauseOnSleep', value: v })
             }}
+            islandDisplays={islandDisplays}
+            showIsland={showIsland}
+            onShowIslandChange={(value) => {
+              setShowIsland(value)
+              postNative({ type: 'setSetting', key: 'showIsland', value })
+            }}
             showMenuBarStatus={showMenuBarStatus}
             onShowMenuBarStatusChange={(v) => {
               setShowMenuBarStatus(v)
@@ -2870,8 +3094,66 @@ export function App() {
 
         {/* Bottom Floating Player Dock (Concentric: 30px outer = 18px inner thumb + 12px horizontal padding) */}
         <footer className={`relative z-10 ${isMinimum ? 'px-4 pt-1 pb-4' : 'px-8 pt-2 pb-[46px]'}`}>
-          {!immersive && nav === 'home' && (
-            <div className="relative z-20 mx-auto mb-2 flex max-w-[1080px] justify-end pr-4">
+          {!immersive && (
+            <div className="relative z-20 mx-auto mb-2 flex max-w-[1080px] flex-wrap items-center justify-between gap-2 px-4">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleToggleDesktopLyrics}
+                  className={`rounded-full border px-3 py-1 text-[11.5px] font-semibold backdrop-blur-md transition ${
+                    desktopLyricsVisible
+                      ? 'border-transparent text-white shadow-sm'
+                      : darkMode
+                        ? 'border-white/15 bg-white/[0.06] text-white/80 hover:bg-white/12'
+                        : 'border-black/10 bg-white/60 text-zinc-800 hover:bg-white/85'
+                  }`}
+                  style={desktopLyricsVisible ? { background: accent.hex } : undefined}
+                >
+                  {t(language, '桌面歌词', 'Lyrics Bar')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSoundLab(true)}
+                  className={`rounded-full border px-3 py-1 text-[11.5px] font-semibold backdrop-blur-md transition ${
+                    sleepRemainingSec > 0 || eqPreset !== 'flat'
+                      ? 'border-transparent text-white shadow-sm'
+                      : darkMode
+                        ? 'border-white/15 bg-white/[0.06] text-white/80 hover:bg-white/12'
+                        : 'border-black/10 bg-white/60 text-zinc-800 hover:bg-white/85'
+                  }`}
+                  style={sleepRemainingSec > 0 || eqPreset !== 'flat' ? { background: accent.hex } : undefined}
+                >
+                  {sleepRemainingSec > 0
+                    ? `${t(language, '声学 · ', 'EQ · ')}${Math.floor(sleepRemainingSec / 60)}:${String(sleepRemainingSec % 60).padStart(2, '0')}`
+                    : t(language, '声学 EQ', 'Sound Lab')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowMoodRadio(true)}
+                  className={`rounded-full border px-3 py-1 text-[11.5px] font-semibold backdrop-blur-md transition ${
+                    activeMood
+                      ? 'border-transparent text-white shadow-sm'
+                      : darkMode
+                        ? 'border-white/15 bg-white/[0.06] text-white/80 hover:bg-white/12'
+                        : 'border-black/10 bg-white/60 text-zinc-800 hover:bg-white/85'
+                  }`}
+                  style={activeMood ? { background: accent.hex } : undefined}
+                >
+                  {t(language, '情绪电台', 'Mood Radio')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowInsights(true)}
+                  className={`rounded-full border px-3 py-1 text-[11.5px] font-semibold backdrop-blur-md transition ${
+                    darkMode
+                      ? 'border-white/15 bg-white/[0.06] text-white/80 hover:bg-white/12'
+                      : 'border-black/10 bg-white/60 text-zinc-800 hover:bg-white/85'
+                  }`}
+                >
+                  {t(language, '听歌报告', 'Insights')}
+                </button>
+              </div>
+              {nav === 'home' && (
               <GlassButtonGroup
                 size="md"
                 material="clear"
@@ -2905,6 +3187,7 @@ export function App() {
                   <span>{t(language, '随机', 'Random')}</span>
                 </GlassButtonGroupItem>
               </GlassButtonGroup>
+              )}
             </div>
           )}
 
@@ -3205,6 +3488,70 @@ export function App() {
           </div>
         </div>
       )}
+
+      <SoundLabSheet
+        open={showSoundLab}
+        onClose={() => setShowSoundLab(false)}
+        darkMode={darkMode}
+        lang={language}
+        accentHex={accent.hex}
+        eqPreset={eqPreset}
+        eqBands={eqBands}
+        crossfade={crossfade}
+        sleepRemainingSec={sleepRemainingSec}
+        onSelectPreset={(presetId) => {
+          setEqPreset(presetId)
+          setEqBands(EQ_PRESETS[presetId]?.bands ?? EQ_PRESETS.flat.bands)
+          if (isNativeHost) postNative({ type: 'setEqPreset', preset: presetId })
+        }}
+        onChangeBands={(bands) => {
+          setEqPreset('custom')
+          setEqBands(bands)
+          if (isNativeHost) postNative({ type: 'setEqBands', bands })
+        }}
+        onChangeCrossfade={(sec) => {
+          setCrossfade(sec)
+          if (isNativeHost) postNative({ type: 'setCrossfade', seconds: sec })
+        }}
+        onSetSleepTimer={(mins) => {
+          setSleepRemainingSec(mins * 60)
+          if (isNativeHost) postNative({ type: 'setSleepTimer', minutes: mins })
+        }}
+      />
+
+      <MoodRadioSheet
+        open={showMoodRadio}
+        onClose={() => setShowMoodRadio(false)}
+        darkMode={darkMode}
+        lang={language}
+        activeMood={activeMood}
+        onSelectMood={handleSelectMood}
+        onClearMood={() => {
+          setActiveMood(null)
+          toast.info(t(language, '已退出情绪电台', 'Exited Mood Radio'))
+        }}
+      />
+
+      <ListeningInsightsModal
+        open={showInsights}
+        onClose={() => setShowInsights(false)}
+        darkMode={darkMode}
+        lang={language}
+        accentHex={accent.hex}
+        stats={listeningStatsRef.current}
+        fallbackTracks={albums.slice(0, 6).map((a) => ({ id: a.id, title: a.title, artist: a.artist, album: a.album, artwork: a.artworkUrl }))}
+        onSavePoster={(dataUrl, filename) => {
+          if (isNativeHost) {
+            postNative({ type: 'savePosterImage', base64: dataUrl, filename })
+          } else {
+            const link = document.createElement('a')
+            link.href = dataUrl
+            link.download = filename
+            link.click()
+            toast.success(t(language, '黑胶听歌海报已保存', 'Vinyl poster downloaded'))
+          }
+        }}
+      />
 
       <GlassToaster
         title={t(language, 'CLAibum 通知', 'CLAibum')}

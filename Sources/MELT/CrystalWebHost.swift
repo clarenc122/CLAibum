@@ -510,6 +510,7 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
     var onSetAppearance: (Bool) -> Void
     var onVoiceQuery: (String) -> Void
 
+    let unified: UnifiedPlaylist
     var selectedPlaylistId: String = ""
     @Published var showVinyl3D: Bool = false
     private var jsReady = false
@@ -517,8 +518,17 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
     private var onlineSongCache: [String: (song: AccountSong, account: MusicAccount)] = [:]
     private var currentOnlineQueue: [AccountSong] = []
     private var fetchingPlaylists = Set<String>()
+    private var failedPlaylist: String?
     private var lastTickSignature: String = ""
+    private var lastSentLyricsKey: String = ""
+    private var cachedAudioDevices: [[String: String]] = []
+    private var cachedDiskStats: (bytes: Int64, files: Int) = (0, 0)
+    private var lastDiskStatsAt: Date = .distantPast
     private var pendingAutoPlayDemo = false
+
+    func invalidateAudioDevicesCache() {
+        cachedAudioDevices = []
+    }
     private var cancellables = Set<AnyCancellable>()
     private var tickTask: Task<Void, Never>?
     private var appearanceTask: Task<Void, Never>?
@@ -553,6 +563,7 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
         self.player = player
         self.online = online
         self.apple = apple
+        self.unified = UnifiedPlaylist(player: player, online: online, apple: apple, accounts: accounts)
         self.accounts = accounts
         self.voice = voice
         self.onImportMusic = onImportMusic
@@ -564,6 +575,9 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
         self.onVoiceQuery = onVoiceQuery
         super.init()
 
+        unified.lookupLocal = { [weak self] in self?.localTrackCache[$0] }
+        unified.notice = { [weak self] in self?.pushNotice($0) }
+        unified.changed = { [weak self] in self?.pushLibrarySync() }
         schemeHandler.lookupLocalArtwork = { [weak self] id in
             self?.localTrackCache[id]?.artwork ?? self?.apple.artworkData(for: id)
         }
@@ -580,17 +594,31 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
         guard !observersStarted else { return }
         observersStarted = true
 
+        #if !MELT_PORTABLE
+        CrystalDesktopCenter.shared.onOpenVinyl3D = { [weak self] in
+            self?.onOpenVinyl3D()
+        }
+        #endif
+        SoundLabEngine.shared.onTickNotify = { [weak self] in
+            self?.pushPlaybackTick(force: true)
+        }
+
         accounts.$accounts
             .debounce(for: .milliseconds(250), scheduler: RunLoop.main)
             .sink { [weak self] _ in self?.pushLibrarySync() }
             .store(in: &cancellables)
 
         online.$artwork
-            .debounce(for: .milliseconds(400), scheduler: RunLoop.main)
+            .debounce(for: .milliseconds(1200), scheduler: RunLoop.main)
             .sink { [weak self] _ in self?.pushLibrarySync() }
             .store(in: &cancellables)
 
         apple.$revision
+            .sink { [weak self] _ in self?.pushLibrarySync() }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .debounce(for: .milliseconds(180), scheduler: RunLoop.main)
             .sink { [weak self] _ in self?.pushLibrarySync() }
             .store(in: &cancellables)
 
@@ -622,9 +650,11 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
         tickTask?.cancel()
         tickTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(500))
+                let running = self?.player.playing == true || self?.online.playing == true || self?.apple.playing == true
+                try? await Task.sleep(for: .milliseconds(running ? 250 : 500))
                 guard !Task.isCancelled, let self else { return }
-                if self.player.playing || self.online.playing || self.apple.playing {
+                if self.player.playing || self.online.playing || self.apple.playing ||
+                   self.lastSentLyricsKey != "\(self.unified.liveID ?? "")|\(LyricsEngine.shared.revision)" {
                     self.pushPlaybackTick()
                 }
             }
@@ -663,14 +693,30 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
 
         case "selectPlaylist":
             if let id = body["playlistId"] as? String {
+                failedPlaylist = nil
                 selectedPlaylistId = id
                 UserDefaults.standard.set(id, forKey: "homeMusicSource")
                 pushLibrarySync()
             }
 
+        case "toggleUnified":
+            guard let id = body["trackId"] as? String else { return }
+            if let existing = unified.entries.first(where: { $0.id == id }) {
+                unified.toggle(existing)
+            } else if let local = localTrackCache[id] {
+                unified.toggle(unified.entry(for: local))
+            } else if let entry = onlineSongCache[id] {
+                unified.toggle(.init(song: entry.song, provider: entry.account.providerID, accountID: entry.account.id))
+            }
+
+        case "moveUnified":
+            if let id = body["trackId"] as? String, let delta = body["delta"] as? Int, delta == 1 || delta == -1 {
+                unified.move(id, by: delta)
+            }
+
         case "playTrack":
             if let id = body["trackId"] as? String {
-                playTrack(id: id)
+                playTrack(id: id, position: (body["queueIndex"] as? NSNumber)?.intValue)
             }
 
         case "togglePlay":
@@ -681,7 +727,7 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
             } else if player.current != nil || !player.queue.isEmpty {
                 player.toggle()
             } else if let id = body["trackId"] as? String, !id.isEmpty {
-                playTrack(id: id)
+                playTrack(id: id, position: (body["queueIndex"] as? NSNumber)?.intValue)
             } else if let first = currentOnlineQueue.first {
                 playTrack(id: first.id)
             } else if let firstLocal = latestTracks.first {
@@ -690,19 +736,14 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
             pushPlaybackTick(force: true)
 
         case "next":
-            let isShuffle = player.shuffle || online.shuffle || apple.shuffle
-            if !isShuffle,
-               let id = body["trackId"] as? String, !id.isEmpty,
-               (localTrackCache[id] != nil || onlineSongCache[id] != nil) {
-                playTrack(id: id)
-            } else if apple.active {
+            if apple.active {
                 apple.skip(1, localPlayer: player)
             } else if online.active {
                 online.skip(1, local: player)
             } else if player.current != nil || !player.queue.isEmpty {
                 player.next()
             } else if let id = body["trackId"] as? String, !id.isEmpty {
-                playTrack(id: id)
+                playTrack(id: id, position: (body["queueIndex"] as? NSNumber)?.intValue)
             } else if let first = currentOnlineQueue.first {
                 playTrack(id: first.id)
             } else if let firstLocal = latestTracks.first {
@@ -711,19 +752,14 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
             pushPlaybackTick(force: true)
 
         case "prev":
-            let isShuffle = player.shuffle || online.shuffle || apple.shuffle
-            if !isShuffle,
-               let id = body["trackId"] as? String, !id.isEmpty,
-               (localTrackCache[id] != nil || onlineSongCache[id] != nil) {
-                playTrack(id: id)
-            } else if apple.active {
+            if apple.active {
                 apple.skip(-1, localPlayer: player)
             } else if online.active {
                 online.skip(-1, local: player)
             } else if player.current != nil || !player.queue.isEmpty {
                 player.previous()
             } else if let id = body["trackId"] as? String, !id.isEmpty {
-                playTrack(id: id)
+                playTrack(id: id, position: (body["queueIndex"] as? NSNumber)?.intValue)
             } else if let first = currentOnlineQueue.first {
                 playTrack(id: first.id)
             } else if let firstLocal = latestTracks.first {
@@ -732,6 +768,15 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
             pushPlaybackTick(force: true)
 
         case "seek":
+            let liveID = apple.active ? apple.currentSong?.id : (online.active ? online.current?.id : player.current?.id)
+            if let id = body["trackId"] as? String, id != liveID {
+                pushPlaybackTick(force: true)
+                return
+            }
+            if let position = (body["queueIndex"] as? NSNumber)?.intValue, position != activeQueueIndex {
+                pushPlaybackTick(force: true)
+                return
+            }
             if let sec = (body["seconds"] as? NSNumber)?.doubleValue {
                 if apple.active {
                     apple.seek(sec)
@@ -779,6 +824,13 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
                 player.crossfadeSeconds = clamped
             }
 
+        case "configureIsland":
+            PlaybackIsland.shared.configure(body)
+            if body["preview"] as? Bool != true {
+                // A slider drag should never re-send the library or reset the playing track.
+                pushFields(["islandDisplays": PlaybackIsland.shared.settings])
+            }
+
         case "setSetting":
             if let key = body["key"] as? String, let val = body["value"] {
                 if [
@@ -794,6 +846,8 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
                     "vinyl3DShowRings", "vinyl3DGlow"
                 ].contains(key) {
                     UserDefaults.standard.set(val, forKey: key)
+                } else if key == "showIsland", let visible = val as? Bool {
+                    PlaybackIsland.shared.setEnabled(visible)
                 } else if key == "showMenuBarStatus", let visible = val as? Bool {
                     CrystalDesktopCenter.shared.setMenuBarVisible(visible)
                 } else if key == "skipInterval", let sec = (val as? NSNumber)?.doubleValue {
@@ -853,6 +907,7 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
             MeltIgnitionRunner.shared.begin(mode: mode, speed: speed)
 
         case "refreshAudioDevices":
+            cachedAudioDevices = CrystalAudioDevices.listOutputDevices().devices
             pushLibrarySync()
             pushNotice(tr("已刷新音频输出设备列表", "Audio output devices refreshed"))
 
@@ -863,6 +918,61 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
             if let raw = body["downloadUrl"] as? String, !raw.isEmpty {
                 let ver = (body["version"] as? String) ?? ""
                 installUpdate(from: raw, version: ver)
+            }
+
+        case "toggleDesktopLyrics":
+            if let visible = body["visible"] as? Bool {
+                DesktopLyricsController.shared.setVisible(visible)
+            } else {
+                DesktopLyricsController.shared.toggle()
+            }
+            pushPlaybackTick(force: true)
+            pushLibrarySync()
+            pushNotice(DesktopLyricsController.shared.isVisible
+                ? tr("已开启桌面悬浮液态歌词", "Desktop floating lyrics enabled")
+                : tr("已关闭桌面悬浮歌词", "Desktop floating lyrics hidden"))
+
+        case "setEqPreset":
+            if let preset = body["preset"] as? String {
+                SoundLabEngine.shared.applyPreset(preset)
+                pushLibrarySync()
+            }
+
+        case "setEqBands":
+            if let bands = body["bands"] as? [Double], bands.count == 10 {
+                SoundLabEngine.shared.setBands(bands)
+                pushLibrarySync()
+            }
+
+        case "setSleepTimer":
+            let mins = (body["minutes"] as? Int) ?? Int((body["minutes"] as? Double) ?? 0)
+            SoundLabEngine.shared.setSleepTimer(minutes: mins)
+            pushPlaybackTick(force: true)
+            pushLibrarySync()
+            if mins > 0 {
+                pushNotice(tr("已开启睡眠定时：\(mins) 分钟后渐弱暂停", "Sleep timer set for \(mins) min"))
+            } else {
+                pushNotice(tr("已取消睡眠定时", "Sleep timer cancelled"))
+            }
+
+        case "setCrossfade":
+            if let sec = body["seconds"] as? Double {
+                let clamped = max(0, min(8, sec))
+                player.crossfadeSeconds = clamped
+                UserDefaults.standard.set(clamped, forKey: "crossfadeSeconds")
+                pushLibrarySync()
+            }
+
+        case "savePosterImage":
+            if let b64 = body["base64"] as? String {
+                let name = (body["filename"] as? String) ?? "CLAibum-Vinyl-Poster.png"
+                SoundLabEngine.shared.savePosterPNG(base64: b64, suggestedName: name) { [weak self] ok, savedName in
+                    Task { @MainActor in
+                        if ok, let savedName {
+                            self?.pushNotice(tr("海报已保存：\(savedName)", "Poster saved: \(savedName)"))
+                        }
+                    }
+                }
             }
 
         case "openExternalURL":
@@ -888,6 +998,7 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
             }
             player.outputDeviceUID = nil
             player.crossfadeSeconds = 0
+            PlaybackIsland.shared.reset()
             CrystalDesktopCenter.shared.setMenuBarVisible(true)
             CrystalDesktopCenter.shared.setSkipInterval(15)
             pushLibrarySync()
@@ -961,6 +1072,8 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
 
         case "clearCache":
             schemeHandler.clearRemoteCache()
+            cachedDiskStats = (0, 0)
+            lastDiskStatsAt = Date()
             pushLibrarySync()
 
         case "setAppearance":
@@ -1046,7 +1159,7 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
             }
         case "qq":
             let account = accounts.current("qq") ?? accounts.add("qq")
-            pushNotice(tr("正在同步 QQ 音乐本地与个人歌单…", "Syncing QQ Music playlists…"))
+            pushNotice(tr("正在同步 QQ 音乐歌单…", "Syncing QQ Music playlists…"))
             Task { [weak self] in
                 guard let self else { return }
                 let localOK = await QQMusicLocal.importIntoAsync(accountID: account.id)
@@ -1110,8 +1223,12 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
     }
 
     func pushAppearance() {
+        pushFields(["darkMode": currentAppearanceIsDark(), "appearanceMode": appearanceModeValue()])
+    }
+
+    private func pushFields(_ fields: [String: Any]) {
         guard jsReady, let webView,
-              let data = try? JSONSerialization.data(withJSONObject: ["darkMode": currentAppearanceIsDark(), "appearanceMode": appearanceModeValue()]),
+              let data = try? JSONSerialization.data(withJSONObject: fields),
               let json = String(data: data, encoding: .utf8) else { return }
         webView.evaluateJavaScript("window.__crystalSync && window.__crystalSync(\(json))", completionHandler: nil)
     }
@@ -1505,36 +1622,58 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
         }
     }
 
-    private func playTrack(id: String) {
+    private var activeQueueIndex: Int {
+        unified.position ?? (apple.active ? apple.index : (online.active ? online.index : player.state.index))
+    }
+
+    private func playTrack(id: String, position: Int? = nil) {
+        if selectedPlaylistId == "unified", unified.entries.contains(where: { $0.id == id }) {
+            unified.play(id)
+            pushPlaybackTick(force: true)
+            return
+        }
         if let local = localTrackCache[id] {
-            if !apple.active, !online.active, player.current?.id == local.id {
+            let occurrence = position.flatMap { latestTracks.indices.contains($0) && latestTracks[$0].id == id ? $0 : nil }
+            if player.stepUnified == nil, !apple.active, !online.active, player.current?.id == local.id,
+               occurrence == nil || occurrence == player.state.index {
                 if !player.playing { player.resume() }
                 pushPlaybackTick(force: true)
                 return
             }
             apple.stopPlayback()
             online.stopForLocal()
-            player.play(local, in: latestTracks)
+            player.play(local, in: latestTracks, position: occurrence)
             pushPlaybackTick(force: true)
             return
         }
-        if let entry = onlineSongCache[id] {
+        if let entry = onlineSongCache[id], accounts.matches(entry.account) {
             let queue = currentOnlineQueue.isEmpty ? entry.account.importedSongs : currentOnlineQueue
+            let occurrence = position.flatMap { queue.indices.contains($0) && queue[$0].id == id ? $0 : nil }
             if entry.account.providerID == "apple" {
-                if apple.active, apple.currentSong?.id == entry.song.id {
+                if player.stepUnified == nil, apple.active, apple.currentSong?.id == entry.song.id, queue == apple.queue,
+                   occurrence == nil || occurrence == apple.index {
                     if !apple.playing { apple.toggle() }
                     pushPlaybackTick(force: true)
                     return
                 }
-                apple.play(entry.song, queue: queue, localPlayer: player)
+                apple.play(entry.song, queue: queue, localPlayer: player, position: occurrence)
             } else {
-                if online.active, online.current?.id == entry.song.id {
-                    if !online.playing { online.toggle() }
-                    pushPlaybackTick(force: true)
-                    return
+                if player.stepUnified == nil, online.active, online.currentAccountID == entry.account.id,
+                   online.current?.id == entry.song.id, queue == online.queue,
+                   occurrence == nil || occurrence == online.index {
+                    if online.playing || online.loading {
+                        pushPlaybackTick(force: true)
+                        return
+                    }
+                    if online.duration > 0 || online.progress > 0 {
+                        online.toggle()
+                        pushPlaybackTick(force: true)
+                        return
+                    }
+                    // Previous load stalled/failed with no audio — fall through to cleanly reload & play.
                 }
                 apple.stopPlayback()
-                online.play(entry.song, account: entry.account, local: player, queue: queue)
+                online.play(entry.song, account: entry.account, local: player, queue: queue, position: occurrence)
             }
             pushPlaybackTick(force: true)
         }
@@ -1567,19 +1706,20 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
                     if songs.isEmpty,
                        let pl = account.playlists.first(where: { $0.id == plURL }),
                        pl.url.hasPrefix("https://"),
-                       !fetchingPlaylists.contains(selectedPlaylistId) {
+                       failedPlaylist != selectedPlaylistId, !fetchingPlaylists.contains(selectedPlaylistId) {
                         let key = selectedPlaylistId
                         fetchingPlaylists.insert(key)
                         pushNotice(tr("正在同步歌单「\(pl.title)」…", "Syncing playlist \"\(pl.title)\"…"))
                         Task { [weak self] in
                             let fetched = await PlaylistImportService.shared.fetch(pl, account: account)
-                            if !fetched.isEmpty {
-                                MusicAccounts.shared.storePlaylistSongs(fetched, playlist: pl, accountID: account.id)
+                            self?.fetchingPlaylists.remove(key)
+                            guard MusicAccounts.shared.matches(account) else { return }
+                            if MusicAccounts.shared.storePlaylistSongs(fetched, playlist: pl, expected: account) {
                                 self?.pushNotice(tr("已同步「\(pl.title)」· \(fetched.count) 首歌", "Synced \"\(pl.title)\" · \(fetched.count) songs"))
                             } else {
+                                self?.failedPlaylist = key
                                 self?.pushNotice(tr("未能读取歌单「\(pl.title)」，请确认已登录对应平台账号", "Could not read playlist \"\(pl.title)\""))
                             }
-                            self?.fetchingPlaylists.remove(key)
                             self?.pushLibrarySync()
                         }
                     }
@@ -1639,8 +1779,12 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
 
         let safeProg = prog.isFinite ? prog : 0
         let safeDur = dur.isFinite ? dur : 0
-        let roundedProg = Int(safeProg.rounded())
-        let lIdx = online.active ? online.domLyricIndex : -1
+        let roundedProg = Int((safeProg * 4).rounded())
+        let lyrics = LyricsEngine.shared
+        let lIdx = lyrics.trackID == activeTrackID ? lyrics.activeIndex : -1
+        let lyricsKey = "\(activeTrackID)|\(lyrics.revision)"
+        let sleepSec = SoundLabEngine.shared.sleepRemainingSec
+        let desktopLyricsOn = DesktopLyricsController.shared.isVisible
         var activeArtURL: String? = nil
         if !activeTrackID.isEmpty {
             let hasArt = localTrackCache[activeTrackID]?.artwork != nil
@@ -1650,7 +1794,7 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
                 activeArtURL = Self.artworkURLString(for: activeTrackID)
             }
         }
-        let sig = "\(activeEngine)|\(activeTrackID)|\(isPlaying)|\(roundedProg)|\(Int(safeDur.rounded()))|\(statusMsg ?? "")|\(lIdx)|\(online.domLyrics.count)|\(activeArtURL ?? "")"
+        let sig = "\(activeEngine)|\(activeTrackID)|\(activeQueueIndex)|\(isPlaying)|\(roundedProg)|\(Int(safeDur.rounded()))|\(statusMsg ?? "")|\(lIdx)|\(lyricsKey)|\(activeArtURL ?? "")|\(sleepSec)|\(desktopLyricsOn)"
         if !force && sig == lastTickSignature {
             return
         }
@@ -1658,10 +1802,13 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
 
         var payload: [String: Any] = [
             "activeTrackId": activeTrackID,
+            "activeQueueIndex": activeQueueIndex,
             "playing": isPlaying,
             "progressSec": safeProg,
             "durationSec": safeDur,
             "volume": vol,
+            "desktopLyricsVisible": desktopLyricsOn,
+            "sleepTimerRemainingSec": sleepSec,
         ]
         if let activeArtURL {
             payload["activeArtworkUrl"] = activeArtURL
@@ -1671,9 +1818,10 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
         } else {
             payload["statusMessage"] = NSNull()
         }
-        if online.active, !online.domLyrics.isEmpty {
-            payload["lyrics"] = online.domLyrics
-            payload["lyricIndex"] = online.domLyricIndex
+        payload["lyricIndex"] = lIdx
+        if lyricsKey != lastSentLyricsKey {
+            lastSentLyricsKey = lyricsKey
+            payload["lyricCues"] = lyrics.cues(for: activeTrackID)
         }
 
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
@@ -1709,6 +1857,10 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
 
     /// Handles Mac media key fallback when no playback engine has started yet.
     func triggerNativeTransport(_ action: String) {
+        if selectedPlaylistId == "unified" {
+            if let first = unified.entries.first { unified.play(first.id) }
+            return
+        }
         switch action {
         case "togglePlay":
             if let first = currentOnlineQueue.first {
@@ -1745,7 +1897,10 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
         var firstOnlineOption: String? = nil
 
         for acc in accounts.accounts where acc.providerID != "local" {
-            let prefix = Self.providerDisplayPrefix(acc.providerID)
+            var prefix = Self.providerDisplayPrefix(acc.providerID)
+            if accounts.accounts.contains(where: { $0.providerID == acc.providerID && $0.id != acc.id }) {
+                prefix += " · " + (acc.nickname ?? acc.label)
+            }
             let imported = acc.importedSongs
             let hasAnyContent = !imported.isEmpty || !acc.playlists.isEmpty
             guard hasAnyContent else { continue }
@@ -1780,10 +1935,16 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
             "count": localTracks.count,
         ])
 
+        playlists.insert([
+            "value": "unified",
+            "label": "\(tr("统一歌单", "Unified Playlist")) · \(unified.entries.count)",
+            "count": unified.entries.count,
+        ], at: 0)
+
         // Upgrade legacy bare UUID homeMusicSource -> "all:<uuid>"
         if selectedPlaylistId.isEmpty {
             var saved = UserDefaults.standard.string(forKey: "homeMusicSource") ?? ""
-            if !saved.isEmpty && !saved.hasPrefix("all:") && !saved.hasPrefix("pl:") && saved != "local" {
+            if !saved.isEmpty && !saved.hasPrefix("all:") && !saved.hasPrefix("pl:") && saved != "local" && saved != "unified" {
                 saved = "all:\(saved)"
             }
             if playlists.contains(where: { ($0["value"] as? String) == saved }) {
@@ -1802,8 +1963,23 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
         var trackPayloads: [[String: Any]] = []
 
         let source = resolvedSourceSongs()
-        if selectedPlaylistId != "local", let selectedAccount = source.account {
-            let visibleOnline = Array(source.songs.prefix(500))
+        if selectedPlaylistId == "unified" {
+            for (idx, entry) in unified.entries.enumerated() {
+                let song = entry.song
+                let track = localTrackCache[song.id]
+                var item: [String: Any] = [
+                    "id": song.id, "rawId": song.id, "index": idx + 1,
+                    "source": entry.provider, "title": song.title, "artist": song.artist, "album": song.album,
+                    "durationSec": track?.duration ?? 0,
+                ]
+                if let account = entry.accountID { item["accountId"] = account.uuidString }
+                if track?.artwork != nil || apple.artworkData(for: song.id) != nil || online.artwork[song.id] != nil {
+                    item["artworkUrl"] = Self.artworkURLString(for: song.id)
+                }
+                trackPayloads.append(item)
+            }
+        } else if selectedPlaylistId != "local", let selectedAccount = source.account {
+            let visibleOnline = source.songs
             currentOnlineQueue = visibleOnline
             if ProcessInfo.processInfo.environment["MELT_TRACE_PLAY"] != nil {
                 let head = visibleOnline.prefix(6).map { $0.title }.joined(separator: " -> ")
@@ -1849,17 +2025,22 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
             }
         }
 
-        let qqAcc = accounts.accounts.first(where: { $0.providerID == "qq" && ($0.nickname != nil || !$0.importedSongs.isEmpty || !$0.playlists.isEmpty) })
+        func connectedAccount(_ provider: String) -> MusicAccount? {
+            guard let account = accounts.current(provider),
+                  account.nickname != nil || !account.songs.isEmpty || !account.playlists.isEmpty else { return nil }
+            return account
+        }
+        let qqAcc = connectedAccount("qq")
         let qqSongs = qqAcc?.importedSongs.count ?? 0
         let qqLists = qqAcc?.playlists.count ?? 0
         let qqConnected = qqAcc != nil
 
-        let neteaseAcc = accounts.accounts.first(where: { $0.providerID == "netease" && ($0.nickname != nil || !$0.importedSongs.isEmpty || !$0.playlists.isEmpty) })
+        let neteaseAcc = connectedAccount("netease")
         let neSongs = neteaseAcc?.importedSongs.count ?? 0
         let neLists = neteaseAcc?.playlists.count ?? 0
         let neteaseConnected = neteaseAcc != nil
 
-        let appleAcc = accounts.accounts.first(where: { $0.providerID == "apple" && ($0.nickname != nil || !$0.importedSongs.isEmpty || !$0.playlists.isEmpty) })
+        let appleAcc = connectedAccount("apple")
         let apSongs = appleAcc?.importedSongs.count ?? 0
         let apLists = appleAcc?.playlists.count ?? 0
         let appleConnected = appleAcc != nil
@@ -1945,9 +2126,15 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
         }
 
         let dark = currentAppearanceIsDark()
-        let audioInfo = CrystalAudioDevices.listOutputDevices()
+        if cachedAudioDevices.isEmpty {
+            cachedAudioDevices = CrystalAudioDevices.listOutputDevices().devices
+        }
         let selectedAudio = UserDefaults.standard.string(forKey: "audioOutputDeviceUID") ?? ""
-        let disk = schemeHandler.diskStats()
+        if Date().timeIntervalSince(lastDiskStatsAt) > 30 {
+            cachedDiskStats = schemeHandler.diskStats()
+            lastDiskStatsAt = Date()
+        }
+        let disk = cachedDiskStats
         let formattedSize = ByteCountFormatter.string(fromByteCount: disk.bytes, countStyle: .file)
         let cacheLabel = "\(formattedSize) · \(disk.files) \(tr("张高清封面", disk.files == 1 ? "cover" : "covers"))"
 
@@ -1955,9 +2142,11 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
             "language": MeltLocale.isEnglish ? "en" : "zh",
             "playlists": playlists,
             "selectedPlaylistId": selectedPlaylistId,
-            "hasRealTracks": (selectedPlaylistId == "local" ? !localTracks.isEmpty : source.isRealSelection),
+            "unifiedTrackIds": unified.entries.map(\.id),
+            "hasRealTracks": selectedPlaylistId == "unified" || (selectedPlaylistId == "local" ? !localTracks.isEmpty : source.isRealSelection),
             "tracks": trackPayloads,
             "activeTrackId": activeTrackID,
+            "activeQueueIndex": activeQueueIndex,
             "playing": isPlaying,
             "progressSec": prog.isFinite ? prog : 0,
             "durationSec": dur.isFinite ? dur : 0,
@@ -1969,7 +2158,7 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
             "appearanceMode": appearanceModeValue(),
             "cacheCount": disk.files,
             "cacheLabel": cacheLabel,
-            "audioDevices": audioInfo.devices,
+            "audioDevices": cachedAudioDevices,
             "selectedAudioDevice": selectedAudio,
             "crossfade": UserDefaults.standard.double(forKey: "crossfadeSeconds"),
             "dynamicAura": (UserDefaults.standard.object(forKey: "crystal.dynamicAura") as? Bool) ?? true,
@@ -2000,7 +2189,7 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
             "bgBlur": (UserDefaults.standard.object(forKey: "crystal.bgBlur") as? Double) ?? (LegacyMacPerf.isSimplifiedActive ? 4 : 18),
             "bgDim": (UserDefaults.standard.object(forKey: "crystal.bgDim") as? Double) ?? 55,
             "particleStyle": UserDefaults.standard.string(forKey: "crystal.particleStyle") ?? (LegacyMacPerf.isSimplifiedActive ? "off" : "starlight"),
-            "particleDensity": (UserDefaults.standard.object(forKey: "crystal.particleDensity") as? Double) ?? 1.0,
+            "particleDensity": (UserDefaults.standard.object(forKey: "crystal.particleDensity") as? Double) ?? 55.0,
             "particleSpeed": (UserDefaults.standard.object(forKey: "crystal.particleSpeed") as? Double) ?? 1.0,
             "particleAudioReactive": (UserDefaults.standard.object(forKey: "crystal.particleAudioReactive") as? Bool) ?? !LegacyMacPerf.isSimplifiedActive,
             "macOSMajorVersion": LegacyMacPerf.majorVersion,
@@ -2010,20 +2199,25 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
             "legacyPerfActive": LegacyMacPerf.isSimplifiedActive,
             "autoPauseOnDisconnect": (UserDefaults.standard.object(forKey: "crystal.autoPauseOnDisconnect") as? Bool) ?? true,
             "autoPauseOnSleep": (UserDefaults.standard.object(forKey: "crystal.autoPauseOnSleep") as? Bool) ?? true,
+            "showIsland": PlaybackIsland.shared.enabled,
+            "islandDisplays": PlaybackIsland.shared.settings,
             "showMenuBarStatus": (UserDefaults.standard.object(forKey: "crystal.showMenuBarStatus") as? Bool) ?? true,
             "trackpadSwipeEnabled": (UserDefaults.standard.object(forKey: "crystal.trackpadSwipeEnabled") as? Bool) ?? true,
             "pinchToTheater": (UserDefaults.standard.object(forKey: "crystal.pinchToTheater") as? Bool) ?? true,
             "skipInterval": (UserDefaults.standard.double(forKey: "crystal.skipInterval") >= 5 ? UserDefaults.standard.double(forKey: "crystal.skipInterval") : 15),
+            "desktopLyricsVisible": DesktopLyricsController.shared.isVisible,
+            "eqPreset": SoundLabEngine.shared.eqPreset,
+            "eqBands": SoundLabEngine.shared.eqBands,
+            "sleepTimerRemainingSec": SoundLabEngine.shared.sleepRemainingSec,
         ]
         if let statusMsg {
             payload["statusMessage"] = statusMsg
         } else {
             payload["statusMessage"] = NSNull()
         }
-        if online.active, !online.domLyrics.isEmpty {
-            payload["lyrics"] = online.domLyrics
-            payload["lyricIndex"] = online.domLyricIndex
-        }
+        let lyrics = LyricsEngine.shared
+        payload["lyricCues"] = lyrics.cues(for: activeTrackID)
+        payload["lyricIndex"] = lyrics.trackID == activeTrackID ? lyrics.activeIndex : -1
 
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8) else { return }
@@ -2210,10 +2404,15 @@ struct CrystalWebHostRoot: View {
             if online.webView != nil || online.preloadWebView != nil {
                 VStack(spacing: 0) {
                     if showOnlineSource {
-                        HStack {
-                            Text(tr("平台播放页（登录或确认后即可继续播放）", "Platform Player (Sign in or start playback here)"))
+                        HStack(spacing: 8) {
+                            Text(tr("平台播放页（支持点击「微信登录」扫码，或清除后重新登录）", "Platform Player (Supports WeChat QR sign-in)"))
                                 .font(.system(size: 12, weight: .semibold))
                             Spacer()
+                            Button(tr("切换微信登录 / 清除登录", "Switch Account / Clear Login")) {
+                                online.clearSessionAndReload()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                             Button(tr("收起", "Hide")) { online.showSource = false }
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.small)
@@ -2329,6 +2528,7 @@ private struct CrystalHostSyncModifier: ViewModifier {
                     weakBridge?.pushPlaybackTick(force: true)
                 }
                 CrystalDesktopCenter.shared.onAudioDevicesChanged = { [weak weakBridge] notice in
+                    weakBridge?.invalidateAudioDevicesCache()
                     weakBridge?.pushLibrarySync()
                     if let notice, !notice.isEmpty {
                         weakBridge?.pushNotice(notice)
@@ -2340,10 +2540,11 @@ private struct CrystalHostSyncModifier: ViewModifier {
                 weakBridge.onOpenService = onOpenService
                 weakBridge.onOpenApple = onOpenApple
                 weakBridge.onOpenVinyl3D = onOpenVinyl3D
+                PlaybackIsland.shared.playlist = weakBridge.unified
                 weakBridge.startObserving()
                 weakBridge.pushLibrarySync()
                 if let qq = accounts.current("qq"),
-                   qq.nickname != nil || !qq.playlists.isEmpty,
+                   qq.profileURL == nil, qq.nickname != nil || !qq.playlists.isEmpty,
                    (UserDefaults.standard.object(forKey: "serviceAutoSync.qq") as? Bool ?? true) {
                     Task {
                         _ = await QQMusicLocal.importIntoAsync(accountID: qq.id)

@@ -20,7 +20,8 @@ import WebKit
                 browser.load(URLRequest(url: url))
                 for _ in 0..<16 {
                     do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
-                    let script = "(() => { const clean = e => { const src = e.currentSrc || e.src || ''; return !/logo|favicon|icon|sprite|avatar|default|placeholder|loading/i.test(src + ' ' + (e.className || '')); }; const sq = [...document.images].filter(e => e.naturalWidth >= 300 && Math.abs(e.naturalWidth / e.naturalHeight - 1) < 0.15 && clean(e)); const e = document.querySelector('a[href*=\"/albumDetail/\"] img') || document.querySelector('.data__photo') || sq.sort((a,b)=>b.naturalWidth-a.naturalWidth)[0]; return e?.currentSrc || e?.src || ''; })()"
+                    let expectedPath = url.path
+                    let script = "(() => { if (!location.pathname.includes('\(expectedPath)')) return ''; const clean = e => { const src = e.currentSrc || e.src || ''; return !/logo|favicon|icon|sprite|avatar|default|placeholder|loading/i.test(src + ' ' + (e.className || '')); }; const e = document.querySelector('a[href*=\"/albumDetail/\"] img') || document.querySelector('.data__photo'); return (e && e.naturalWidth >= 150 && clean(e)) ? (e.currentSrc || e.src || '') : ''; })()"
                     if let raw = try? await browser.evaluateJavaScript(script) as? String,
                        let art = URL(string: raw), art.scheme == "https" {
                         OnlinePlayback.shared.cacheArtwork(art, for: song.id); break

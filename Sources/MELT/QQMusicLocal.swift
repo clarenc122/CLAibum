@@ -14,22 +14,24 @@ enum QQMusicLocal {
     /// Async non-blocking import into the QQ Music account.
     @discardableResult
     static func importIntoAsync(accountID: UUID) async -> Bool {
-        guard let db = databaseURL else { return false }
+        guard let target = MusicAccounts.shared.accounts.first(where: { $0.id == accountID && $0.providerID == "qq" && $0.profileURL == nil }),
+              let db = databaseURL else { return false }
         let data = await Task.detached(priority: .userInitiated) {
             query(db)
         }.value
         guard let data else { return false }
-        return parseAndApply(data: data)
+        return MusicAccounts.shared.matches(target) && parseAndApply(data: data, accountID: accountID)
     }
 
     /// Synchronous compatibility wrapper (for legacy SwiftUI Services view).
     @discardableResult
     static func importInto(accountID: UUID) -> Bool {
-        guard let db = databaseURL, let data = query(db) else { return false }
-        return parseAndApply(data: data)
+        guard let target = MusicAccounts.shared.accounts.first(where: { $0.id == accountID && $0.providerID == "qq" && $0.profileURL == nil }),
+              let db = databaseURL, let data = query(db) else { return false }
+        return MusicAccounts.shared.matches(target) && parseAndApply(data: data, accountID: accountID)
     }
 
-    private static func parseAndApply(data: Data) -> Bool {
+    private static func parseAndApply(data: Data, accountID: UUID) -> Bool {
         guard let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
               !rows.isEmpty else { return false }
 
@@ -98,8 +100,7 @@ enum QQMusicLocal {
             }
         }
 
-        MusicAccounts.shared.applyLocalQQ(playlists: playlists, songsByPlaylist: keyed, allSongs: all)
-        return true
+        return MusicAccounts.shared.applyLocalQQ(accountID: accountID, playlists: playlists, songsByPlaylist: keyed, allSongs: all)
     }
 
     nonisolated private static func query(_ db: URL) -> Data? {

@@ -10,6 +10,12 @@ final class OnlineWebView: WKWebView {
 
 @MainActor final class OnlinePlayback: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     static let shared = OnlinePlayback()
+    private let loadPage: (WKWebView, URLRequest) -> WKNavigation?
+
+    init(loadPage: @escaping (WKWebView, URLRequest) -> WKNavigation? = { $0.load($1) }) {
+        self.loadPage = loadPage
+        super.init()
+    }
     @Published var current: AccountSong?
     @Published var queue: [AccountSong] = []
     @Published var playing = false
@@ -17,7 +23,19 @@ final class OnlineWebView: WKWebView {
     @Published var progress = 0.0
     @Published var duration = 0.0
     @Published var message: String?
-    @Published var artwork: [String: URL] = (UserDefaults.standard.dictionary(forKey: "albumArtwork.v3") as? [String: String] ?? [:]).compactMapValues(URL.init(string:))
+    @Published var artwork: [String: URL] = {
+        // One-time migration from albumArtwork.v3 -> v4: discard previously corrupted
+        // cover mappings and stale disk-cached JPEGs so official albumMid covers repopulate cleanly.
+        if UserDefaults.standard.object(forKey: "albumArtwork.v3") != nil {
+            UserDefaults.standard.removeObject(forKey: "albumArtwork.v3")
+            if let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
+                let artDir = caches.appendingPathComponent("CrystalArtwork", isDirectory: true)
+                try? FileManager.default.removeItem(at: artDir)
+            }
+        }
+        let raw = UserDefaults.standard.dictionary(forKey: "albumArtwork.v4") as? [String: String] ?? [:]
+        return raw.compactMapValues(URL.init(string:))
+    }()
     private var artworkPersistTask: Task<Void, Never>?
 
     func cacheArtwork(_ url: URL, for id: String) {
@@ -28,12 +46,14 @@ final class OnlineWebView: WKWebView {
 
     func cacheArtworkBatch(_ map: [String: URL]) {
         guard !map.isEmpty else { return }
+        var next = artwork
         var changed = false
         for (id, url) in map where artwork[id] != url {
-            artwork[id] = url
+            next[id] = url
             changed = true
         }
         if changed {
+            artwork = next
             scheduleArtworkPersist()
         }
     }
@@ -43,7 +63,7 @@ final class OnlineWebView: WKWebView {
         artworkPersistTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled, let self else { return }
-            UserDefaults.standard.set(self.artwork.mapValues(\.absoluteString), forKey: "albumArtwork.v3")
+            UserDefaults.standard.set(self.artwork.mapValues(\.absoluteString), forKey: "albumArtwork.v4")
         }
     }
 
@@ -59,15 +79,28 @@ final class OnlineWebView: WKWebView {
     private var accountID: UUID?
     private var providerID = "qq"
     private var poll: Task<Void, Never>?
-    private var armTask: Task<Void, Never>?
     private var preloadSongID: String?
     private var preloadAccountID: UUID?
-    private var isSampling = false
+    private var preloadReady = false
+    private var preloadAttempt: UUID?
+    private var preloadPosition: Int?
+    private var sourceAccount: MusicAccount?
+    private var sampleID: UUID?
+    private var pendingNavigation: WKNavigation?
+    private var reconnectTask: Task<Void, Never>?
+    private var reconnects = 0
+    private var resumeOffset: Double?
+    private var lastMovingAt = Date()
+    private var lastClock = 0.0
+    private var clockHasMoved = false
+    private var needsReload = false
+    var currentAccountID: UUID? { accountID }
+    private var queuePosition = 0
+    private var observedClockRunning = false
     private var mediaSuspended = false
-    private var requestedPlay = false
-    private var detailTicks = 0
-    private var playAttempts = 0
-    private var lastPlayClickAt = Date.distantPast
+    private var documentID = UUID()
+    private var startPending = false
+    private var startIssued = false
     private weak var localPlayer: Player?
     private var playerStarted = false
     private var loadStartedAt = Date.distantPast
@@ -75,44 +108,115 @@ final class OnlineWebView: WKWebView {
     private var lastProgress = 0.0
     private var idleTicks = 0
     private var endHandledFor: String?
-    private var lastAutoAdvanceAt = Date.distantPast
     /// True between a user pause and the next explicit resume/selection.
     /// While set, auto-advance is hard-locked: a paused song can never slide
     /// into the next or previous track on its own.
     private var pausedByUser = false
     private var mediaToken = UUID().uuidString
+    // A seek invalidates old end events but must not cancel un-suspending the page.
+    private var resumeGeneration = UUID()
+    private var navigationCommitted = false
+    private var mismatchSince: Date?
+    private var correctedRow = false
+    private var mutedForWrongSong = false
+    private var oauthPopupWindow: NSWindow?
     private var seekLockUntil: Date = .distantPast
     private var seekTarget: Double = 0
-    var index: Int { queue.firstIndex(where: { $0.id == current?.id }) ?? 0 }
+    var index: Int {
+        if queue.indices.contains(queuePosition), queue[queuePosition].id == current?.id { return queuePosition }
+        return queue.firstIndex(where: { $0.id == current?.id }) ?? 0
+    }
 
-    func play(_ song: AccountSong, account: MusicAccount, local: Player, queue requested: [AccountSong]? = nil) {
+    /// Clears cookies/storage for the active platform account and reloads the
+    /// current track so the user can switch from QQ login to WeChat login cleanly.
+    func clearSessionAndReload() {
+        guard let view = webView else { return }
+        pause()
+        discardPreload()
+        let generation = selectionID
+        oauthPopupWindow?.close()
+        oauthPopupWindow = nil
+        let store = view.configuration.websiteDataStore
+        let accID = accountID
+        let song = current
+        let local = localPlayer
+        let q = queue
+        Task { @MainActor [weak self] in
+            await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+            guard let self, self.selectionID == generation, self.webView === view, self.pausedByUser else { return }
+            self.message = tr("已清除平台网页登录，请在下方选择「微信登录」扫码。", "Cleared platform session — sign in with WeChat below.")
+            if let song, let accID,
+               let account = MusicAccounts.shared.accounts.first(where: { $0.id == accID }),
+               let local {
+                self.play(song, account: account, local: local, queue: q, position: self.index)
+            } else {
+                view.load(URLRequest(url: URL(string: "https://y.qq.com/n/ryqq_v2/profile")!))
+            }
+        }
+    }
+
+    func play(_ song: AccountSong, account: MusicAccount, local: Player, queue requested: [AccountSong]? = nil, position: Int? = nil) {
         let provider = account.providerID
         guard provider == "qq" || provider == "netease" else {
             message = tr("主页播放功能尚未接入", "Homepage playback isn't wired up yet.")
             active = false; playing = false; loading = false
             return
         }
-        guard let url = playbackURL(for: song, provider: provider, autoplay: true) else {
+        guard let url = playbackURL(for: song, provider: provider) else {
             message = provider == "netease"
                 ? tr("无法识别这首歌的页面地址。", "Couldn't resolve that song's page.")
                 : tr("这个来源尚未接入主页播放。")
             return
         }
+        let canPromote = preloadReady && preloadSongID == song.id && preloadAccountID == account.id
+            && position == preloadPosition && sourceAccount?.profileURL == account.profileURL
+            && sourceAccount?.nickname == account.nickname && MusicAccounts.shared.matches(account)
+        let isUnusedView = sourceAccount == nil && accountID == account.id && webView != nil
+        sourceAccount = account
+        local.stepUnified = nil
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        reconnects = 0
+        resumeOffset = nil
+        needsReload = false
+        lastMovingAt = Date()
+        clockHasMoved = false
         providerID = provider
-        let fallbackQueue = account.importedSongs.isEmpty ? account.songs : account.importedSongs
-        Self.trace("play song=\(song.title) url=\(song.url) queue=\(requested?.count ?? account.importedSongs.count) reusedWebView=\(webView != nil)")
+        Self.trace("play song=\(song.title) url=\(song.url) queue=\(requested?.count ?? account.songs.count) reusedWebView=\(webView != nil)")
         local.pause(); localPlayer = local; active = true
-        queue = requested?.isEmpty == false ? requested! : fallbackQueue
+        if let requested, !requested.isEmpty { queue = requested }
+        else { queue = account.importedSongs }
+        if let position, queue.indices.contains(position), queue[position].id == song.id {
+            queuePosition = position
+        } else if let first = queue.firstIndex(where: { $0.id == song.id }) {
+            queuePosition = first
+        } else {
+            queue = [song]
+            queuePosition = 0
+        }
         current = song
         progress = 0; duration = 0; playing = false; loading = true
         domLyrics = []; domLyricIndex = -1
         message = provider == "netease" ? tr("正在连接网易云音乐…", "Connecting to NetEase Cloud Music…") : tr("正在连接 QQ 音乐…")
         pausedByUser = false
-        isSampling = false
-        requestedPlay = false; detailTicks = 0; playAttempts = 0; lastPlayClickAt = .distantPast; playerStarted = false; idleTicks = 0; lastProgress = 0; endHandledFor = nil
+        sampleID = nil
+        pendingNavigation = nil
+        seekLockUntil = .distantPast
+        seekTarget = 0
+        observedClockRunning = false
+        navigationCommitted = false
+        mismatchSince = nil
+        correctedRow = false
+        mutedForWrongSong = false
+        startIssued = false
+        startPending = false
+        playerStarted = false
+        idleTicks = 0
+        lastProgress = 0
+        endHandledFor = nil
         loadStartedAt = Date()
         selectionID = UUID(); mediaToken = selectionID.uuidString
-        poll?.cancel(); armTask?.cancel(); armTask = nil
+        poll?.cancel()
         snapshotSongID = nil; snapshotBody = nil
 
         let disarmOld = #"""
@@ -123,106 +227,63 @@ final class OnlineWebView: WKWebView {
           }
           for (const d of docs) {
             const w = d.defaultView;
-            if (w) { w.__meltAllowPlay = false; w.__meltToken = 'stale'; }
+            if (w) { w.__meltUserPaused = true; w.__meltAllowPlay = false; w.__meltToken = 'stale'; }
             const all = [...(((w && w.__meltMedia) || [])), ...d.querySelectorAll('audio,video')];
-            for (const e of all) { try { e.pause(); } catch (_) {} }
+            for (const e of all) { try { e.muted = true; e.pause(); } catch (_) {} }
           }
         })()
         """#
 
+        // A QQ player stores the old song list in sessionStorage. Reusing its tab
+        // also lets a delayed navigation or a late play() reach the new selection.
+        if !isUnusedView, let old = webView {
+            old.navigationDelegate = nil
+            old.uiDelegate = nil
+            old.stopLoading()
+            old.evaluateJavaScript(disarmOld, completionHandler: nil)
+            old.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+            old.pauseAllMediaPlayback(completionHandler: nil)
+            old.configuration.userContentController.removeScriptMessageHandler(forName: "meltMediaStarted")
+            old.configuration.userContentController.removeScriptMessageHandler(forName: "meltMediaEnded")
+        }
+
         // Fast path: promote the silently prewarmed next-track WebView (which is
         // already mounted in OnlineDeckSurface with real layout) so switching
         // tracks skips page download & hydration.
-        if preloadSongID == song.id, preloadAccountID == account.id, let readyView = preloadWebView {
-            let oldView = webView
+        if canPromote, let readyView = preloadWebView {
             preloadWebView = nil
             preloadSongID = nil
             preloadAccountID = nil
-            if let oldView {
-                oldView.stopLoading()
-                oldView.evaluateJavaScript(disarmOld, completionHandler: nil)
-                oldView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
-                oldView.pauseAllMediaPlayback(completionHandler: nil)
-                oldView.load(URLRequest(url: URL(string: "about:blank")!))
-            }
+            preloadPosition = nil
+            preloadReady = false
             webView = readyView
             accountID = account.id
-            mediaSuspended = false
-            let token = mediaToken
+            navigationCommitted = true
+            mediaSuspended = true
             let gen = selectionID
-            let stamp = """
-            (() => {
-              window.__meltToken = '\(token)';
-              for (const f of document.querySelectorAll('iframe')) {
-                try { if (f.contentWindow) f.contentWindow.__meltToken = '\(token)'; } catch (_) {}
-              }
-            })()
-            """
-            Self.trace("prewarm hit song=\(song.title) isLoading=\(readyView.isLoading)")
-            startPolling()
             Task { @MainActor [weak self, weak readyView] in
-                guard let self, let readyView,
-                      readyView === self.webView, self.selectionID == gen, !self.pausedByUser else { return }
-                await self.ensureMediaUnsuspended(readyView)
-                guard readyView === self.webView, self.selectionID == gen, !self.pausedByUser else { return }
-                _ = try? await readyView.evaluateJavaScript(stamp)
+                guard let self, let readyView, readyView === self.webView,
+                      self.selectionID == gen, !self.pausedByUser else { return }
                 await self.armMediaPlayback(readyView)
                 guard readyView === self.webView, self.selectionID == gen, !self.pausedByUser else { return }
-                if !readyView.isLoading {
-                    self.playAttempts += 1
-                    self.lastPlayClickAt = Date()
-                    _ = try? await readyView.evaluateJavaScript(self.activePlayScript)
-                    self.setVolume(self.volume)
-                }
+                self.setVolume(self.volume)
+                self.mediaSuspended = false
+                await self.ensureMediaUnsuspended(readyView)
+                guard readyView === self.webView, self.selectionID == gen, !self.pausedByUser else { return }
+                self.startPolling()
+                await self.requestStart(in: readyView)
+                guard readyView === self.webView, self.selectionID == gen, !self.pausedByUser else { return }
                 await self.sample()
             }
             return
         }
 
-        // Discard stale prewarm if queue/account changed so it can never promote a wrong track later.
-        if let stalePre = preloadWebView, preloadSongID != song.id {
-            let nextIdx = index + 1
-            let expectedNextID = queue.indices.contains(nextIdx) ? queue[nextIdx].id : nil
-            if preloadSongID != expectedNextID || preloadAccountID != account.id {
-                stalePre.stopLoading()
-                stalePre.pauseAllMediaPlayback(completionHandler: nil)
-                stalePre.load(URLRequest(url: URL(string: "about:blank")!))
-                preloadWebView = nil
-                preloadSongID = nil
-                preloadAccountID = nil
-            }
-        }
-
-        let createdFreshView: Bool
-        if accountID != account.id || webView == nil {
-            webView?.stopLoading()
-            webView?.setAllMediaPlaybackSuspended(true, completionHandler: nil)
-            webView?.pauseAllMediaPlayback(completionHandler: nil)
-            let view = makeWebView(for: account.id, allowInitialPlay: true)
-            webView = view; accountID = account.id
-            mediaSuspended = false
-            createdFreshView = true
-        } else {
-            createdFreshView = false
-        }
+        discardPreload()
+        if !isUnusedView { webView = makeWebView(for: account.id) }
         guard let activeView = webView else { return }
-        if !createdFreshView && activeView.url != nil {
-            activeView.stopLoading()
-            activeView.pauseAllMediaPlayback(completionHandler: nil)
-        }
-        if mediaSuspended {
-            mediaSuspended = false
-            let targetURL = url
-            let gen = selectionID
-            activeView.setAllMediaPlaybackSuspended(false) { [weak self, weak activeView] in
-                Task { @MainActor in
-                    guard let self, let activeView, activeView === self.webView, self.selectionID == gen else { return }
-                    activeView.load(URLRequest(url: targetURL))
-                }
-            }
-        } else {
-            activeView.load(URLRequest(url: url))
-        }
+        accountID = account.id
+        mediaSuspended = false
+        pendingNavigation = loadPage(activeView, URLRequest(url: url))
         startPolling()
     }
 
@@ -241,7 +302,9 @@ final class OnlineWebView: WKWebView {
     func retryCurrent(local: Player) {
         guard let song = current, let accID = accountID,
               let account = MusicAccounts.shared.accounts.first(where: { $0.id == accID }) else { return }
-        play(song, account: account, local: local, queue: queue)
+        let step = local.stepUnified
+        play(song, account: account, local: local, queue: queue, position: index)
+        local.stepUnified = step
     }
 
     var loadElapsedSeconds: TimeInterval {
@@ -254,13 +317,56 @@ final class OnlineWebView: WKWebView {
         // Playback is initiated only by a native play/skip gesture.
         configuration.mediaTypesRequiringUserActionForPlayback = []
         let initialAllow = allowInitialPlay ? "true" : "false"
+        let initialUserPaused = allowInitialPlay ? "false" : "true"
         let mediaHook = """
         (() => {
           if (window.__meltMediaHooked) return;
           window.__meltMediaHooked = true;
           if (typeof window.__meltAllowPlay === 'undefined') { window.__meltAllowPlay = \(initialAllow); }
+          if (typeof window.__meltUserPaused === 'undefined') { window.__meltUserPaused = \(initialUserPaused); }
         """ + #"""
+          // Only the playback pages get tab-local queue state. Keep the official
+          // WebKit account session intact, without erasing platform history.
+          if ((location.hostname === 'y.qq.com' && /\/(songDetail\/|player(?:\/|$))/.test(location.pathname)) ||
+              (location.hostname === 'music.163.com' && location.pathname === '/outchain/player')) {
+            try {
+              Object.defineProperty(window, 'localStorage', {value: window.sessionStorage});
+              window.__meltTabStorage = window.localStorage === window.sessionStorage;
+            } catch (_) {}
+          }
           const list = (window.__meltMedia = []);
+          // Same-origin frames share the active element. An old paused element,
+          // a background video, or a second player must never end our song.
+          const owner = (() => { try { return top.document ? top : window; } catch (_) { return window; } })();
+          window.__meltPrimary = (elements) => {
+            const audio = elements.filter(e => e && e.tagName === 'AUDIO');
+            const active = owner.__meltPlayingAudio;
+            if (active && audio.includes(active)) return active;
+            return audio.find(e => !e.paused && !e.ended)
+              || audio.find(e => e.readyState >= 1 && !e.ended)
+              || audio.find(e => e.currentSrc || e.src);
+          };
+          const rejectPlayback = el => {
+            if (window.__meltUserPaused || owner.__meltUserPaused || !window.__meltAllowPlay) return true;
+            if (el.tagName !== 'AUDIO') return false;
+            if (owner.__meltHold && el.__meltOriginalMute === undefined) {
+              el.__meltOriginalMute = el.muted;
+              el.muted = true;
+            }
+            const live = owner.__meltPlayingAudio;
+            return live && live !== el && !live.paused && !live.ended;
+          };
+          const notePlaying = (el) => {
+            if (rejectPlayback(el)) { el.pause(); return; }
+            if (el.tagName !== 'AUDIO' || window.__meltUserPaused || owner.__meltUserPaused) return;
+            const previous = owner.__meltPlayingAudio;
+            if (!previous || previous.paused || previous.ended) owner.__meltPlayingAudio = el;
+            owner.__meltStarted = true;
+            if (owner.__meltPlayingAudio === el && owner.__meltToken && owner.__meltNotified !== owner.__meltToken) {
+              owner.__meltNotified = owner.__meltToken;
+              try { window.webkit.messageHandlers.meltMediaStarted.postMessage(owner.__meltToken); } catch (_) {}
+            }
+          };
           const reg = (el) => {
             try {
               if (!el || typeof el !== 'object') return el;
@@ -268,42 +374,48 @@ final class OnlineWebView: WKWebView {
                 list.push(el);
                 if (list.length > 16) list.shift();
                 try {
-                  el.addEventListener('play', () => {
-                    if (!window.__meltAllowPlay) {
+                  el.addEventListener('timeupdate', () => {
+                    if (window.__meltUserPaused) {
                       try { el.pause(); } catch (_) {}
                     }
                   });
-                  el.addEventListener('ended', () => {
-                    // The platform page owns its own playlist and would
-                    // otherwise auto-advance to a different song. Freeze
-                    // every media element the moment ours ends; native
-                    // playback then loads the real next track.
-                    window.__meltAllowPlay = false;
-                    try { el.pause(); } catch (_) {}
-                    try {
-                      window.webkit.messageHandlers.meltMediaEnded.postMessage({ token: window.__meltToken || '' });
-                    } catch (_) {}
+                  el.addEventListener('play', () => {
+                    if (rejectPlayback(el)) {
+                      try { el.pause(); } catch (_) {}
+                    }
                   });
+                  el.addEventListener('playing', () => notePlaying(el));
+                  el.addEventListener('ended', () => {
+                    if (owner.__meltHold || owner.__meltPlayingAudio !== el || !el.ended || el.seeking ||
+                        owner.__meltUserPaused || !owner.__meltAllowPlay || !owner.__meltToken) return;
+                    const dur = el.duration, cur = el.currentTime;
+                    if (!Number.isFinite(dur) || dur <= 0 || !Number.isFinite(cur) || cur < dur - 0.25) return;
+                    // Freeze platform autoplay only after the selected audio actually ended.
+                    owner.__meltUserPaused = window.__meltUserPaused = true;
+                    owner.__meltAllowPlay = window.__meltAllowPlay = false;
+                    try {
+                      window.webkit.messageHandlers.meltMediaEnded.postMessage({
+                        token: owner.__meltToken, time: cur, duration: dur
+                      });
+                    } catch (_) {}
+                  }, true);
                 } catch (_) {}
               }
             } catch (_) {}
             return el;
           };
+          // Parser-created autoplay elements do not call the JS play() method.
+          document.addEventListener('playing', event => {
+            if (event.target?.tagName === 'AUDIO') notePlaying(reg(event.target));
+          }, true);
           const origPlay = HTMLMediaElement.prototype.play;
           HTMLMediaElement.prototype.play = function() {
             reg(this);
-            // Only a native arm may start audio. This is what keeps the
-            // platform's own queue from stealing the next track.
-            if (!window.__meltAllowPlay) {
+            if (rejectPlayback(this)) {
               try { this.pause(); } catch (_) {}
               return Promise.resolve();
             }
             return origPlay.apply(this, arguments);
-          };
-          const origLoad = HTMLMediaElement.prototype.load;
-          HTMLMediaElement.prototype.load = function() {
-            reg(this);
-            return origLoad.apply(this, arguments);
           };
           const OrigAudio = window.Audio;
           if (typeof OrigAudio === 'function') {
@@ -322,6 +434,7 @@ final class OnlineWebView: WKWebView {
             WKUserScript(source: mediaHook, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         )
         configuration.userContentController.add(self, name: "meltMediaEnded")
+        configuration.userContentController.add(self, name: "meltMediaStarted")
         let view = OnlineWebView(frame: NSRect(x: 0, y: 0, width: 960, height: 600), configuration: configuration)
         view.navigationDelegate = self; view.uiDelegate = self
         return view
@@ -336,44 +449,65 @@ final class OnlineWebView: WKWebView {
     }
 
     private func prewarmNextTrack() {
-        guard active, !loading, playing, !pausedByUser,
-              let accID = accountID,
-              providerID == "qq" || providerID == "netease" else { return }
-        let nextIndex = index + 1
-        guard queue.indices.contains(nextIndex) else { return }
-        let nextSong = queue[nextIndex]
-        guard nextSong.id != preloadSongID || preloadAccountID != accID || preloadWebView == nil else { return }
-        guard let url = playbackURL(for: nextSong, provider: providerID, autoplay: false) else { return }
-        let view: WKWebView
-        if let existing = preloadWebView, preloadAccountID == accID {
-            view = existing
-        } else {
-            preloadWebView?.stopLoading()
-            preloadWebView?.pauseAllMediaPlayback(completionHandler: nil)
-            view = makeWebView(for: accID, allowInitialPlay: false)
-            preloadWebView = view
+        guard active, playing, !pausedByUser, duration > 2, !shuffle, !showSource,
+              preloadAttempt != selectionID, localPlayer?.stepUnified == nil,
+              let id = accountID, let sourceAccount, MusicAccounts.shared.matches(sourceAccount),
+              queue.indices.contains(index + 1) else { return }
+        let next = queue[index + 1]
+        guard next.id != current?.id,
+              let url = playbackURL(for: next, provider: providerID),
+              url.scheme == "https", ["music.163.com", "y.qq.com"].contains(url.host) else { return }
+        preloadAttempt = selectionID
+        let view = makeWebView(for: id, allowInitialPlay: false)
+        preloadSongID = next.id
+        preloadAccountID = id
+        preloadPosition = index + 1
+        preloadReady = false
+        preloadWebView = view
+        view.setAllMediaPlaybackSuspended(true) { [weak self, weak view] in
+            guard let self, let view, self.preloadWebView === view else { return }
+            _ = self.loadPage(view, URLRequest(url: url))
         }
-        preloadSongID = nextSong.id
-        preloadAccountID = accID
-        // Do NOT call setAllMediaPlaybackSuspended(true) on the prewarm view:
-        // mediaHook's __meltAllowPlay gate already keeps it completely silent,
-        // and avoiding suspend/unsuspend prevents WebKit from dropping play().
+    }
+
+    private func discardPreload() {
+        preloadReady = false
+        preloadSongID = nil
+        preloadPosition = nil
+        preloadAccountID = nil
+        guard let view = preloadWebView else { return }
+        preloadWebView = nil
+        view.navigationDelegate = nil
+        view.uiDelegate = nil
+        view.stopLoading()
         view.pauseAllMediaPlayback(completionHandler: nil)
-        view.load(URLRequest(url: url))
-        Self.trace("prewarm start next=\(nextSong.title)")
     }
 
     private static func isAllowedPlatformHost(_ host: String?) -> Bool {
         guard let h = host?.lowercased(), !h.isEmpty else { return false }
         return h == "y.qq.com" || h.hasSuffix(".y.qq.com")
+            || h == "qq.com" || h.hasSuffix(".qq.com")
+            || h == "weixin.qq.com" || h.hasSuffix(".weixin.qq.com")
             || h == "music.163.com" || h.hasSuffix(".music.163.com")
     }
 
-    private func playbackURL(for song: AccountSong, provider: String, autoplay: Bool) -> URL? {
+    private static func isOAuthPopupHost(_ host: String?) -> Bool {
+        guard let h = host?.lowercased(), !h.isEmpty else { return false }
+        return h.contains("weixin.qq.com")
+            || h.contains("ptlogin2.qq.com")
+            || h.contains("graph.qq.com")
+            || h.contains("open.weixin")
+    }
+
+    func canPlay(_ song: AccountSong, from provider: String) -> Bool {
+        ["qq", "netease"].contains(provider) && playbackURL(for: song, provider: provider) != nil
+    }
+
+    private func playbackURL(for song: AccountSong, provider: String) -> URL? {
         if provider == "netease" {
             guard let songID = Self.neteaseSongID(song.url) else { return nil }
-            let autoFlag = autoplay ? 1 : 0
-            return URL(string: "https://music.163.com/outchain/player?type=2&id=\(songID)&auto=\(autoFlag)&height=66")
+            // requestStart is the sole initiator on both cold and preloaded pages.
+            return URL(string: "https://music.163.com/outchain/player?type=2&id=\(songID)&auto=0&height=66")
         }
         let trimmed = song.url.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalized = trimmed.hasPrefix("http://") ? "https://" + trimmed.dropFirst(7) : trimmed
@@ -391,23 +525,34 @@ final class OnlineWebView: WKWebView {
                     && (self?.progress ?? 0) >= (self?.duration ?? 0) - 2
                 let isLoading = self?.loading == true
                 let interval: Duration = isLoading
-                    ? .milliseconds(150)
+                    ? .milliseconds(180)
                     : ((self?.playing == true)
-                        ? (nearEnd ? .milliseconds(180) : .milliseconds(750))
-                        : .milliseconds(450))
+                        ? (nearEnd ? .milliseconds(180) : .milliseconds(500))
+                        : .milliseconds(500))
                 try? await Task.sleep(for: interval)
                 guard !Task.isCancelled, let self else { return }
                 await self.sample()
+                guard !Task.isCancelled, self.active, !self.pausedByUser else { continue }
+                if self.playing, self.clockHasMoved, self.reconnectTask == nil,
+                   Date().timeIntervalSince(self.lastMovingAt) > 9, self.endHandledFor == nil {
+                    self.reconnect()
+                }
             }
         }
     }
 
     func skip(_ delta: Int, local: Player, automatic: Bool = false) {
+        if !automatic, local.stepUnified?(delta) == true { return }
         guard !queue.isEmpty, let id = accountID,
               let account = MusicAccounts.shared.accounts.first(where: { $0.id == id }) else { return }
         // Hard rule: next/previous are always the literal neighbours in the
         // current queue. No shuffle branch, no wrap-around and no jump to a
         // platform recommendation. Manual and automatic use the same path.
+        guard let sourceAccount, MusicAccounts.shared.matches(sourceAccount) else {
+            discardPreload()
+            message = tr("账号已更改，请重新选择歌曲。", "Account changed. Select a track again.")
+            return
+        }
         let targetIndex = index + delta
         Self.trace("skip delta=\(delta) auto=\(automatic) index=\(index) current=\(current?.title ?? "-") target=\(queue.indices.contains(targetIndex) ? queue[targetIndex].title : "OUT") head=\(queue.prefix(3).map { $0.title }.joined(separator: " | "))")
         guard queue.indices.contains(targetIndex) else {
@@ -417,18 +562,21 @@ final class OnlineWebView: WKWebView {
             }
             return
         }
-        play(queue[targetIndex], account: account, local: local, queue: queue)
+        play(queue[targetIndex], account: account, local: local, queue: queue, position: targetIndex)
     }
 
     func select(_ index: Int, local: Player) {
-        guard queue.indices.contains(index), let id = accountID, let account = MusicAccounts.shared.accounts.first(where: { $0.id == id }) else { return }
-        play(queue[index], account: account, local: local, queue: queue)
+        guard queue.indices.contains(index), let sourceAccount, MusicAccounts.shared.matches(sourceAccount),
+              let id = accountID, let account = MusicAccounts.shared.accounts.first(where: { $0.id == id }) else { return }
+        play(queue[index], account: account, local: local, queue: queue, position: index)
     }
 
     func pause() {
+        reconnectTask?.cancel()
+        reconnectTask = nil
         pausedByUser = true
-        armTask?.cancel()
-        armTask = nil
+        sampleID = nil
+        loading = false
         // Suspend WebKit media playback at the exact current timestamp (covers
         // cross-origin iframes, detached Audio objects, and Web Audio contexts)
         // and also pause accessible media elements in JS.
@@ -440,18 +588,23 @@ final class OnlineWebView: WKWebView {
           }
           for (const d of docs) {
             const w = d.defaultView;
-            if (w) w.__meltAllowPlay = false;
+            if (w) { w.__meltUserPaused = true; w.__meltAllowPlay = false; }
             const all = [...(((w && w.__meltMedia) || [])), ...d.querySelectorAll('audio,video')];
             for (const e of all) { try { e.pause(); } catch (_) {} }
           }
         })()
         """#
+        poll?.cancel()
         if let view = webView {
-            mediaSuspended = true
-            view.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+            // Pause the element before freezing the page, so WebKit does not
+            // remember it as playing while a pending seek is completing.
             view.evaluateJavaScript(freeze, completionHandler: nil)
             if providerID == "netease" {
                 view.evaluateJavaScript(Self.neteasePauseScript, completionHandler: nil)
+            }
+            if !mediaSuspended {
+                mediaSuspended = true
+                view.setAllMediaPlaybackSuspended(true, completionHandler: nil)
             }
         }
         playing = false
@@ -464,14 +617,7 @@ final class OnlineWebView: WKWebView {
         if let view = webView {
             view.pauseAllMediaPlayback(completionHandler: nil)
         }
-        if let pre = preloadWebView {
-            pre.setAllMediaPlaybackSuspended(true, completionHandler: nil)
-            pre.pauseAllMediaPlayback(completionHandler: nil)
-            pre.load(URLRequest(url: URL(string: "about:blank")!))
-        }
-        preloadWebView = nil
-        preloadSongID = nil
-        preloadAccountID = nil
+        discardPreload()
         loading = false
         active = false
     }
@@ -482,37 +628,58 @@ final class OnlineWebView: WKWebView {
 
     func toggle() {
         guard let webView else { return }
-        if playing {
+        if playing || (loading && !pausedByUser) {
             pause()
             return
         }
-        // Immediately unsuspend & resume the exact same media element at the exact paused clock.
+        if needsReload {
+            pausedByUser = false
+            reconnects = 0
+            startPolling()
+            reconnect()
+            return
+        }
+        lastMovingAt = Date()
+        if endHandledFor != nil, let localPlayer {
+            retryCurrent(local: localPlayer)
+            return
+        }
+        // A pending pause invalidates in-flight probes and end messages.
+        let generation = selectionID
+        mediaToken = UUID().uuidString
+        resumeGeneration = UUID()
+        let resumeToken = resumeGeneration
+        sampleID = nil
         pausedByUser = false
-        playing = true
-        let resumeAt = (duration > 0 && progress >= duration - 0.1) ? 0 : progress
+        startPolling()
+        loading = true
+        let resumeAt = progress
         // Lock the visible clock to the point we are resuming so no stale poll
         // tick can mistake the tail of the song for a natural end.
         progress = resumeAt
         seekTarget = resumeAt
         seekLockUntil = Date().addingTimeInterval(1.5)
-        let script = Self.resumeScript(at: resumeAt)
-        Task {
+        let script = Self.resumeScript
+        Task { @MainActor [weak self, weak webView] in
+            guard let self, let webView else { return }
+            @MainActor func valid() -> Bool {
+                self.active && !self.pausedByUser && webView === self.webView &&
+                    self.selectionID == generation && self.resumeGeneration == resumeToken
+            }
+            guard valid() else { return }
             self.mediaSuspended = false
             await self.ensureMediaUnsuspended(webView)
-            guard !self.pausedByUser else { return }
+            guard valid() else { return }
             await self.armMediaPlayback(webView)
-            guard !self.pausedByUser else { return }
-            var played = (try? await webView.evaluateJavaScript(script)) as? Bool ?? false
-            if !played && !self.pausedByUser {
-                try? await Task.sleep(nanoseconds: 140_000_000)
-                guard !self.pausedByUser else { return }
-                await self.armMediaPlayback(webView)
-                played = (try? await webView.evaluateJavaScript(script)) as? Bool ?? false
-            }
-            if !played && !self.pausedByUser {
-                self.playing = false
-                self.message = tr("当前播放器还没有可恢复的音频，请打开播放页查看。", "The player has no resumable audio yet — open the playback page for details.")
-            }
+            guard valid() else { return }
+            let played = (try? await webView.evaluateJavaScript(script)) as? Bool ?? false
+            guard valid() else { return }
+            if !played { self.playing = false; self.loading = true }
+            await self.sample()
+            guard played, valid() else { return }
+            try? await Task.sleep(for: .milliseconds(550))
+            guard valid(), !Task.isCancelled else { return }
+            _ = try? await webView.evaluateJavaScript(Self.recoverStalledResumeScript)
         }
     }
 
@@ -541,9 +708,16 @@ final class OnlineWebView: WKWebView {
     func seek(_ value: Double) {
         guard value.isFinite else { return }
         let target = duration > 0 ? min(duration, max(0, value)) : max(0, value)
+        lastMovingAt = Date()
+        if needsReload || resumeOffset != nil { resumeOffset = target }
         let knownDuration = duration > 0 ? duration : 0
         // Paint the thumb and clocks immediately; lock briefly so stale polling
         // ticks cannot snap progress backward while WebKit seeks.
+        sampleID = nil
+        mediaToken = UUID().uuidString
+        observedClockRunning = false
+        lastProgress = target
+        if target < duration { endHandledFor = nil }
         seekTarget = target
         seekLockUntil = Date().addingTimeInterval(2.5)
         progress = target
@@ -551,6 +725,7 @@ final class OnlineWebView: WKWebView {
         (() => {
           const target = \(target);
           const knownDuration = \(knownDuration);
+          window.__meltToken = '\(mediaToken)';
           const docs = [document];
           for (const frame of document.querySelectorAll('iframe')) {
             try { if (frame.contentDocument) docs.push(frame.contentDocument) } catch (_) {}
@@ -564,13 +739,9 @@ final class OnlineWebView: WKWebView {
               if (el && !seen.has(el)) { seen.add(el); candidates.push(el); }
             }
           }
-          candidates.sort((a, b) => {
-            const aScore = ((Number.isFinite(a.duration) && a.duration > 0) ? 4 : 0) + (!a.paused ? 2 : 0) + (a.readyState >= 1 ? 1 : 0);
-            const bScore = ((Number.isFinite(b.duration) && b.duration > 0) ? 4 : 0) + (!b.paused ? 2 : 0) + (b.readyState >= 1 ? 1 : 0);
-            return bScore - aScore;
-          });
           let seekedMedia = false;
-          for (const e of candidates) {
+          const e = window.__meltPrimary?.(candidates);
+          if (e) {
             if (Number.isFinite(e.duration) && e.duration > 0 && e.readyState >= 1) {
               const d = e.duration;
               const clamped = Math.min(Math.max(0, target), Math.max(0, d - 0.1));
@@ -611,25 +782,57 @@ final class OnlineWebView: WKWebView {
     /// platform's very first audio.play() is NEVER blocked waiting for slow
     /// images/trackers in didFinish.
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        let activeView = webView === self.webView
-        let token = activeView ? mediaToken : "preload"
-        let allowFlag = (activeView && active && !pausedByUser) ? "true" : "false"
+        if webView === preloadWebView {
+            preloadReady = false
+            guard let position = preloadPosition, queue.indices.contains(position),
+                  let target = playbackURL(for: queue[position], provider: providerID),
+                  let url = webView.url, url.host == target.host, url.path == target.path,
+                  providerID != "netease" || url.query == target.query else { discardPreload(); return }
+            webView.evaluateJavaScript("window.__meltTabStorage === true") { [weak self, weak webView] result, _ in
+                guard let self, let webView, webView === self.preloadWebView, webView.url == url else { return }
+                if result as? Bool == true { self.preloadReady = true }
+                else { self.discardPreload() }
+            }
+            return
+        }
+        guard webView === self.webView else { return }
+        if let pendingNavigation, pendingNavigation !== navigation { return }
+        pendingNavigation = nil
+        if let url = webView.url, url.absoluteString != "about:blank" {
+            // A detail page may hand off to a separate player document.
+            documentID = UUID()
+            mediaToken = UUID().uuidString
+            mismatchSince = nil
+            mutedForWrongSong = false
+            sampleID = nil
+            startIssued = false
+            startPending = false
+            navigationCommitted = true
+        }
+        let token = mediaToken
+        let allowFlag = (active && !pausedByUser) ? "true" : "false"
+        let userPausedFlag = (active && !pausedByUser) ? "false" : "true"
+        let expectedTitleJSON = (try? JSONEncoder().encode(current?.title ?? "")).flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
         let stamp = """
         (() => {
           window.__meltToken = '\(token)';
           window.__meltAllowPlay = \(allowFlag);
+          window.__meltUserPaused = \(userPausedFlag);
+          window.__meltExpectedTitle = \(expectedTitleJSON);
           for (const f of document.querySelectorAll('iframe')) {
             try {
               if (f.contentWindow) {
                 f.contentWindow.__meltToken = '\(token)';
                 f.contentWindow.__meltAllowPlay = \(allowFlag);
+                f.contentWindow.__meltUserPaused = \(userPausedFlag);
+                f.contentWindow.__meltExpectedTitle = \(expectedTitleJSON);
               }
             } catch (_) {}
           }
         })()
         """
         webView.evaluateJavaScript(stamp) { _, _ in }
-        if activeView && active && !pausedByUser {
+        if active && !pausedByUser {
             let gen = selectionID
             Task { @MainActor [weak self, weak webView] in
                 guard let self, let webView,
@@ -640,28 +843,11 @@ final class OnlineWebView: WKWebView {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        let activeView = webView === self.webView
-        let token = activeView ? mediaToken : "preload"
-        let allowFlag = (activeView && active && !pausedByUser) ? "true" : "false"
-        let stamp = """
-        (() => {
-          window.__meltToken = '\(token)';
-          window.__meltAllowPlay = \(allowFlag);
-          for (const f of document.querySelectorAll('iframe')) {
-            try {
-              if (f.contentWindow) {
-                f.contentWindow.__meltToken = '\(token)';
-                f.contentWindow.__meltAllowPlay = \(allowFlag);
-              }
-            } catch (_) {}
-          }
-        })()
-        """
-        webView.evaluateJavaScript(stamp) { _, _ in }
-        if !activeView {
+        guard webView === self.webView else {
             webView.pauseAllMediaPlayback(completionHandler: nil)
             return
         }
+        guard navigationCommitted, pendingNavigation == nil else { return }
         // Page finished loading: immediately arm & probe so we don't sit idle
         // waiting for the next polling interval.
         guard active, !pausedByUser else { return }
@@ -675,67 +861,217 @@ final class OnlineWebView: WKWebView {
         }
     }
 
-    nonisolated func userContentController(_ userContentController: WKUserContentController,
+    func userContentController(_ userContentController: WKUserContentController,
                                            didReceive message: WKScriptMessage) {
+        if message.name == "meltMediaStarted" {
+            guard let view = message.webView, view === webView, let token = message.body as? String,
+                  token == mediaToken, !pausedByUser, active, navigationCommitted else { return }
+            // Sample the real clock after the first audio frames, without waiting for the UI timer.
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(40))
+                guard let self, token == self.mediaToken, !self.pausedByUser else { return }
+                await self.sample()
+            }
+            return
+        }
         guard message.name == "meltMediaEnded" else { return }
-        let token = (message.body as? [String: Any])?["token"] as? String ?? ""
-        let senderView = message.webView
-        Task { @MainActor [weak self, weak senderView] in
-            guard let self, let senderView, senderView === self.webView else { return }
-            self.handleMediaEnded(token: token)
+        let body = message.body as? [String: Any]
+        let token = body?["token"] as? String ?? ""
+        let reportedTime = (body?["time"] as? NSNumber)?.doubleValue ?? 0
+        let reportedDuration = (body?["duration"] as? NSNumber)?.doubleValue ?? 0
+        guard let senderView = message.webView, senderView === webView else { return }
+        handleMediaEnded(token: token, reportedTime: reportedTime, reportedDuration: reportedDuration)
+    }
+
+    private func handleMediaEnded(token: String, reportedTime: Double, reportedDuration: Double) {
+        guard active, navigationCommitted, token == mediaToken,
+              reportedDuration.isFinite, reportedDuration > 0, reportedTime.isFinite,
+              reportedTime >= reportedDuration - 0.25, !mutedForWrongSong else { return }
+        finishCurrent()
+    }
+
+    // One commit point shared by the WebKit event and both provider probes.
+    // A page clock is rounded. It may read 0:00 for a whole second while audio plays.
+    private func finishCurrent() {
+        guard active, let song = current, !pausedByUser, endHandledFor == nil,
+              let localPlayer else { return }
+        endHandledFor = song.id
+        playing = false
+        loading = false
+        progress = duration
+        if localPlayer.shouldStopOnAutomaticTrackEnd?() == true { pause(); return }
+        if localPlayer.stepUnified?(1) == true { return }
+        if !queue.indices.contains(index + 1) {
+            pause()
+            return
+        }
+        skip(1, local: localPlayer, automatic: true)
+        if endHandledFor != nil { pause() } // unavailable account or invalid successor
+    }
+
+    private func checkEnd(_ snapshot: [String: Any], time: Double, length: Double, running: Bool) -> Bool {
+        guard !pausedByUser, length.isFinite, length > 0, time.isFinite else { return false }
+        if running, time > 0, time < length {
+            observedClockRunning = true
+            if !clockHasMoved || abs(time - lastClock) > 0.01 {
+                lastClock = time
+                lastMovingAt = Date()
+                clockHasMoved = true
+            }
+        }
+        let hasAudio = snapshot["hasAudio"] as? Bool == true
+        let atEnd = hasAudio
+            ? snapshot["ended"] as? Bool == true && time >= length - 0.25
+            : observedClockRunning && !running && time >= length && Date() >= seekLockUntil
+        guard atEnd, !running else { return false }
+        finishCurrent()
+        return true
+    }
+
+    // Recovery stays on this selection. Never skip a failed track, and never
+    // retry a login, entitlement or certificate failure as a network outage.
+    private func recoverNetworkError(_ error: Error) -> Bool {
+        guard let reason = error as? URLError,
+              [.timedOut, .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost,
+               .cannotFindHost, .dnsLookupFailed].contains(reason.code) else { return false }
+        reconnect()
+        return true
+    }
+
+    private func reconnect() {
+        guard active, !pausedByUser, endHandledFor == nil, reconnectTask == nil,
+              let view = webView, let song = current,
+              let url = playbackURL(for: song, provider: providerID) else { return }
+        let generation = selectionID
+        resumeOffset = resumeOffset ?? max(0, progress)
+        needsReload = true
+        sampleID = nil
+        navigationCommitted = false
+        mediaToken = UUID().uuidString
+        playing = false
+        view.pauseAllMediaPlayback(completionHandler: nil)
+        guard reconnects < 2 else {
+            loading = false
+            message = tr("连接中断。按播放从原处重试。", "Connection lost. Press Play to retry here.")
+            return
+        }
+        reconnects += 1
+        loading = true
+        message = tr("正在恢复当前歌曲…", "Reconnecting to this track…")
+        reconnectTask = Task { @MainActor [weak self, weak view] in
+            guard let self, let view else { return }
+            try? await Task.sleep(for: .milliseconds(self.reconnects == 1 ? 750 : 2200))
+            guard !Task.isCancelled, self.selectionID == generation, !self.pausedByUser, self.active else { return }
+            if self.mediaSuspended {
+                self.mediaSuspended = false
+                await self.ensureMediaUnsuspended(view)
+            }
+            guard !Task.isCancelled, self.selectionID == generation, !self.pausedByUser, self.active else { return }
+            self.reconnectTask = nil
+            self.needsReload = false
+            self.playerStarted = false
+            self.clockHasMoved = false
+            self.observedClockRunning = false
+            self.startIssued = false
+            self.startPending = false
+            self.idleTicks = 0
+            self.lastProgress = 0
+            self.loadStartedAt = Date()
+            self.pendingNavigation = self.loadPage(view, URLRequest(url: url))
         }
     }
 
-    private func handleMediaEnded(token: String) {
-        guard let song = current, !pausedByUser, endHandledFor != song.id else { return }
-        guard token != "stale", token != "preload", token.isEmpty || token == mediaToken else { return }
-        let settled = Date().timeIntervalSince(loadStartedAt) > 2.0
-        guard settled, max(lastProgress, progress) > 0.5 else { return }
-        endHandledFor = song.id
-        playing = false
-        autoAdvance(local: localPlayer)
+    private func restorePosition(_ snapshot: [String: Any], length: Double) -> Bool {
+        guard let target = resumeOffset, length.isFinite, length > 0,
+              snapshot["hasAudio"] as? Bool == true else { return false }
+        resumeOffset = nil
+        guard target > 0 else { return false }
+        duration = length
+        seek(min(target, max(0, length - 0.1)))
+        return true
     }
+
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         if webView === self.preloadWebView {
-            preloadWebView = nil; preloadSongID = nil; preloadAccountID = nil
+            discardPreload()
             return
         }
-        guard webView === self.webView else { return }
+        guard webView === self.webView, pendingNavigation == nil || pendingNavigation === navigation else { return }
         if (error as NSError).code != NSURLErrorCancelled {
+            pendingNavigation = nil
+            if recoverNetworkError(error) { return }
             loading = false
             message = tr("连接失败，请展开播放页重试。", "Connection failed — open the player to retry.")
         }
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         if webView === self.preloadWebView {
-            preloadWebView = nil; preloadSongID = nil; preloadAccountID = nil
+            discardPreload()
             return
         }
-        guard webView === self.webView else { return }
+        guard webView === self.webView, pendingNavigation == nil || pendingNavigation === navigation else { return }
         if (error as NSError).code != NSURLErrorCancelled {
+            pendingNavigation = nil
+            if recoverNetworkError(error) { return }
             loading = false
             message = tr("页面加载中断，请展开播放页或点击重试。", "Page load interrupted — open the player or retry.")
         }
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         if webView === self.preloadWebView {
-            preloadWebView = nil; preloadSongID = nil; preloadAccountID = nil
+            discardPreload()
             return
         }
         guard webView === self.webView else { return }
-        loading = false; playing = false
-        message = tr("平台播放进程已停止，请点击重试或重新选择歌曲。", "Playback process stopped — retry or pick a track again.")
+        guard active else { return }
+        needsReload = true
+        if !pausedByUser { reconnect() }
     }
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if let url = navigationAction.request.url,
-           (url.scheme == "https" || url.scheme == "http"),
-           Self.isAllowedPlatformHost(url.host) {
-            webView.load(navigationAction.request)
+        guard webView === self.webView, active, !pausedByUser, let url = navigationAction.request.url,
+              (url.scheme == "https" || url.scheme == "http"),
+              Self.isAllowedPlatformHost(url.host) else { return nil }
+        if Self.isOAuthPopupHost(url.host) {
+            // Open WeChat / QQ OAuth QR login in a real popup window so window.opener
+            // stays intact and the WeChat login callback writes cookies cleanly.
+            let popup = WKWebView(frame: NSRect(x: 0, y: 0, width: 520, height: 640), configuration: configuration)
+            popup.navigationDelegate = self
+            popup.uiDelegate = self
+            let win = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 520, height: 640),
+                styleMask: [.titled, .closable, .resizable],
+                backing: .buffered,
+                defer: false
+            )
+            win.title = tr("微信 / 平台扫码登录", "Platform Sign-In")
+            win.isReleasedWhenClosed = false
+            win.contentView = popup
+            win.center()
+            win.makeKeyAndOrderFront(nil)
+            oauthPopupWindow?.close()
+            oauthPopupWindow = win
+            return popup
         }
+        webView.load(navigationAction.request)
         return nil
+    }
+    func webViewDidClose(_ webView: WKWebView) {
+        if webView !== self.webView && webView !== self.preloadWebView {
+            oauthPopupWindow?.close()
+            oauthPopupWindow = nil
+        }
     }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
         guard let url = action.request.url, ["https", "about", "blob"].contains(url.scheme ?? "") else { decisionHandler(.cancel); return }
+        if webView === self.webView, action.targetFrame?.isMainFrame == true, !showSource,
+           let song = current, let target = playbackURL(for: song, provider: providerID) {
+            if url.path.contains("/songDetail/"), url.lastPathComponent != target.lastPathComponent {
+                decisionHandler(.cancel); return
+            }
+            if url.host == "music.163.com", url.path == "/outchain/player", Self.neteaseSongID(url.absoluteString) != Self.neteaseSongID(target.absoluteString) {
+                decisionHandler(.cancel); return
+            }
+        }
         decisionHandler(.allow)
     }
 
@@ -774,19 +1110,25 @@ final class OnlineWebView: WKWebView {
     }
 
     private func sample() async {
-        guard !isSampling, let webView, let song = current, active else { return }
-        isSampling = true
-        defer { isSampling = false }
-        if providerID == "netease" { await sampleNetease(webView, song); return }
-        let generation = selectionID
+        guard sampleID == nil, !pausedByUser, endHandledFor == nil, let webView, let song = current, active else { return }
+        guard navigationCommitted, let curURL = webView.url, curURL.absoluteString != "about:blank" else { return }
+        let probe = UUID()
+        sampleID = probe
+        defer { if sampleID == probe { sampleID = nil } }
+        if providerID == "netease" { await sampleNetease(webView, song, probe: probe); return }
         do {
             let script = snapshotScript(for: song)
-            guard let result = try await webView.evaluateJavaScript(script) as? [String: Any], generation == selectionID else { return }
+            guard let result = try await webView.evaluateJavaScript(script) as? [String: Any], sampleID == probe else { return }
             Self.trace("tick path=\(webView.url?.path ?? "-") matches=\(result["matches"] ?? "nil") ready=\(result["ready"] ?? "nil") time=\(result["time"] ?? "nil") dur=\(result["duration"] ?? "nil") playing=\(result["playing"] ?? "nil") msg=\(message ?? "-")")
-            if let raw = result["artwork"] as? String, let url = URL(string: raw), url.scheme == "https" { cacheArtwork(url, for: song.id) }
+            if restorePosition(result, length: result["duration"] as? Double ?? 0) { return }
+            if artwork[song.id] == nil,
+               (result["matches"] as? Bool) == true,
+               let raw = result["artwork"] as? String,
+               let url = URL(string: raw), url.scheme == "https" {
+                cacheArtwork(url, for: song.id)
+            }
             let path = webView.url?.path ?? ""
             if path.contains("/songDetail/") {
-                detailTicks += 1
                 // The detail page often paints a login-like gate before the
                 // player is ready; never block on it or flash a false notice.
                 
@@ -798,50 +1140,30 @@ final class OnlineWebView: WKWebView {
                 // track playing under the surface leaves the UI frozen.
                 let mediaTime = result["time"] as? Double ?? 0
                 let mediaDuration = result["duration"] as? Double ?? 0
-                let settled = Date().timeIntervalSince(loadStartedAt) > 2.0
                 if mediaDuration > 0 {
-                    duration = mediaDuration
+                    if duration != mediaDuration { duration = mediaDuration }
                     let reportedPlaying = result["playing"] as? Bool ?? false
-                    playing = pausedByUser ? false : reportedPlaying
+                    if playing != reportedPlaying { playing = reportedPlaying }
                     if Date() < seekLockUntil && abs(mediaTime - seekTarget) > 1.5 {
                         progress = seekTarget
                     } else {
                         progress = mediaTime
                     }
                     if mediaTime > 0 {
-                        loading = false
+                        if loading { loading = false }
                         playerStarted = true
                         if message != nil { message = nil }
-                        if mediaTime > 1.0 && playing { prewarmNextTrack() }
                     }
-                    lastProgress = max(lastProgress, mediaTime)
-                    let hardEnd = settled && mediaTime >= mediaDuration - 0.6 && lastProgress >= mediaDuration - 1.5
-                    if hardEnd, endHandledFor != song.id, !pausedByUser {
-                        endHandledFor = song.id
-                        playing = false
-                        autoAdvance(local: localPlayer)
-                        return
-                    }
-                    let ended = result["ended"] as? Bool == true
-                    let finished = settled && (ended || (mediaTime >= mediaDuration - 0.55 && !reportedPlaying))
-                    if finished, endHandledFor != song.id, !pausedByUser {
-                        endHandledFor = song.id
-                        playing = false
-                        autoAdvance(local: localPlayer)
-                        return
-                    }
+                    lastProgress = mediaTime
+                    if checkEnd(result, time: mediaTime, length: mediaDuration, running: reportedPlaying) { return }
+                    if playing && mediaTime > 1 { prewarmNextTrack() }
                 }
                 if (result["login"] as? Bool) == true, mediaTime <= 0, Date().timeIntervalSince(loadStartedAt) > 3.0 {
                     message = tr("QQ 音乐提示需要登录，请点击「展开播放页」扫码登录。", "QQ Music requires sign-in — click Open Player to sign in.")
                 }
-                if (result["playable"] as? Bool) == true, playAttempts < 12,
-                   mediaTime <= 0, (playAttempts == 0 || Date().timeIntervalSince(lastPlayClickAt) >= 0.55) {
-                    playAttempts += 1
-                    lastPlayClickAt = Date()
-                    requestedPlay = true
-                    await armMediaPlayback(webView)
-                    let outcome = (try? await webView.evaluateJavaScript(Self.playScript)).map { "\($0 ?? "nil")" } ?? "error"
-                    Self.trace("click play \(playAttempts) -> \(outcome)")
+                if result["playable"] as? Bool == true, mediaTime <= 0, result["playing"] as? Bool != true {
+                    await requestStart(in: webView)
+                    guard sampleID == probe else { return }
                 }
                 if Date().timeIntervalSince(loadStartedAt) > 14, loading {
                     loading = false
@@ -856,51 +1178,52 @@ final class OnlineWebView: WKWebView {
                 }
                 return
             }
-            let matches = result["matches"] as? Bool ?? false
             let reportedTime = result["time"] as? Double ?? 0
-            let reportedDuration = result["duration"] as? Double ?? 0
-            // The platform's own playlist can swap the track before its
-            // `ended` event ever fires. The moment the page no longer
-            // matches our song, or its length changes, it has stolen the
-            // deck: freeze it and reload our real next track.
-            let lengthChanged = duration > 1 && reportedDuration > 1 && abs(reportedDuration - duration) > 4.5
-            let nowPlaying = (result["nowPlaying"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let wrongSong = !nowPlaying.isEmpty && !Self.titlesMatch(nowPlaying, song.title)
-            // Only treat as a platform takeover when the platform genuinely
-            // swaps to another track (duration jumps or playback clock resets
-            // near 0s on a clearly different song after we were already playing).
-            // Minor title formatting differences (e.g. "(Live)", full-width
-            // punctuation, case) must NEVER trigger a false jump.
-            let settled = Date().timeIntervalSince(loadStartedAt) > 2.5
-            let clockResetOnWrongSong = wrongSong && reportedTime > 0.4 && reportedTime < 3.5 && lastProgress > 5.0
-            let stoleTrack = settled && (lengthChanged || clockResetOnWrongSong) && reportedTime > 0.5 && lastProgress > 2.0
-            if stoleTrack {
-                Self.trace("platform takeover matches=\(matches) now=\(nowPlaying) len=\(reportedDuration) expected=\(duration)")
-                stopPlatformTakeover(webView, local: localPlayer)
+            let reportedPlaying = result["playing"] as? Bool ?? false
+            // A late MediaSession title alone cannot identify the stream. Prefer
+            // the actual song link and never search the queue by partial title.
+            let liveID = result["songID"] as? String ?? ""
+            let targetID = URL(string: song.url)?.lastPathComponent ?? ""
+            let hasID = !liveID.isEmpty && !targetID.isEmpty
+            let nowPlaying = result["nowPlaying"] as? String ?? ""
+            let continuing = result["sameStream"] as? Bool == true && observedClockRunning &&
+                reportedTime >= lastProgress && reportedTime > 0
+            let mismatch = hasID ? liveID != targetID : !nowPlaying.isEmpty && !Self.titlesMatch(nowPlaying, song.title)
+            if mismatch && !continuing {
+                if mismatchSince == nil { mismatchSince = Date() }
+                let elapsed = Date().timeIntervalSince(mismatchSince ?? Date())
+                if !mutedForWrongSong {
+                    mutedForWrongSong = true
+                    _ = try? await webView.evaluateJavaScript(Self.silenceUnverified)
+                    guard sampleID == probe else { return }
+                }
+                if hasID, elapsed > 0.8, !correctedRow {
+                    let clicked = try? await webView.callAsyncJavaScript(Self.selectExactRow,
+                        arguments: ["target":targetID], in: nil, contentWorld: .page) as? Bool
+                    guard sampleID == probe else { return }
+                    if clicked == true { correctedRow = true; startIssued = true; return }
+                }
+                if elapsed > 5 {
+                    pause()
+                    message = tr("平台返回的歌曲与所选歌曲不符，已暂停。请重新选择或打开播放页。",
+                                 "The service returned a different song. Playback paused. Reselect it or open the player.")
+                }
                 return
             }
+            mismatchSince = nil
+            if mutedForWrongSong {
+                _ = try? await webView.evaluateJavaScript(Self.restoreVerified)
+                guard sampleID == probe else { return }
+                mutedForWrongSong = false
+                setVolume(volume)
+            }
             let time = result["time"] as? Double ?? 0
-            duration = result["duration"] as? Double ?? duration
-            playing = pausedByUser ? false : (result["playing"] as? Bool ?? false)
-            if !playerStarted {
-                playerStarted = true
-                setVolume(volume)
-                // CRITICAL: Only click play if audio is NOT already playing —
-                // otherwise clicking QQ Music's play/pause toggle pauses the track!
-                if !pausedByUser && !playing && time <= 0.05 {
-                    lastPlayClickAt = Date()
-                    playAttempts += 1
-                    await armMediaPlayback(webView)
-                    _ = try? await webView.evaluateJavaScript(Self.playScript)
-                    setVolume(volume)
-                }
-            } else if !pausedByUser && !playing && time <= 0.05 && playAttempts < 14 && Date().timeIntervalSince(lastPlayClickAt) >= 0.55 {
-                // Retry play click if the player page was still hydrating on the first tick.
-                playAttempts += 1
-                lastPlayClickAt = Date()
-                await armMediaPlayback(webView)
-                _ = try? await webView.evaluateJavaScript(Self.playScript)
-                setVolume(volume)
+            if let measured = result["duration"] as? Double, measured != duration { duration = measured }
+            if playing != reportedPlaying { playing = reportedPlaying }
+            if !playerStarted { playerStarted = true; setVolume(volume) }
+            if !playing && time <= 0.05 {
+                await requestStart(in: webView)
+                guard sampleID == probe else { return }
             }
             if Date() < seekLockUntil && abs(time - seekTarget) > 1.5 {
                 progress = seekTarget
@@ -908,12 +1231,14 @@ final class OnlineWebView: WKWebView {
                 progress = time
             }
             if time > lastProgress || time > 0.05 || (playing && duration > 0) {
-                message = nil; loading = false; idleTicks = 0
+                if message != nil { message = nil }
+                if loading { loading = false }
+                idleTicks = 0
             } else if !playing && progress <= 0.05 {
                 idleTicks += 1
             }
             if !loading && playing && time > 1.0 { prewarmNextTrack() }
-            lastProgress = max(lastProgress, time)
+            lastProgress = time
             if loading && (idleTicks > 32 || (Date().timeIntervalSince(loadStartedAt) > 12 && progress <= 0.05)) {
                 loading = false
                 message = tr("播放尚未开始（可能需要登录或会员），请点击「展开播放页」查看。", "Playback hasn't started (login or VIP may be required) — click Open Player.")
@@ -924,25 +1249,9 @@ final class OnlineWebView: WKWebView {
             if let lIdx = result["lyricIndex"] as? Int, domLyricIndex != lIdx {
                 domLyricIndex = lIdx
             }
-            // Cut over just before the platform's own end-of-track hook can
-            // swap in its recommended song. Our queue is the only source of
-            // truth, so the last fraction of a second is handed to the next
-            // real neighbour instead.
-            let hardEnd = settled && duration > 2 && time >= duration - 0.6 && lastProgress >= duration - 1.5
-            if hardEnd, endHandledFor != song.id, !pausedByUser {
-                endHandledFor = song.id
-                playing = false
-                autoAdvance(local: localPlayer)
-                return
-            }
-            let finished = settled && ((result["ended"] as? Bool == true)
-                || (duration > 1 && time >= duration - 0.55 && (result["playing"] as? Bool) != true))
-            if finished, endHandledFor != song.id, !pausedByUser {
-                endHandledFor = song.id
-                playing = false
-                autoAdvance(local: localPlayer)
-            }
+            _ = checkEnd(result, time: time, length: duration, running: playing)
         } catch {
+            guard sampleID == probe else { return }
             Self.trace("js error \(error.localizedDescription)")
             if !loading { message = tr("正在等待平台播放器响应…") }
         }
@@ -973,107 +1282,80 @@ final class OnlineWebView: WKWebView {
         return na.contains(nb) || nb.contains(na)
     }
 
-    /// Native arm window: stays armed long enough for slow CDN buffering or
-    /// redirects to start audio, then disarms once playback is underway so the
-    /// platform's end-of-track auto-advance is still rejected by the JS gate.
+    /// Arms playback for the current track and stamps expected title on main window
+    /// and iframes. Does NOT auto-disarm after 2.5s (which previously caused our own
+    /// timeupdate listener to pause audio 2.5s into every song); src/element hard-lock
+    /// and the `ended` gate handle hijacking and auto-advance prevention instead.
     private func armMediaPlayback(_ webView: WKWebView) async {
-        armTask?.cancel()
-        let armAll = #"""
+        guard active, !pausedByUser, endHandledFor == nil, webView === self.webView else { return }
+        let expectedTitleJSON = (try? JSONEncoder().encode(current?.title ?? "")).flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
+        let armAll = """
         (() => {
+          window.__meltToken = '\(mediaToken)';
+          window.__meltUserPaused = false;
           window.__meltAllowPlay = true;
+          window.__meltExpectedTitle = \(expectedTitleJSON);
           for (const f of document.querySelectorAll('iframe')) {
-            try { if (f.contentWindow) f.contentWindow.__meltAllowPlay = true; } catch (_) {}
+            try {
+              if (f.contentWindow) {
+                f.contentWindow.__meltUserPaused = false;
+                f.contentWindow.__meltAllowPlay = true;
+                f.contentWindow.__meltExpectedTitle = \(expectedTitleJSON);
+              }
+            } catch (_) {}
           }
         })()
-        """#
+        """
         _ = try? await webView.evaluateJavaScript(armAll)
-        let view = webView
-        let gen = selectionID
-        // NEVER disarm while the track is still loading or buffering — only disarm
-        // once the song is genuinely playing past 2.5s so the platform's own
-        // end-of-track auto-advance stays blocked without killing slow CDN starts.
-        armTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                guard !Task.isCancelled, let self, self.selectionID == gen else { return }
-                if self.pausedByUser { return }
-                if !self.loading && self.playing && self.progress > 2.5 {
-                    let disarmAll = #"""
-                    (() => {
-                      window.__meltAllowPlay = false;
-                      for (const f of document.querySelectorAll('iframe')) {
-                        try { if (f.contentWindow) f.contentWindow.__meltAllowPlay = false; } catch (_) {}
-                      }
-                    })()
-                    """#
-                    _ = try? await view.evaluateJavaScript(disarmAll)
-                    return
-                }
-            }
-        }
     }
 
-    /// Called when the platform page starts playing a track that is not ours.
-    /// It is stopped immediately, then our queue's real successor is loaded.
-    /// At most one automatic advance every three seconds. This is the final
-    /// guard against a page that is still serving the previous track's media
-    /// while the next page loads.
-    private func autoAdvance(local: Player?) {
-        guard Date().timeIntervalSince(lastAutoAdvanceAt) > 3 else { return }
-        lastAutoAdvanceAt = Date()
-        playing = false
-        if let local, !queue.isEmpty { skip(1, local: local, automatic: true) }
-    }
-
-    private func stopPlatformTakeover(_ webView: WKWebView, local: Player?) {
-        webView.pauseAllMediaPlayback(completionHandler: nil)
-        _ = try? webView.evaluateJavaScript("window.__meltAllowPlay = false; (window.__meltMedia || []).forEach(e => { try { e.pause(); } catch (_) {} })")
-        playing = false
-        if !pausedByUser { autoAdvance(local: local) }
+    // Poll for a control that has not rendered yet. Once playback was requested,
+    // further samples only read state, even while buffering at 0:00.
+    private func requestStart(in view: WKWebView) async {
+        guard active, view === webView, navigationCommitted, !mediaSuspended, !pausedByUser,
+              !startIssued, !startPending, !clockHasMoved, !mutedForWrongSong, endHandledFor == nil else { return }
+        let generation = selectionID
+        let document = documentID
+        startPending = true
+        let outcome = try? await view.evaluateJavaScript(activePlayScript) as? String
+        guard generation == selectionID, document == documentID, view === webView else { return }
+        startPending = false
+        if let outcome, outcome != "none" { startIssued = true }
     }
 
     private var activePlayScript: String {
         providerID == "netease" ? Self.neteasePlayScript : Self.playScript
     }
 
-    private func sampleNetease(_ webView: WKWebView, _ song: AccountSong) async {
-        let generation = selectionID
+    private func sampleNetease(_ webView: WKWebView, _ song: AccountSong, probe: UUID) async {
         do {
             guard let result = try await webView.evaluateJavaScript(snapshotScript(for: song)) as? [String: Any],
-                  generation == selectionID else { return }
+                  sampleID == probe else { return }
             let remaining = result["remaining"] as? Double ?? -1
             let reported = result["playing"] as? Bool ?? false
             let mediaDur = result["mediaDuration"] as? Double ?? 0
             let mediaTime = result["mediaTime"] as? Double ?? 0
             let mediaPlaying = result["mediaPlaying"] as? Bool ?? false
-            Self.trace("ne tick remaining=\(remaining) mediaTime=\(mediaTime)/\(mediaDur) playing=\(reported || mediaPlaying) attempts=\(playAttempts)")
+            Self.trace("ne tick remaining=\(remaining) mediaTime=\(mediaTime)/\(mediaDur) playing=\(reported || mediaPlaying)")
 
-            let settled = Date().timeIntervalSince(loadStartedAt) > 2.0
             if mediaDur > 0 {
-                duration = mediaDur
-                playing = pausedByUser ? false : (mediaPlaying || reported)
+                if restorePosition(result, length: mediaDur) { return }
+                if duration != mediaDur { duration = mediaDur }
+                if playing != mediaPlaying { playing = mediaPlaying }
                 if Date() < seekLockUntil && abs(mediaTime - seekTarget) > 1.5 {
                     progress = seekTarget
                 } else {
                     progress = mediaTime
                 }
-                lastProgress = max(lastProgress, mediaTime)
-                loading = false
+                lastProgress = mediaTime
+                if loading { loading = false }
                 if message != nil, progress > 0 { message = nil }
                 if playing && mediaTime > 1.0 { prewarmNextTrack() }
-                if !pausedByUser, !mediaPlaying, !reported, mediaTime <= 0, playAttempts < 6,
-                   Date().timeIntervalSince(lastPlayClickAt) >= 0.7 {
-                    playAttempts += 1
-                    lastPlayClickAt = Date()
-                    await armMediaPlayback(webView)
-                    _ = try? await webView.evaluateJavaScript(Self.neteasePlayScript)
+                if !mediaPlaying, !reported, mediaTime <= 0 {
+                    await requestStart(in: webView)
+                    guard sampleID == probe else { return }
                 }
-                let finished = settled && lastProgress > 0.5 && mediaTime >= mediaDur - 0.55 && !mediaPlaying
-                if finished, endHandledFor != song.id, !pausedByUser {
-                    endHandledFor = song.id
-                    playing = false
-                    autoAdvance(local: localPlayer)
-                }
+                _ = checkEnd(result, time: mediaTime, length: mediaDur, running: mediaPlaying)
                 return
             }
 
@@ -1081,40 +1363,27 @@ final class OnlineWebView: WKWebView {
             // countdown is the only honest clock if no media hook matched.
             if remaining >= 0 {
                 if duration == 0 || remaining > duration { duration = remaining }
-                if !pausedByUser && (reported || remaining < duration) { playing = true }
+                playing = reported
                 let computed = max(0, duration - remaining)
                 if Date() < seekLockUntil && abs(computed - seekTarget) > 1.5 {
                     progress = seekTarget
                 } else {
                     progress = computed
                 }
-                lastProgress = max(lastProgress, computed)
+                lastProgress = computed
                 loading = false
                 if message != nil, progress > 0 { message = nil }
                 if playing && computed > 1.0 { prewarmNextTrack() }
-                if !pausedByUser, !reported, remaining == duration, playAttempts < 4,
-                   Date().timeIntervalSince(lastPlayClickAt) >= 0.45 {
-                    playAttempts += 1
-                    lastPlayClickAt = Date()
-                    await armMediaPlayback(webView)
-                    _ = try? await webView.evaluateJavaScript(Self.neteasePlayScript)
+                if !reported, remaining == duration {
+                    await requestStart(in: webView)
+                    guard sampleID == probe else { return }
                 }
-                let finished = settled && duration > 2 && lastProgress > 0.5 && (remaining <= 0.5 || (reported == false && progress >= duration - 1))
-                if finished, endHandledFor != song.id, !pausedByUser {
-                    endHandledFor = song.id
-                    playing = false
-                    autoAdvance(local: localPlayer)
-                }
+                _ = checkEnd(result, time: computed, length: duration, running: reported)
                 return
             }
 
-            detailTicks += 1
-            if !pausedByUser, playAttempts < 8, Date().timeIntervalSince(lastPlayClickAt) >= 0.45 {
-                playAttempts += 1
-                lastPlayClickAt = Date()
-                await armMediaPlayback(webView)
-                _ = try? await webView.evaluateJavaScript(Self.neteasePlayScript)
-            }
+            await requestStart(in: webView)
+            guard sampleID == probe else { return }
             if Date().timeIntervalSince(loadStartedAt) > 11, loading {
                 loading = false
                 if message == nil {
@@ -1127,10 +1396,47 @@ final class OnlineWebView: WKWebView {
         }
     }
 
+    private static let silenceUnverified = #"""
+    (() => {
+      window.__meltHold = true;
+      for (const e of [...(window.__meltMedia || []), ...document.querySelectorAll('audio')]) {
+        if (e.tagName !== 'AUDIO') continue;
+        if (e.__meltOriginalMute === undefined) e.__meltOriginalMute = e.muted;
+        e.muted = true;
+      }
+    })()
+    """#
+    private static let restoreVerified = #"""
+    (() => {
+      window.__meltHold = false;
+      for (const e of [...(window.__meltMedia || []), ...document.querySelectorAll('audio')]) {
+        if (e.__meltOriginalMute === undefined) continue;
+        e.muted = e.__meltOriginalMute;
+        delete e.__meltOriginalMute;
+      }
+    })()
+    """#
+    private static let selectExactRow = #"""
+    if (window.__meltCorrected || !window.__meltHold) return false;
+    for (const link of document.querySelectorAll('.songlist__item a[href*="/songDetail/"]')) {
+      if (link.pathname.split('/').filter(Boolean).pop() !== target) continue;
+      const row = link.closest('.songlist__item');
+      const button = row.querySelector('.list_menu__item[title="播放"],.list_menu__play,[title="播放"]');
+      if (!button) continue;
+      window.__meltCorrected = true;
+      window.__meltPlayingAudio?.pause();
+      button.click();
+      return true;
+    }
+    return false;
+    """#
     private static let neteasePlayScript = #"""
     (() => {
+      const audio = window.__meltPrimary?.([...(window.__meltMedia || []), ...document.querySelectorAll('audio')]);
+      if (window.__meltStarted || (audio && !audio.paused && !audio.ended)) return 'playing';
       const play = document.querySelector('#play, .play-sm, [data-action="play"]');
       if (play) { play.click(); return 'play' }
+      if (audio && (audio.currentSrc || audio.src)) { audio.play().catch(() => {}); return 'audio'; }
       return 'none'
     })()
     """#
@@ -1144,13 +1450,6 @@ final class OnlineWebView: WKWebView {
     private static let neteaseSnapshotScript = #"""
     (() => {
       const title = __TITLE__;
-      const body = document.body ? document.body.innerText.replace(/\s+/g, ' ') : '';
-      const clock = body.match(/(\d{1,2}):(\d{2})(?!.*\d{1,2}:\d{2})/);
-      const remaining = clock ? Number(clock[1]) * 60 + Number(clock[2]) : -1;
-      const pauseShown = !!document.querySelector('#pause, .pause-sm');
-      const pauseHidden = !!document.querySelector('#pause.f-hide, .pause-sm.f-hide');
-      const playing = pauseShown && !pauseHidden;
-      const matches = body.indexOf(title) >= 0;
       const docs = [document];
       for (const f of document.querySelectorAll('iframe')) {
         try { if (f.contentDocument) docs.push(f.contentDocument) } catch (_) {}
@@ -1160,59 +1459,66 @@ final class OnlineWebView: WKWebView {
         const w = d.defaultView;
         allMedia.push(...(((w && w.__meltMedia) || [])), ...d.querySelectorAll('audio,video'));
       }
-      const active = allMedia.find(e => Number.isFinite(e.duration) && e.duration > 0 && (!e.paused || e.currentTime > 0))
-        || allMedia.find(e => Number.isFinite(e.duration) && e.duration > 0);
+      const active = window.__meltPrimary?.(allMedia);
+      const body = document.body && !(active?.duration > 0) ? document.body.innerText.replace(/\s+/g, ' ') : '';
+      const clock = body.match(/(\d{1,2}):(\d{2})(?!.*\d{1,2}:\d{2})/);
+      const remaining = clock ? Number(clock[1]) * 60 + Number(clock[2]) : -1;
+      const pauseShown = !!document.querySelector('#pause, .pause-sm');
+      const pauseHidden = !!document.querySelector('#pause.f-hide, .pause-sm.f-hide');
+      const playing = pauseShown && !pauseHidden;
+      const matches = body.indexOf(title) >= 0;
       return {
         matches,
         artwork: '',
         remaining,
         playing,
+        hasAudio: !!active,
+        ended: !!active?.ended && !active.seeking && active === window.__meltPlayingAudio,
         mediaTime: active ? (active.currentTime || 0) : -1,
-        mediaDuration: active ? (active.duration || 0) : 0,
+        mediaDuration: active && Number.isFinite(active.duration) ? active.duration : 0,
         mediaPlaying: active ? (!active.paused && !active.ended) : false,
         title: body.slice(0, 90)
       };
     })()
     """#
-    private static func resumeScript(at time: Double) -> String {
-        let target = max(0, time.isFinite ? time : 0)
-        return #"""
-        (() => {
-          const target = \#(target);
-          const docs = [document];
-          for (const f of document.querySelectorAll('iframe')) {
-            try { if (f.contentDocument) docs.push(f.contentDocument); } catch (_) {}
-          }
-          let played = false;
-          const seen = new Set();
-          for (const d of docs) {
-            const w = d.defaultView;
-            if (w) w.__meltAllowPlay = true;
-            const all = [...(((w && w.__meltMedia) || [])), ...d.querySelectorAll('audio,video')];
-            for (const e of all) {
-              if (!e || seen.has(e)) continue;
-              seen.add(e);
-              try {
-                const hasMedia = Boolean(e.currentSrc || e.src || e.readyState > 0 || (Number.isFinite(e.duration) && e.duration > 0));
-                if (!hasMedia) continue;
-                if (Number.isFinite(e.duration) && e.duration > 0) {
-                  const safe = Math.min(target, Math.max(0, e.duration - 0.05));
-                  if (Math.abs((e.currentTime || 0) - safe) > 0.45) e.currentTime = safe;
-                }
-                const p = e.play();
-                if (p && p.catch) p.catch(() => {});
-                played = true;
-              } catch (_) {}
-            }
-          }
-          if (!played) {
-            const playBtn = document.querySelector('#play, .play-sm, [data-action="play"]');
-            if (playBtn) { playBtn.click(); played = true; }
-          }
-          return played;
-        })()
-        """#
-    }
+    private static let resumeScript = #"""
+    (() => {
+      const docs = [document];
+      for (const f of document.querySelectorAll('iframe')) {
+        try { if (f.contentDocument) docs.push(f.contentDocument); } catch (_) {}
+      }
+      const elements = docs.flatMap(d => [...(d.defaultView?.__meltMedia || []), ...d.querySelectorAll('audio')]);
+      const audio = window.__meltPrimary?.(elements);
+      if (audio) {
+        // The displayed clock may be a poll behind the actual paused time.
+        if (audio.ended) audio.currentTime = 0;
+        window.__meltResume = { audio, token: window.__meltToken, src: audio.currentSrc, time: audio.currentTime };
+        if (audio.paused) audio.play().catch(() => {});
+        return true;
+      }
+      const button = document.querySelector('#play, .play-sm, [data-action="play"]');
+      if (button) button.click();
+      return !!button;
+    })()
+    """#
+
+    // A seek immediately followed by suspension can leave WebKit reporting
+    // playing + HAVE_ENOUGH_DATA while the clock never moves. Retry once at
+    // the precise paused time, never after a pause, seek, source change or end.
+    private static let recoverStalledResumeScript = #"""
+    (() => {
+      const saved = window.__meltResume;
+      if (!saved || window.__meltUserPaused || !window.__meltAllowPlay || window.__meltToken !== saved.token) return;
+      delete window.__meltResume;
+      const e = saved.audio;
+      if (window.__meltPlayingAudio !== e || e.currentSrc !== saved.src || e.ended || e.paused ||
+          e.seeking || e.readyState < 3 || e.playbackRate <= 0 || Math.abs(e.currentTime - saved.time) > 0.001) return;
+      const time = e.currentTime;
+      e.pause();
+      e.currentTime = time;
+      e.play().catch(() => {});
+    })()
+    """#
 
     private static let playScript = #"""
     (() => {
@@ -1226,24 +1532,23 @@ final class OnlineWebView: WKWebView {
         allMedia.push(...(((w && w.__meltMedia) || [])), ...d.querySelectorAll('audio,video'));
       }
       // Never click a play/pause toggle if audio is already playing!
-      if (allMedia.some(e => e && Number.isFinite(e.duration) && e.duration > 0 && !e.paused && !e.ended)) {
+      if (window.__meltStarted || allMedia.some(e => e?.tagName === 'AUDIO' && !e.paused && !e.ended)) {
         return 'already-playing';
       }
-      // If a media element already has a source loaded, call play() directly.
-      let startedMedia = false;
-      for (const e of allMedia) {
-        if (e && (e.currentSrc || e.src || e.readyState >= 1)) {
-          try { const p = e.play(); if (p && p.catch) p.catch(() => {}); startedMedia = true; } catch (_) {}
-        }
-      }
-      if (startedMedia) return 'media-direct';
-
-      const visible = e => e && e.getClientRects().length > 0;
+      const visible = e => e && !e.disabled && e.getClientRects().length > 0 &&
+        !e.closest('aside,[class*="recommend"],.mod_other,.songlist__item,[class*="playlist__item"]');
       const norm = e => (e.textContent || '').replace(/\s+/g, '');
       const isDetail = location.pathname.includes('/songDetail/');
+      // On QQ Music /songDetail/, always click the green play button first so any
+      // background <video> or stub <audio> tag never skips the real play handoff.
       if (isDetail) {
-        const green = document.querySelector('.mod_btn_green, [class*="btn_green"]');
+        const green = [...document.querySelectorAll('.mod_btn_green, [class*="btn_green"]')].find(visible);
         if (green && visible(green)) { green.click(); return 'green'; }
+      } else {
+        const audio = window.__meltPrimary?.(allMedia);
+        if (audio && (audio.currentSrc || audio.src) && !audio.ended) {
+          try { audio.play().catch(() => {}); return 'media-direct'; } catch (_) {}
+        }
       }
       const wants = ['开始播放', '立即播放', '继续播放', '播放'];
       const clickables = [...document.querySelectorAll('a,button,[role="button"]')]
@@ -1271,62 +1576,89 @@ final class OnlineWebView: WKWebView {
         const w = d.defaultView;
         allMedia.push(...(((w && w.__meltMedia) || [])), ...d.querySelectorAll('audio,video'));
       }
-      const media = allMedia.find(e => Number.isFinite(e.duration) && e.duration > 0 && (!e.paused || e.currentTime > 0))
-        || allMedia.find(e => Number.isFinite(e.duration) && e.duration > 0);
+      const media = window.__meltPrimary?.(allMedia);
       // The artwork / match lookup walks the DOM; do it once per page instead
       // of on every tick.
       const cache = window.__meltSnapshot || (window.__meltSnapshot = {});
+      const sameStream = !!media && cache.audio === media && !!media.currentSrc && cache.source === media.currentSrc;
+      cache.audio = media;
+      cache.source = media?.currentSrc;
       const meta = navigator.mediaSession && navigator.mediaSession.metadata;
-      const metaTitle = (meta && meta.title) || '';
+      // On /player, read the live DOM song title first because mediaSession.metadata lags 1-2s.
+      let metaTitle = '', songID = '';
+      if (!detail) {
+        const domTitleEl = document.querySelector('.player_music__info a[href*="songDetail"], .song_info__name a, .player_song__name');
+        if (domTitleEl) {
+          metaTitle = (domTitleEl.textContent || '').trim();
+          const link = domTitleEl.matches('a') ? domTitleEl : domTitleEl.querySelector('a[href*="/songDetail/"]');
+          songID = link?.pathname?.match(/\/songDetail\/([^/]+)/)?.[1] || '';
+        }
+      }
+      if (!metaTitle && meta && meta.title) metaTitle = meta.title;
       if (cache.title !== title || !cache.ready) {
-        const square = e => e.naturalWidth >= 300 && Math.abs(e.naturalWidth / e.naturalHeight - 1) < 0.15 && clean(e);
-        const img = [...document.images].find(e => e.alt === title && e.naturalWidth >= 200 && clean(e))
-          || document.querySelector('a[href*="/albumDetail/"] img')
-          || [...document.images].filter(square).sort((a, b) => b.naturalWidth - a.naturalWidth)[0];
-        const matches = detail || (metaTitle && metaTitle === title)
+        const normT = s => (s || '').toLowerCase().replace(/\s+/g, '');
+        const targetNorm = normT(title);
+        const pageTitleMatches = targetNorm && (normT(document.title).includes(targetNorm) || normT(metaTitle).includes(targetNorm));
+        const img = [...document.images].find(e => e.alt && normT(e.alt) === targetNorm && e.naturalWidth >= 150 && clean(e))
+          || (detail && pageTitleMatches ? document.querySelector('a[href*="/albumDetail/"] img') : null);
+        const matches = (detail && pageTitleMatches) || (metaTitle && normT(metaTitle).includes(targetNorm))
           || [...document.querySelectorAll('a')].some(e => e.textContent.trim() === title && /歌曲名/.test(e.parentElement ? e.parentElement.textContent : ''));
         cache.title = title;
-        cache.ready = !!img;
+        cache.ready = !!(img && matches);
         cache.matches = !!matches;
-        cache.art = detail
-          ? ((img && (img.currentSrc || img.src)) || '')
-          : (matches ? ((meta && meta.artwork && meta.artwork[0] && meta.artwork[0].src) || (img && (img.currentSrc || img.src)) || '') : '');
+        cache.art = matches
+          ? ((meta && meta.artwork && meta.artwork[0] && meta.artwork[0].src) || (img && (img.currentSrc || img.src)) || '')
+          : '';
       }
       let playable = false, login = false;
       if (detail) {
         const visible = e => e.getClientRects().length > 0;
-        const norm = e => (e.textContent || '').replace(/\s+/g, '');
-        const wants = ['开始播放', '播放', '立即播放', '继续播放'];
-        playable = [...document.querySelectorAll('a,button,div[role="button"],span')]
-          .some(e => visible(e) && wants.includes(norm(e)))
-          || !!document.querySelector('.mod_btn_green, [class*="btn_green"], .btn_play, [class*="btn_play"]');
+        const green = document.querySelector('.mod_btn_green, [class*="btn_green"], .btn_play, [class*="btn_play"]');
+        if (green && visible(green)) {
+          playable = true;
+        } else {
+          const norm = e => (e.textContent || '').replace(/\s+/g, '');
+          const wants = ['开始播放', '播放', '立即播放', '继续播放'];
+          playable = [...document.querySelectorAll('a,button,[role="button"]')]
+            .some(e => visible(e) && wants.includes(norm(e)));
+        }
         const gate = document.querySelector('.popup, .modal, [class*="login"], [class*="Login"]');
         login = /登录|扫码/.test((gate && gate.textContent) || '');
       }
       let time = 0, duration = 0, playing = false;
-      const ended = media ? !!media.ended : false;
+      const ended = !!media?.ended && !media.seeking && media === window.__meltPlayingAudio;
       if (media) {
         time = media.currentTime || 0;
-        duration = media.duration || 0;
+        duration = Number.isFinite(media.duration) ? media.duration : 0;
         playing = !media.paused && !ended;
-      } else {
-        // Fallback only when the page exposes no media element: reading
-        // innerText forces a full layout, so it must not run every tick.
-        const timers = document.body.innerText.match(/\d{1,3}:\d{2}\s*\/\s*\d{1,3}:\d{2}/g);
-        const values = (timers && timers.length ? timers[timers.length - 1] : '0:00/0:00')
-          .split('/').map(t => t.trim().split(':').reduce((n, x) => n * 60 + Number(x), 0));
-        time = values[0] || 0; duration = values[1] || 0;
-        const paused = [...document.querySelectorAll('a,button')].some(e => e.getClientRects().length && e.textContent.trim() === '暂停');
-        playing = paused && time > 0;
+      } else if (!detail) {
+        const timerEl = document.querySelector('.player_music__time, #time_show');
+        if (timerEl) {
+          const m = (timerEl.textContent || '').match(/(\d{1,3}):(\d{2})\s*\/\s*(\d{1,3}):(\d{2})/);
+          if (m) {
+            time = Number(m[1]) * 60 + Number(m[2]);
+            duration = Number(m[3]) * 60 + Number(m[4]);
+            playing = !!document.querySelector('.btn_big_play--pause, .btn_play--pause') && time > 0;
+          }
+        }
       }
-      const lrcNodes = [...document.querySelectorAll('#qrc_ctn p, .song_info__lyric p, [class*="lyric"] p')];
-      if ((!cache.lyrics || !cache.lyrics.length || cache.lyricTitle !== title) && lrcNodes.length) {
-        const parsed = lrcNodes.map(n => (n.textContent || '').trim()).filter(t => t && !/^加载歌词/.test(t)).slice(0, 200);
-        if (parsed.length > 1) { cache.lyrics = parsed; cache.lyricTitle = title; }
+      let lyricIndex = -1;
+      if (!detail) {
+        const lrcNodes = document.querySelectorAll('#qrc_ctn p, .song_info__lyric p');
+        if ((!cache.lyrics || !cache.lyrics.length || cache.lyricTitle !== title) && lrcNodes.length) {
+          const parsed = [];
+          for (let i = 0; i < lrcNodes.length && parsed.length < 200; i++) {
+            const txt = (lrcNodes[i].textContent || '').trim();
+            if (txt && !/^加载歌词/.test(txt)) parsed.push(txt);
+          }
+          if (parsed.length > 1) { cache.lyrics = parsed; cache.lyricTitle = title; }
+        }
+        for (let i = 0; i < lrcNodes.length; i++) {
+          if (/\bon\b|active|current/i.test(lrcNodes[i].className || '')) { lyricIndex = i; break; }
+        }
       }
-      const lyricIndex = lrcNodes.findIndex(n => /\bon\b|active|current/i.test(n.className || ''));
       const liveMatches = detail || (metaTitle ? metaTitle === title : cache.matches);
-      return { matches: liveMatches, nowPlaying: metaTitle, artwork: cache.art, ready: cache.ready, playable, login, time, duration, playing, ended, lyrics: cache.lyrics || [], lyricIndex };
+      return { matches: liveMatches, songID, nowPlaying: metaTitle, artwork: cache.art, ready: cache.ready, playable, login, time, duration, playing, hasAudio: !!media, ended, sameStream, lyrics: cache.lyrics || [], lyricIndex };
     })()
     """#
 }

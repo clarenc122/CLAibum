@@ -51,15 +51,18 @@ enum VinylLibrary {
             guard account.providerID != "local" else { continue }
             let sourceSongs = account.importedSongs
             guard !sourceSongs.isEmpty else { continue }
+            var order: [String] = []
             var groups: [String: [AccountSong]] = [:]
             for song in sourceSongs {
                 let rawAlbum = song.album.trimmingCharacters(in: .whitespacesAndNewlines)
                 let title = (!rawAlbum.isEmpty && !rawAlbum.hasPrefix("未知")) ? rawAlbum : song.title
                 guard !title.isEmpty else { continue }
                 let key = "\(title)\u{0}\(song.artist)"
+                if groups[key] == nil { order.append(key) }
                 groups[key, default: []].append(song)
             }
-            for (_, songs) in groups {
+            for key in order {
+                guard let songs = groups[key] else { continue }
                 guard let first = songs.first else { continue }
                 let rawAlbum = first.album.trimmingCharacters(in: .whitespacesAndNewlines)
                 let albumTitle = (!rawAlbum.isEmpty && !rawAlbum.hasPrefix("未知")) ? rawAlbum : first.title
@@ -81,14 +84,18 @@ enum VinylLibrary {
             }
         }
 
+        var localOrder: [String] = []
         var localGroups: [String: [Track]] = [:]
         for track in LocalLibrary.tracks {
             let rawAlbum = track.album.trimmingCharacters(in: .whitespacesAndNewlines)
             let album = (!rawAlbum.isEmpty && rawAlbum != "未命名专辑") ? rawAlbum : track.title
             guard !album.isEmpty else { continue }
-            localGroups["\(album)\u{0}\(track.artist)", default: []].append(track)
+            let key = "\(album)\u{0}\(track.artist)"
+            if localGroups[key] == nil { localOrder.append(key) }
+            localGroups[key, default: []].append(track)
         }
-        for (_, tracks) in localGroups {
+        for key in localOrder {
+            guard let tracks = localGroups[key] else { continue }
             guard let first = tracks.first else { continue }
             let rawAlbum = first.album.trimmingCharacters(in: .whitespacesAndNewlines)
             let albumTitle = (!rawAlbum.isEmpty && rawAlbum != "未命名专辑") ? rawAlbum : first.title
@@ -108,7 +115,6 @@ enum VinylLibrary {
                 dominantColor: .white
             ))
         }
-        result.shuffle()
         return result
     }
 }
