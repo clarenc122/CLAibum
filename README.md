@@ -1,5 +1,9 @@
 # CLAibum
 
+[![CLAibum for Mac · Visit website / 访问官网](media/website.jpg)](https://clarenc122.github.io/CLAibum/)
+
+**[Website · 官网 ↗](https://clarenc122.github.io/CLAibum/)**　[English](https://clarenc122.github.io/CLAibum/?lang=en) · [简体中文](https://clarenc122.github.io/CLAibum/?lang=zh)
+
 [![latest release](media/badges/release.png)](https://github.com/clarenc122/CLAibum/releases/latest)
 ![macOS](media/badges/macos.png)
 ![Swift](media/badges/swift.png)
