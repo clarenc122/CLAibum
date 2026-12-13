@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CLAibum · Mac 上的黑胶唱片室</title>
+<meta name="description" content="在 Mac 上翻阅专辑、转动黑胶，或进入全屏剧场。CLAibum 支持本地无损音乐与多种在线音乐服务。">
+<link rel="icon" href="icon.png">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#070810;color:#fafaff;font:16px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;text-align:center}a{color:inherit;text-decoration:none}nav,footer{display:flex;align-items:center;gap:24px;width:min(1120px,90%);margin:auto;padding:20px 0;font-size:14px;color:#ced0e1}strong{display:flex;align-items:center;gap:8px;font-size:21px;letter-spacing:-.7px;color:white;margin-right:auto}nav img{width:40px}nav a:hover,footer a:hover{color:white}main{position:relative;isolation:isolate;overflow:hidden;background:radial-gradient(ellipse 47% 33% at 30% 42%,#48269988,transparent),radial-gradient(ellipse 50% 34% at 70% 42%,#13489688,transparent)}#waves{position:absolute;top:70px;left:0;width:100%;height:445px;z-index:-1}header{padding:54px 16px 0}small{color:#aaaec6;font-size:13px}h1{font-size:clamp(38px,6vw,82px);letter-spacing:-.055em;line-height:1.18;margin:16px 0}em{font-style:normal;background:linear-gradient(105deg,#cea4ff,#8d94ff,#81e6ff);background-clip:text;color:transparent}p{color:#b5b8d1;margin:0 auto 26px;text-wrap:balance}header p{font-size:clamp(16px,1.6vw,20px)}.cta{display:inline-flex;align-items:center;gap:9px;background:white;color:#101121;padding:13px 25px;border-radius:40px;font-weight:650;box-shadow:0 0 36px #9686ff40}.cta:hover{background:#e1e6ff}header small{display:block;margin-top:12px}section{margin:42px auto 0;width:min(960px,92%)}#preview{width:100%;display:block;border:1px solid #ffffff38;border-radius:2.3% / 3.7%;box-shadow:0 22px 70px #0008}aside{display:inline-flex;background:#171825;border:1px solid #ffffff18;border-radius:30px;padding:4px;margin:26px auto 14px}button{font:inherit;font-size:14px;background:none;color:#bcbed4;cursor:pointer;padding:8px 20px;border:none;border-radius:23px}button[aria-pressed=true]{background:#393a52;color:white}article{padding:68px 6% 85px}h2{font-size:clamp(28px,4vw,48px);letter-spacing:-.04em;margin:0 0 14px}footer{border-top:1px solid #ffffff20}footer span{margin-right:auto}@media(max-width:650px){nav,footer{gap:14px;font-size:13px}header{padding-top:36px}#waves{opacity:.45;top:50px;height:380px}button{padding:8px 12px}header p{max-width:310px}article{padding-top:36px}}
+</style>
+<nav><strong><img src="icon.png" alt="">CLAibum</strong><a href="#show">功能预览</a><a href="https://github.com/clarenc122/CLAibum">GitHub ↗</a></nav>
+<main>
+<svg id="waves" viewBox="0 0 1440 440" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="ink"><stop stop-color="#a875ff"/><stop offset=".36" stop-color="#744aff" stop-opacity="0"/><stop offset=".64" stop-color="#648eff" stop-opacity="0"/><stop offset="1" stop-color="#5cdfff"/></linearGradient></defs></svg>
+<header><small>CLAibum　 /　 macOS 原生音乐播放器</small>
+<h1>在 Mac 上，<em>转起黑胶</em></h1>
+<p>翻过一张张专辑，选一首歌，看唱片在封面旁缓缓转动。</p>
+<a class="cta" href="https://github.com/clarenc122/CLAibum/releases/latest/download/CLAibum-macos-arm64.dmg"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>下载 Mac 版</a>
+<small>Apple 芯片 · macOS 14 或更高版本 · DMG</small></header>
+<section id="show"><img id="preview" src="vinyl.jpg" alt="CLAibum 唱盘舞台">
+<aside><button aria-pressed="true">唱盘舞台</button><button aria-pressed="false">专辑浏览</button><button aria-pressed="false">全屏剧场</button></aside>
+<p id="caption" aria-live="polite">切换 33、45 或 78 转，调整唱片的光泽和透明度。</p></section>
+<article><h2>从本地收藏，听到在线歌单</h2><p>播放 Mac 里的 FLAC、WAV 和 ALAC 无损音乐。<br>也可以登录 QQ 音乐、网易云音乐或 Apple Music，收听账号内可用的内容。</p><a class="cta" href="https://github.com/clarenc122/CLAibum/releases/latest">查看最新版本 ↗</a></article>
+</main>
+<footer><span>© CLAibum</span><a href="https://github.com/clarenc122/CLAibum/blob/main/PRIVACY.md">隐私说明</a><a href="https://github.com/clarenc122/CLAibum#install">安装指南 ↗</a></footer>
+<script>
+const waves=document.querySelector('#waves')
+for(let i=0;i<56;i++){
+ const path=document.createElementNS(waves.namespaceURI,'path')
+ path.setAttribute('d',`M-10 ${55+i*4} C180 ${460-i*6} 220 ${90+i*6} 540 355 S1050 ${500-i*8} 1180 ${240+i*2} S1390 ${70+i*5} 1460 ${110+i*3}`)
+ path.setAttribute('stroke','url(#ink)');path.setAttribute('fill','none');path.setAttribute('opacity','.37');waves.append(path)
+}
+const buttons=document.querySelectorAll('button'),photo=document.querySelector('#preview'),note=document.querySelector('#caption')
+const captions=[note.textContent,'左右翻阅专辑封面，按 ⌘ K 搜索想听的歌。','按 ⌘ ⇧ F 进入全屏剧场，让专辑封面和歌词占据屏幕。']
+buttons.forEach((button,i)=>button.onclick=()=>{
+ buttons.forEach(b=>b.setAttribute('aria-pressed',String(b===button)))
+ photo.src=['vinyl','home','theater'][i]+'.jpg';photo.alt='CLAibum '+button.textContent;note.textContent=captions[i]
+})
+</script></html>
