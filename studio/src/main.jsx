@@ -38,6 +38,12 @@ function Download(){
   return <GlassButton asChild size="lg" material="tinted" className="bg-white text-black"><a href={dmg}><Icon name="apple"/>下载 Mac 版</a></GlassButton>
 }
 function Nav(){
+  useEffect(()=>{
+    // The initial fragment may be resolved before React has mounted its target.
+    const target=document.getElementById(location.hash.slice(1))
+    if(target && window.scrollY===0) target.scrollIntoView({behavior:'instant'})
+  },[])
+
   return <nav><div className="wrap">
     <a href="#top" className="brand"><img src="./icon.png" alt=""/>CLAibum</a>
     <a className="navlink" href="#show">功能预览</a><a className="navlink" href="#services">音乐服务</a><a className="navlink" href="#faq">常见问题</a>
