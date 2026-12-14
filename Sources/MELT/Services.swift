@@ -38,7 +38,9 @@ struct ServicesView: View {
         .padding(.bottom, MeltSpace.l)
         .onAppear {
             detector.scan()
-            if let id = accounts.current("qq")?.id { QQMusicLocal.importInto(accountID: id) }
+            if let id = accounts.current("qq")?.id {
+                Task { _ = await QQMusicLocal.importIntoAsync(accountID: id) }
+            }
             if let id = ProcessInfo.processInfo.environment["MELT_SERVICE_BROWSER"],
                let account = accounts.current(id) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {

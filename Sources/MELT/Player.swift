@@ -331,39 +331,107 @@ import UniformTypeIdentifiers
     }
     func importFiles(context: ModelContext) {
         guard !importing else { return }
-        let panel = NSOpenPanel(); panel.allowsMultipleSelection = true; panel.allowedContentTypes = [.audio]
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.allowedContentTypes = [.audio]
         guard panel.runModal() == .OK else { return }
-        let urls = panel.urls
-        importing = true
+        let urls = Self.expandAudioURLs(panel.urls)
         Task {
-            defer { importing = false }
-            for url in urls {
-                do {
-                    let path = url.resolvingSymlinksInPath().standardizedFileURL.path
-                    let identity = path
-                    #if MELT_PORTABLE
-                    if context.tracks.contains(where: { $0.id == identity }) { continue }
-                    #else
-                    if try !context.fetch(FetchDescriptor<Track>(predicate: #Predicate { $0.id == identity })).isEmpty { continue }
-                    #endif
-                    let asset = AVURLAsset(url: url)
-                    let duration = try await asset.load(.duration).seconds
-                    guard duration.isFinite, duration > 0 else { throw NSError(domain: "MELT.Import", code: 1, userInfo: [NSLocalizedDescriptionKey: localized("无法读取此音频文件。")]) }
-                    let metadata = try await asset.load(.commonMetadata)
-                    var title = url.deletingPathExtension().lastPathComponent; var artist = tr("未知艺术家"); var album = tr("未命名专辑"); var artwork: Data?
-                    for item in metadata {
-                        switch item.commonKey {
-                        case .commonKeyTitle: title = try await item.load(.stringValue) ?? title
-                        case .commonKeyArtist: artist = try await item.load(.stringValue) ?? artist
-                        case .commonKeyAlbumName: album = try await item.load(.stringValue) ?? album
-                        case .commonKeyArtwork: artwork = try await item.load(.dataValue)
-                        default: break
-                        }
-                    }
-                    context.insert(Track(path: path, title: title, artist: artist, album: album, duration: duration, artwork: artwork))
-                    try context.save()
-                } catch { self.error = tr("导入 \(url.lastPathComponent) 失败：\(error.localizedDescription)", "Couldn't import \(url.lastPathComponent): \(error.localizedDescription)") }
+            _ = await importURLs(urls, context: context)
+        }
+    }
+
+    /// Rescans previously imported local music folders for newly added audio files.
+    /// Returns the number of newly added tracks.
+    @discardableResult
+    func rescanLocalFolders(context: ModelContext) async -> Int {
+        guard !importing else { return 0 }
+        #if MELT_PORTABLE
+        let existing = context.tracks
+        #else
+        let existing = (try? context.fetch(FetchDescriptor<Track>())) ?? []
+        #endif
+        var folders = Set<URL>()
+        for track in existing {
+            let fileURL = URL(fileURLWithPath: track.path)
+            if fileURL.path.contains("/Resources/Demo/") { continue }
+            let dir = fileURL.deletingLastPathComponent()
+            if FileManager.default.fileExists(atPath: dir.path) {
+                folders.insert(dir)
             }
         }
+        guard !folders.isEmpty else { return 0 }
+        let candidateURLs = await Task.detached(priority: .userInitiated) {
+            Self.expandAudioURLs(Array(folders))
+        }.value
+        return await importURLs(candidateURLs, context: context)
+    }
+
+    private nonisolated static func expandAudioURLs(_ roots: [URL]) -> [URL] {
+        let exts: Set<String> = ["flac", "wav", "aiff", "aif", "m4a", "mp3", "alac", "aac", "ogg", "opus", "dsf", "dff"]
+        let fm = FileManager.default
+        var results: [URL] = []
+        for root in roots {
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: root.path, isDirectory: &isDir) else { continue }
+            if !isDir.boolValue {
+                results.append(root)
+            } else if let enumerator = fm.enumerator(
+                at: root,
+                includingPropertiesForKeys: [.isRegularFileKey],
+                options: [.skipsHiddenFiles, .skipsPackageDescendants]
+            ) {
+                for case let url as URL in enumerator {
+                    if exts.contains(url.pathExtension.lowercased()) {
+                        results.append(url)
+                    }
+                }
+            }
+        }
+        return results
+    }
+
+    @discardableResult
+    private func importURLs(_ urls: [URL], context: ModelContext) async -> Int {
+        guard !importing, !urls.isEmpty else { return 0 }
+        importing = true
+        defer { importing = false }
+        var added = 0
+        for url in urls {
+            do {
+                let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+                let identity = path
+                #if MELT_PORTABLE
+                if context.tracks.contains(where: { $0.id == identity }) { continue }
+                #else
+                if try !context.fetch(FetchDescriptor<Track>(predicate: #Predicate { $0.id == identity })).isEmpty { continue }
+                #endif
+                let asset = AVURLAsset(url: url)
+                let duration = try await asset.load(.duration).seconds
+                guard duration.isFinite, duration > 0 else { continue }
+                let metadata = try await asset.load(.commonMetadata)
+                var title = url.deletingPathExtension().lastPathComponent
+                var artist = tr("未知艺术家")
+                var album = tr("未命名专辑")
+                var artwork: Data?
+                for item in metadata {
+                    switch item.commonKey {
+                    case .commonKeyTitle: title = try await item.load(.stringValue) ?? title
+                    case .commonKeyArtist: artist = try await item.load(.stringValue) ?? artist
+                    case .commonKeyAlbumName: album = try await item.load(.stringValue) ?? album
+                    case .commonKeyArtwork: artwork = try await item.load(.dataValue)
+                    default: break
+                    }
+                }
+                context.insert(Track(path: path, title: title, artist: artist, album: album, duration: duration, artwork: artwork))
+                try context.save()
+                added += 1
+            } catch {
+                self.error = tr("导入 \(url.lastPathComponent) 失败：\(error.localizedDescription)", "Couldn't import \(url.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+        return added
     }
 }

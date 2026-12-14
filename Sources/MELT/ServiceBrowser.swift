@@ -18,6 +18,7 @@ import WebKit
     private var autoBindTask: Task<Void, Never>?
     private var autoBindDone = false
     private var autoGuidanceAt = Date.distantPast
+    private var lastAutoZoomWidth: CGFloat = 0
 
     init(provider: MusicProvider, account: MusicAccount, startURL: URL? = nil) {
         self.provider = provider; self.account = account
@@ -38,11 +39,41 @@ import WebKit
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
-        webView.load(URLRequest(url: startURL ?? home))
+        webView.allowsMagnification = true
+        let initialURL = startURL ?? home
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await PlatformSessionKeeper.shared.restore(into: self.webView.configuration.websiteDataStore, accountID: identifier)
+            self.webView.load(URLRequest(url: initialURL))
+        }
+    }
+
+    func updateAutoZoom(for width: CGFloat) {
+        guard width > 100, abs(width - lastAutoZoomWidth) > 2 else { return }
+        lastAutoZoomWidth = width
+        let targetWidth: CGFloat
+        switch provider.id {
+        case "netease": targetWidth = 1140
+        case "qq": targetWidth = 1220
+        default: targetWidth = 0
+        }
+        guard targetWidth > 0 else { return }
+        let zoom = min(1.0, max(0.72, width / targetWidth))
+        if abs(webView.pageZoom - zoom) > 0.01 {
+            webView.pageZoom = zoom
+        }
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { loading = true; message = nil }
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loading = false; address = webView.url?.host ?? "" }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        loading = false
+        address = webView.url?.host ?? ""
+        let store = webView.configuration.websiteDataStore
+        let accID = account.id
+        Task { @MainActor in
+            await PlatformSessionKeeper.shared.capture(from: store, accountID: accID)
+        }
+    }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(error) }
     private func failed(_ error: Error) {
@@ -141,16 +172,28 @@ import WebKit
                     await self.readProfile(silent: true)
                     if self.boundNickname != nil {
                         self.autoBindDone = true
-                        self.message = tr("已自动绑定 \(self.boundNickname ?? "")，无需再点刷新。",
-                                          "Bound \(self.boundNickname ?? "") automatically — no extra click needed.")
+                        await PlatformSessionKeeper.shared.capture(from: self.webView.configuration.websiteDataStore, accountID: self.account.id)
+                        NotificationCenter.default.post(
+                            name: .meltServiceLoggedIn,
+                            object: nil,
+                            userInfo: ["providerID": "qq", "accountID": self.account.id]
+                        )
+                        self.message = tr("已自动绑定 \(self.boundNickname ?? "")，正在后台扫描最新收藏专辑…",
+                                          "Bound \(self.boundNickname ?? "") — scanning latest favorite albums…")
                         return
                     }
                 } else {
                     await self.refreshNetease(silent: true)
                     if self.boundNickname != nil {
                         self.autoBindDone = true
-                        self.message = tr("已自动绑定 \(self.boundNickname ?? "")，歌单会在后台导入。",
-                                          "Bound \(self.boundNickname ?? "") automatically — playlists keep importing.")
+                        await PlatformSessionKeeper.shared.capture(from: self.webView.configuration.websiteDataStore, accountID: self.account.id)
+                        NotificationCenter.default.post(
+                            name: .meltServiceLoggedIn,
+                            object: nil,
+                            userInfo: ["providerID": "netease", "accountID": self.account.id]
+                        )
+                        self.message = tr("已自动绑定 \(self.boundNickname ?? "")，正在后台扫描最新收藏专辑…",
+                                          "Bound \(self.boundNickname ?? "") — scanning latest favorite albums…")
                         return
                     }
                 }
@@ -285,8 +328,9 @@ import WebKit
             return AccountPlaylist(title: title, url: url)
         }
         let songs = (payload["songs"] as? [[String: String]] ?? []).compactMap { item -> AccountSong? in
-            guard let title = item["title"], let url = item["url"] else { return nil }
-            return AccountSong(title: title, url: url, artist: item["artist"] ?? "", album: item["album"] ?? "")
+            guard let title = item["title"], let rawURL = item["url"] else { return nil }
+            let canonicalURL = rawURL.replacingOccurrences(of: "/n/ryqq_v2/songDetail/", with: "/n/ryqq/songDetail/")
+            return AccountSong(title: title, url: canonicalURL, artist: item["artist"] ?? "", album: item["album"] ?? "")
         }
         MusicAccounts.shared.update(account.id, nickname: nickname, profileURL: profile,
                                     avatar: payload["avatar"] as? String, playlists: playlists, songs: songs,
@@ -315,7 +359,13 @@ import WebKit
             await readProfile(silent: true)
         }
         PlaylistImportService.shared.importMissing(accountID: account.id, force: true)
-        message = tr("已读取个人资料，正在把个人歌单全部导入资料库。")
+        await PlatformSessionKeeper.shared.capture(from: webView.configuration.websiteDataStore, accountID: account.id)
+        NotificationCenter.default.post(
+            name: .meltServiceLoggedIn,
+            object: nil,
+            userInfo: ["providerID": "qq", "accountID": account.id]
+        )
+        message = tr("已读取个人资料，正在把最新收藏全部导入资料库。", "Profile refreshed — syncing latest favorite songs.")
     }
 
     func refreshNetease(silent: Bool = false) async {
@@ -351,6 +401,7 @@ import WebKit
     }
 
     func clearSession() async {
+        PlatformSessionKeeper.shared.clear(accountID: account.id)
         MusicAccounts.shared.clear(account.id)
         webView.stopLoading()
         await webView.setAllMediaPlaybackSuspended(true)
@@ -362,8 +413,14 @@ import WebKit
 
 struct ServiceWebSurface: NSViewRepresentable {
     let model: ServiceBrowserModel
-    func makeNSView(context: Context) -> WKWebView { model.webView }
-    func updateNSView(_ view: WKWebView, context: Context) {}
+    let availableWidth: CGFloat
+    func makeNSView(context: Context) -> WKWebView {
+        model.updateAutoZoom(for: availableWidth)
+        return model.webView
+    }
+    func updateNSView(_ view: WKWebView, context: Context) {
+        model.updateAutoZoom(for: availableWidth)
+    }
     static func dismantleNSView(_ view: WKWebView, coordinator: ()) { view.stopLoading(); view.pauseAllMediaPlayback(completionHandler: nil) }
 }
 
@@ -383,7 +440,7 @@ struct ServiceBrowser: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Text(LocalizedStringKey(provider.name)).font(.headline)
+                Text(LocalizedStringKey(provider.name)).font(.headline).lineLimit(1)
                 Text(model.address).font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if model.loading { ProgressView().controlSize(.small) }
@@ -419,8 +476,10 @@ struct ServiceBrowser: View {
                 .font(.caption).foregroundStyle(.secondary).padding(.horizontal).padding(.bottom, 10)
             if let message = model.message { Text(message).font(.callout).foregroundStyle(.orange).padding(10) }
             Divider()
-            ServiceWebSurface(model: model)
-        }.frame(minWidth: 960, minHeight: 660)
+            GeometryReader { proxy in
+                ServiceWebSurface(model: model, availableWidth: proxy.size.width)
+            }
+        }.frame(minWidth: 1140, idealWidth: 1200, minHeight: 720, idealHeight: 760)
             .task {
                 if ProcessInfo.processInfo.environment["MELT_SERVICE_REFRESH"] == "1", provider.id == "qq" {
                     try? await Task.sleep(for: .seconds(1.5))

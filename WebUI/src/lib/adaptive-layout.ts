@@ -93,8 +93,8 @@ function nextRawMode(width: number, previous: AdaptiveLayoutMode): AdaptiveLayou
 
 function sidebarWidthFor(mode: AdaptiveLayoutMode): number {
   if (mode === 'expanded') return 224
-  if (mode === 'compact') return 78
-  return 70
+  if (mode === 'compact') return 80
+  return 76
 }
 
 function buildSnapshot(): AdaptiveLayout {

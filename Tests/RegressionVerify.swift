@@ -231,7 +231,7 @@ import AVFoundation
         let near = meltPointerPush(dx: 10, dy: 0, reach: 74)
         let far = meltPointerPush(dx: 60, dy: 0, reach: 74)
         check(near.0 > far.0 && far.0 > 0, "pointer push decays smoothly with distance")
-        var psim = MeltParticleSim(unitHomes: [(0.5, 0.5), (0.2, 0.8), (0.8, 0.3)])
+        let psim = MeltParticleSim(unitHomes: [(0.5, 0.5), (0.2, 0.8), (0.8, 0.3)])
         check(psim.count == 3, "particle sim pool matches its homes")
         for _ in 0..<60 {
             psim.step(dt: 1.0 / 45, t: 1, sizeX: 400, sizeY: 400, originX: 0, originY: 0,

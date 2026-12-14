@@ -816,7 +816,6 @@ struct MeltBrandMark: View {
 
     var body: some View {
         let colors = meltColors(scheme)
-        let dark = scheme == .dark
         HStack(spacing: 9) {
             brandGlyph(size: iconSize)
                 .frame(width: iconSize * 1.02, height: iconSize * 1.02)
@@ -2380,15 +2379,17 @@ struct OpticalFade: View {
     private var quality: Double { (MeltQuality(rawValue: qualityRaw) ?? .high).ambientScale }
     private var turning: Bool { playing && organic > 0.5 && !reduce }
 
-    private static func smoother(_ t: Double) -> Double {
+    private nonisolated static func smoother(_ t: Double) -> Double {
         let x = min(1, max(0, t))
         return x * x * x * (x * (x * 6 - 15) + 10)
     }
 
     var body: some View {
+        let silverValue = silver
+        let qualityValue = quality
         TimelineView(.animation(minimumInterval: 1.0 / 15.0, paused: !enabled || !turning)) { ctx in
             Canvas(opaque: false) { g, size in
-                guard enabled, quality > 0, size.width > 60,
+                guard enabled, qualityValue > 0, size.width > 60,
                       ProcessInfo.processInfo.environment["MELT_FADE_OFF"] != "1" else { return }
                 let t = turning ? ctx.date.timeIntervalSinceReferenceDate : 0
                 let w = max(40, min(320, width)) * previewScale
@@ -2398,7 +2399,6 @@ struct OpticalFade: View {
                 let sway = turning ? sin(t * 0.09) * (5 * organic / 100) : 0
                 let rim = boundaryX + sway
                 let startX = rim - lead
-                let endX = rim + w
                 let preserve = min(1, max(0, blackPreserve / 100))
                 let dissolve = min(1, max(0, dissolution / 100))
                 let lensGain = min(1, max(0, lens / 100))
@@ -2411,13 +2411,13 @@ struct OpticalFade: View {
                 func rightAlpha(_ d: Double) -> Double {
                     let absorb = 1 - preserve * Self.smoother(min(1, d))
                     let body = base * pow(1 - Self.smoother(min(1, d / soft)), 1.3)
-                    let crest = 0.05 * (silver / 100) * exp(-pow((d - 0.025) / 0.085, 2))
+                    let crest = 0.05 * (silverValue / 100) * exp(-pow((d - 0.025) / 0.085, 2))
                     let edge = 0.026 * lensGain * exp(-pow(d / 0.035, 2))
                     return (body + crest + edge) * absorb * breathe
                 }
                 func rightChroma(_ d: Double) -> Double {
                     let absorb = 1 - preserve * Self.smoother(min(1, d))
-                    return 0.05 * pow(1 - Self.smoother(min(1, d / 0.8)), 1.7) * absorb * quality
+                    return 0.05 * pow(1 - Self.smoother(min(1, d / 0.8)), 1.7) * absorb * qualityValue
                 }
                 let rimAlpha = rightAlpha(0)
                 let rimChroma = rightChroma(0)

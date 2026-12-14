@@ -102,16 +102,20 @@ private struct ITLibrarySnapshot: Sendable {
         if authorization == .authorized {
             status = tr("已获系统授权，正在读取 MusicKit…")
             do {
-                var request = MusicLibraryRequest<MusicKit.Song>()
-                request.limit = 100
-                request.offset = more ? songs.count : 0
-                let response = try await request.response()
-                if more {
-                    songs.append(contentsOf: response.items)
-                } else {
-                    songs = Array(response.items)
-                }
-                hasMore = response.items.count == 100
+                var fetchedSongs: [MusicKit.Song] = more ? songs : []
+                var offset = more ? songs.count : 0
+                var batchCount = 0
+                repeat {
+                    var request = MusicLibraryRequest<MusicKit.Song>()
+                    request.limit = 100
+                    request.offset = offset
+                    let response = try await request.response()
+                    batchCount = response.items.count
+                    fetchedSongs.append(contentsOf: response.items)
+                    offset += batchCount
+                } while batchCount == 100 && fetchedSongs.count < 1000
+                songs = fetchedSongs
+                hasMore = batchCount == 100
 
                 if !more {
                     var listRequest = MusicLibraryRequest<MusicKit.Playlist>()
@@ -119,7 +123,7 @@ private struct ITLibrarySnapshot: Sendable {
                     playlists = Array(try await listRequest.response().items)
                 }
 
-                for pl in playlists {
+                for pl in playlists where AccountPlaylist(title: pl.name, url: "melt://apple/mkplaylist/\(pl.id.rawValue)").isFavoriteCollection {
                     let plURL = "melt://apple/mkplaylist/\(pl.id.rawValue)"
                     let accountPL = AccountPlaylist(title: pl.name, url: plURL)
                     mergedPlaylists.append(accountPL)
@@ -150,29 +154,12 @@ private struct ITLibrarySnapshot: Sendable {
                         mergedSongsByPlaylist[plURL] = plSongs
                     }
                 }
-
-                for song in songs {
-                    let songURL = "melt://apple/mk/\(song.id.rawValue)"
-                    mkSongs[songURL] = song
-                    let item = AccountSong(
-                        title: song.title,
-                        url: songURL,
-                        artist: song.artistName,
-                        album: song.albumTitle ?? ""
-                    )
-                    if seenSongIDs.insert(item.id).inserted {
-                        mergedAllSongs.append(item)
-                    }
-                    if let artURL = song.artwork?.url(width: 500, height: 500) {
-                        artBatch[songURL] = artURL
-                    }
-                }
             } catch {
                 self.error = error.localizedDescription
             }
         }
 
-        // Tier 2: iTunesLibrary framework (works without MusicKit entitlement for downloaded/local library)
+        // Tier 2: iTunesLibrary framework — ONLY sync the user's Loved / Favorite Songs collection
         let itSnap = await Task.detached(priority: .userInitiated) { () -> ITLibrarySnapshot? in
             guard let lib = try? ITLibrary(apiVersion: "1.1") else { return nil }
             var pls: [ITLibrarySnapshot.PlaylistDTO] = []
@@ -181,11 +168,15 @@ private struct ITLibrarySnapshot: Sendable {
 
             for pl in lib.allPlaylists {
                 guard !pl.isMaster else { continue }
-                let kind = pl.distinguishedKind
-                guard kind.rawValue == 0 || kind == .kindMusic else { continue }
+                let lower = pl.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let isFav = pl.distinguishedKind == .kindLovedSongs ||
+                    lower.contains("喜爱") || lower.contains("我喜欢") ||
+                    lower.contains("favorite") || lower.contains("favourite") ||
+                    lower.contains("loved") || lower.contains("liked")
+                guard isFav else { continue }
                 let songItems = pl.items.filter { $0.mediaKind == .kindSong }
                 guard !songItems.isEmpty else { continue }
-                let dtos: [ITLibrarySnapshot.TrackDTO] = songItems.prefix(300).map { item in
+                let dtos: [ITLibrarySnapshot.TrackDTO] = songItems.map { item in
                     let id = "melt://apple/it/\(item.persistentID.stringValue)"
                     let dto = ITLibrarySnapshot.TrackDTO(
                         id: id,
@@ -207,8 +198,9 @@ private struct ITLibrarySnapshot: Sendable {
                 ))
             }
 
+            // Also include individually starred/rated favorite songs in library if no loved playlist existed
             if all.isEmpty {
-                for item in lib.allMediaItems.prefix(300) where item.mediaKind == .kindSong {
+                for item in lib.allMediaItems where item.mediaKind == .kindSong && item.rating >= 80 {
                     let id = "melt://apple/it/\(item.persistentID.stringValue)"
                     if seenIT.insert(id).inserted {
                         all.append(ITLibrarySnapshot.TrackDTO(
@@ -249,26 +241,29 @@ private struct ITLibrarySnapshot: Sendable {
             }
         }
 
-        // Tier 3: Music.app JXA bridge (handles iCloud Music Library playlists like 《牛来》 when MusicKit entitlement is absent)
-        if mergedAllSongs.isEmpty && allowMusicAppPrompt {
-            status = tr("正在从「音乐」App 读取云端歌单…", "Reading playlists from Music.app…")
-            let jxaResult = await Task.detached(priority: .userInitiated) { () -> [(title: String, id: String, songs: [AccountSong])]? in
+        // Tier 3: Music.app JXA bridge — ONLY sync Favorite Songs / 喜爱歌曲 / favorited tracks
+        if authorization != .authorized && allowMusicAppPrompt {
+            status = tr("正在从「音乐」App 同步喜爱收藏…", "Syncing Favorite Songs from Music.app…")
+            let jxaResult = await Task.detached(priority: .userInitiated) { () -> (playlists: [(title: String, id: String, songs: [AccountSong])], librarySongs: [AccountSong])? in
                 let script = #"""
                 const m = Application("Music");
                 const out = [];
-                let total = 0;
+                const favSongs = [];
+                const isFavName = (s) => /喜爱|我喜欢|favorite|favourite|loved|liked/i.test(String(s || ''));
                 const pls = m.userPlaylists();
-                for (let i = 0; i < pls.length && total < 500; i++) {
+                for (let i = 0; i < pls.length; i++) {
                   const pl = pls[i];
                   let name = '';
                   try { name = pl.name(); } catch (_) { continue; }
+                  let isLovedKind = false;
+                  try { isLovedKind = /loved|favorite/i.test(String(pl.specialKind() || '')); } catch (_) {}
+                  if (!isLovedKind && !isFavName(name)) continue;
                   let pid = '';
                   try { pid = String(pl.id()); } catch (_) { pid = String(i); }
                   let tracks = [];
                   try { tracks = pl.tracks(); } catch (_) { tracks = []; }
                   const rows = [];
-                  const cap = Math.min(tracks.length, 250);
-                  for (let j = 0; j < cap && total < 500; j++) {
+                  for (let j = 0; j < tracks.length; j++) {
                     const t = tracks[j];
                     try {
                       const title = t.name() || '';
@@ -280,14 +275,39 @@ private struct ITLibrarySnapshot: Sendable {
                         artist: String(t.artist() || ''),
                         album: String(t.album() || '')
                       });
-                      total++;
                     } catch (_) {}
                   }
                   if (rows.length > 0) {
                     out.push({ title: String(name), id: pid, songs: rows });
                   }
                 }
-                JSON.stringify(out);
+                if (out.length === 0) {
+                  try {
+                    const libPls = m.libraryPlaylists();
+                    if (libPls && libPls.length > 0) {
+                      const libTracks = libPls[0].tracks();
+                      for (let j = libTracks.length - 1; j >= 0; j--) {
+                        const t = libTracks[j];
+                        try {
+                          let starred = false;
+                          try { if (t.favorited && t.favorited()) starred = true; } catch (_) {}
+                          try { if (!starred && t.loved && t.loved()) starred = true; } catch (_) {}
+                          if (!starred) continue;
+                          const title = t.name() || '';
+                          if (!title) continue;
+                          const dbid = t.databaseID();
+                          favSongs.push({
+                            title: String(title),
+                            url: 'melt://apple/musicapp/' + dbid,
+                            artist: String(t.artist() || ''),
+                            album: String(t.album() || '')
+                          });
+                        } catch (_) {}
+                      }
+                    }
+                  } catch (_) {}
+                }
+                JSON.stringify({ playlists: out, librarySongs: favSongs });
                 """#
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
@@ -299,10 +319,11 @@ private struct ITLibrarySnapshot: Sendable {
                 let data = pipe.fileHandleForReading.readDataToEndOfFile()
                 process.waitUntilExit()
                 guard process.terminationStatus == 0,
-                      let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+                      let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                     return nil
                 }
-                return arr.compactMap { item in
+                let arr = (root["playlists"] as? [[String: Any]]) ?? []
+                let parsedPlaylists: [(title: String, id: String, songs: [AccountSong])] = arr.compactMap { item in
                     guard let title = item["title"] as? String,
                           let pid = item["id"] as? String,
                           let rawSongs = item["songs"] as? [[String: String]] else { return nil }
@@ -312,16 +333,37 @@ private struct ITLibrarySnapshot: Sendable {
                     }
                     return parsed.isEmpty ? nil : (title, pid, parsed)
                 }
+                let rawLib = (root["librarySongs"] as? [[String: String]]) ?? []
+                let parsedLib = rawLib.compactMap { r -> AccountSong? in
+                    guard let t = r["title"], let u = r["url"], !t.isEmpty else { return nil }
+                    return AccountSong(title: t, url: u, artist: r["artist"] ?? "", album: r["album"] ?? "")
+                }
+                return (parsedPlaylists, parsedLib)
             }.value
 
-            if let jxaResult, !jxaResult.isEmpty {
+            if let jxaResult, (!jxaResult.playlists.isEmpty || !jxaResult.librarySongs.isEmpty) {
                 nickname = "Apple Music · 本机"
-                for pl in jxaResult {
+                var seenKeys = Set(mergedAllSongs.map { "\($0.title.lowercased())|\($0.artist.lowercased())" })
+                for pl in jxaResult.playlists {
                     let plURL = "melt://apple/apppl/\(pl.id)"
-                    mergedPlaylists.append(AccountPlaylist(title: pl.title, url: plURL))
-                    mergedSongsByPlaylist[plURL] = pl.songs
-                    for s in pl.songs where seenSongIDs.insert(s.id).inserted {
-                        mergedAllSongs.append(s)
+                    if !mergedPlaylists.contains(where: { $0.title == pl.title }) {
+                        mergedPlaylists.append(AccountPlaylist(title: pl.title, url: plURL))
+                        mergedSongsByPlaylist[plURL] = pl.songs
+                    } else if let existingPL = mergedPlaylists.first(where: { $0.title == pl.title }),
+                              (mergedSongsByPlaylist[existingPL.url]?.count ?? 0) < pl.songs.count {
+                        mergedSongsByPlaylist[existingPL.url] = pl.songs
+                    }
+                    for s in pl.songs {
+                        let key = "\(s.title.lowercased())|\(s.artist.lowercased())"
+                        if seenSongIDs.insert(s.id).inserted && seenKeys.insert(key).inserted {
+                            mergedAllSongs.append(s)
+                        }
+                    }
+                }
+                for s in jxaResult.librarySongs {
+                    let key = "\(s.title.lowercased())|\(s.artist.lowercased())"
+                    if seenSongIDs.insert(s.id).inserted && seenKeys.insert(key).inserted {
+                        mergedAllSongs.insert(s, at: 0)
                     }
                 }
             }
@@ -332,8 +374,8 @@ private struct ITLibrarySnapshot: Sendable {
         }
 
         if !mergedAllSongs.isEmpty || !mergedPlaylists.isEmpty {
-            let msg = tr("已读取 \(mergedAllSongs.count) 首歌曲 · \(mergedPlaylists.count) 个歌单",
-                         "Read \(mergedAllSongs.count) songs · \(mergedPlaylists.count) playlists")
+            let msg = tr("已同步「喜爱收藏」· \(mergedAllSongs.count) 首歌",
+                         "Synced Favorites · \(mergedAllSongs.count) songs")
             status = msg
             MusicAccounts.shared.applyAppleMusic(
                 nickname: nickname,
@@ -343,11 +385,11 @@ private struct ITLibrarySnapshot: Sendable {
                 status: msg
             )
         } else if authorization != .authorized {
-            status = tr("未获 MusicKit 授权且本机「音乐」资料库为空；请允许 CRYSTAL 访问「音乐」或打开 Apple Music 添加曲目。",
-                        "Not authorized for MusicKit and local Music library is empty.")
+            status = tr("未获 MusicKit 授权且本机「音乐」喜爱收藏为空；请允许访问「音乐」或在「音乐」App 收藏歌曲。",
+                        "Not authorized or no favorite songs found in Music.app.")
         } else {
-            status = tr("已授权但资料库暂无曲目（可确认「音乐」App 中已有歌单）。",
-                        "Authorized, but no tracks found in Music library.")
+            status = tr("已扫描完成，Apple Music 暂无喜爱收藏曲目。",
+                        "Scan complete — no favorite tracks found in Apple Music.")
         }
     }
 

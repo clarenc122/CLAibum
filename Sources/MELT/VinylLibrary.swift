@@ -77,7 +77,7 @@ enum VinylLibrary {
                                    urlString: $0.url, localPath: nil,
                                    providerID: account.providerID, accountID: account.id)
                     },
-                    artworkURL: OnlinePlayback.shared.artwork[first.id],
+                    artworkURL: OnlinePlayback.shared.artworkURL(for: first.id),
                     artworkData: AppleMusicSyncManager.shared.artworkData(for: first.id),
                     dominantColor: .white
                 ))

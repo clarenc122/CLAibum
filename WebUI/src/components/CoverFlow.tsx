@@ -1,6 +1,8 @@
 import { memo, useEffect, useRef, useState } from 'react'
 
+import { SeasonalCoverCap } from '@/components/SeasonalOverlay'
 import type { AlbumTrack } from '@/data/albums'
+import type { SeasonalEditionId } from '@/lib/seasonal'
 
 export function AlbumArtwork({
   kind,
@@ -12,19 +14,31 @@ export function AlbumArtwork({
   artworkUrl?: string
 }) {
   const [imgFailed, setImgFailed] = useState(false)
+  const [retryCount, setRetryCount] = useState(0)
 
   useEffect(() => {
     setImgFailed(false)
+    setRetryCount(0)
   }, [artworkUrl])
 
   if (artworkUrl && !imgFailed) {
+    const resolvedSrc =
+      retryCount > 0
+        ? `${artworkUrl}${artworkUrl.includes('?') ? '&' : '?'}r=${retryCount}`
+        : artworkUrl
     return (
       <div className="relative h-full w-full overflow-hidden bg-[#121318]">
         <img
-          key={artworkUrl}
-          src={artworkUrl}
+          key={`${artworkUrl}#${retryCount}`}
+          src={resolvedSrc}
           alt={title}
-          onError={() => setImgFailed(true)}
+          onError={() => {
+            if (retryCount < 2) {
+              window.setTimeout(() => setRetryCount((n) => n + 1), 650 * (retryCount + 1))
+            } else {
+              setImgFailed(true)
+            }
+          }}
           className="h-full w-full object-cover"
         />
       </div>
@@ -196,6 +210,8 @@ type CoverFlowProps = {
   layoutMode?: 'expanded' | 'compact' | 'minimum'
   coverSpacing?: 'compact' | 'medium' | 'wide'
   coverTilt?: 'subtle' | 'classic' | 'dramatic'
+  seasonalEdition?: SeasonalEditionId
+  seasonalAccumulation?: number
 }
 
 type FlowGeometry = { width: number; height: number }
@@ -213,6 +229,8 @@ export const CoverFlow = memo(function CoverFlow({
   layoutMode = 'expanded',
   coverSpacing = 'medium',
   coverTilt = 'classic',
+  seasonalEdition = 'off',
+  seasonalAccumulation = 0,
 }: CoverFlowProps) {
   const stageRef = useRef<HTMLDivElement | null>(null)
   const [geometry, setGeometry] = useState<FlowGeometry>({ width: 0, height: 0 })
@@ -267,6 +285,13 @@ export const CoverFlow = memo(function CoverFlow({
                 }`}
               >
                 <AlbumArtwork kind={item.artworkKind} title={item.title} artworkUrl={item.artworkUrl} />
+                {seasonalEdition !== 'off' && (
+                  <SeasonalCoverCap
+                    edition={seasonalEdition}
+                    accumulation={isActive ? seasonalAccumulation : seasonalAccumulation * 0.65}
+                    compact
+                  />
+                )}
                 <div className="pointer-events-none absolute inset-0 rounded-[inherit] border border-white/25" />
               </button>
             )
@@ -356,20 +381,27 @@ export const CoverFlow = memo(function CoverFlow({
                 : 'transition-[transform,opacity,filter] duration-[240ms] ease-[cubic-bezier(0.16,1,0.3,1)]'
             } outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
               isActive
-                ? 'border border-white/75 shadow-[0_26px_64px_rgba(15,23,42,0.36),0_8px_22px_rgba(15,23,42,0.22)]'
-                : 'border border-white/30 shadow-[0_14px_34px_rgba(15,23,42,0.22)] hover:border-white/50'
+                ? 'border border-white/45 dark:border-white/18 shadow-[0_24px_58px_rgba(15,23,42,0.28),0_8px_20px_rgba(15,23,42,0.14)] dark:shadow-[0_28px_66px_rgba(0,0,0,0.58),0_8px_24px_rgba(0,0,0,0.34)]'
+                : 'border border-white/25 dark:border-white/10 shadow-[0_14px_32px_rgba(15,23,42,0.16)] dark:shadow-[0_16px_36px_rgba(0,0,0,0.44)] hover:border-white/45'
             }`}
           >
             <AlbumArtwork kind={item.artworkKind} title={item.title} artworkUrl={item.artworkUrl} />
-            {/* Crisp Liquid Glass top specular edge highlight matching CLAibum logo */}
+            {seasonalEdition !== 'off' && abs <= 1.25 && (
+              <SeasonalCoverCap
+                edition={seasonalEdition}
+                accumulation={isActive ? seasonalAccumulation : seasonalAccumulation * 0.58}
+                compact={!isActive}
+              />
+            )}
+            {/* Restrained glass top rim refraction */}
             <div
               aria-hidden
               className="pointer-events-none absolute inset-0"
               style={{
                 borderRadius: 'inherit',
                 background:
-                  'linear-gradient(155deg, rgba(255,255,255,0.24) 0%, rgba(255,255,255,0.04) 26%, transparent 55%)',
-                boxShadow: 'inset 0 1px 1.5px rgba(255,255,255,0.42)',
+                  'linear-gradient(155deg, rgba(255,255,255,0.18) 0%, rgba(255,255,255,0.03) 24%, transparent 52%)',
+                boxShadow: 'inset 0 1px 1px rgba(255,255,255,0.32)',
               }}
             />
           </button>

@@ -19,6 +19,7 @@ type ServicesViewProps = {
   services: MusicServiceItem[]
   onToggleConnection: (id: string) => void
   onRefreshService: (id: string) => void
+  onScanAllServices?: () => void
   onToggleAutoSync: (id: string, checked: boolean) => void
   onOpenGuide?: () => void
   accent: ThemeAccent
@@ -30,14 +31,46 @@ export const ServicesView = memo(function ServicesView({
   services,
   onToggleConnection,
   onRefreshService,
+  onScanAllServices,
   onToggleAutoSync,
   onOpenGuide: _onOpenGuide,
   accent,
   showGrid,
 }: ServicesViewProps) {
+  const anySyncing = services.some((s) => s.syncing)
   return (
-    <section className="relative flex min-h-0 flex-col gap-6 overflow-auto px-8 pt-2 pb-6">
+    <section className="relative flex min-h-0 flex-col gap-5 overflow-auto px-8 pt-2 pb-6">
       {showGrid && <RefractionGrid className="absolute top-0 left-1/2 -z-10 -translate-x-1/2" />}
+
+      {/* Auto-scan status bar + one-click full rescan */}
+      <div className="flex flex-wrap items-center justify-between gap-3 px-1">
+        <p className="text-[12.5px] opacity-70">
+          {t(
+            lang,
+            '每次启动与登录都会自动扫描已开启同步的音源，第一时间拉取最新收藏专辑。',
+            'Automatically scans enabled services for new favorite albums on every launch & sign-in.',
+          )}
+        </p>
+        {onScanAllServices && (
+          <GlassButton
+            size="md"
+            material="clear"
+            disabled={anySyncing}
+            icon={
+              <HugeiconsIcon
+                icon={ArrowReloadHorizontalIcon}
+                className={anySyncing ? 'animate-spin' : ''}
+              />
+            }
+            iconPosition="start"
+            onClick={onScanAllServices}
+          >
+            {anySyncing
+              ? t(lang, '扫描中…', 'Scanning…')
+              : t(lang, '重新扫描新专辑', 'Scan New Albums')}
+          </GlassButton>
+        )}
+      </div>
 
       {/* Flagship Service Cards */}
       <div data-tour="tour-svc-cards" className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -85,11 +118,17 @@ export const ServicesView = memo(function ServicesView({
                     <GlassButton
                       size="md"
                       material="clear"
-                      icon={<HugeiconsIcon icon={ArrowReloadHorizontalIcon} />}
+                      disabled={Boolean(svc.syncing)}
+                      icon={
+                        <HugeiconsIcon
+                          icon={ArrowReloadHorizontalIcon}
+                          className={svc.syncing ? 'animate-spin' : ''}
+                        />
+                      }
                       iconPosition="start"
                       onClick={() => onRefreshService(svc.id)}
                     >
-                      {t(lang, '同步', 'Sync')}
+                      {svc.syncing ? t(lang, '扫描中…', 'Scanning…') : t(lang, '同步', 'Sync')}
                     </GlassButton>
                   )}
                   <GlassButton

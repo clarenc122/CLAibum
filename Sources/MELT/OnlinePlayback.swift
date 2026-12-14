@@ -34,23 +34,72 @@ final class OnlineWebView: WKWebView {
             }
         }
         let raw = UserDefaults.standard.dictionary(forKey: "albumArtwork.v4") as? [String: String] ?? [:]
-        return raw.compactMapValues(URL.init(string:))
+        var map = raw.compactMapValues(URL.init(string:))
+        // Populate canonical keys so ryqq vs ryqq_v2 and NetEase URL variants always resolve existing covers
+        for (k, v) in Array(map) {
+            if let canon = OnlinePlayback.canonicalArtworkKey(for: k), map[canon] == nil {
+                map[canon] = v
+            }
+        }
+        return map
     }()
     private var artworkPersistTask: Task<Void, Never>?
 
+    static func canonicalArtworkKey(for rawID: String) -> String? {
+        if let range = rawID.range(of: #"/songDetail/([A-Za-z0-9]+)"#, options: .regularExpression) {
+            let tail = rawID[range].replacingOccurrences(of: "/songDetail/", with: "")
+            if !tail.isEmpty { return "qq:\(tail)" }
+        }
+        if rawID.contains("163.com"), let songID = neteaseSongID(rawID), !songID.isEmpty {
+            return "netease:\(songID)"
+        }
+        return nil
+    }
+
+    func artworkURL(for id: String) -> URL? {
+        if let direct = artwork[id] { return direct }
+        if let canon = Self.canonicalArtworkKey(for: id), let byCanon = artwork[canon] {
+            return byCanon
+        }
+        if id.contains("/n/ryqq_v2/songDetail/") {
+            let alt = id.replacingOccurrences(of: "/n/ryqq_v2/songDetail/", with: "/n/ryqq/songDetail/")
+            if let found = artwork[alt] { return found }
+        } else if id.contains("/n/ryqq/songDetail/") {
+            let alt = id.replacingOccurrences(of: "/n/ryqq/songDetail/", with: "/n/ryqq_v2/songDetail/")
+            if let found = artwork[alt] { return found }
+        }
+        return nil
+    }
+
     func cacheArtwork(_ url: URL, for id: String) {
-        guard artwork[id] != url else { return }
-        artwork[id] = url
-        scheduleArtworkPersist()
+        let canon = Self.canonicalArtworkKey(for: id)
+        var changed = false
+        if artwork[id] != url {
+            artwork[id] = url
+            changed = true
+        }
+        if let canon, artwork[canon] != url {
+            artwork[canon] = url
+            changed = true
+        }
+        if changed {
+            scheduleArtworkPersist()
+        }
     }
 
     func cacheArtworkBatch(_ map: [String: URL]) {
         guard !map.isEmpty else { return }
         var next = artwork
         var changed = false
-        for (id, url) in map where artwork[id] != url {
-            next[id] = url
-            changed = true
+        for (id, url) in map {
+            if next[id] != url {
+                next[id] = url
+                changed = true
+            }
+            if let canon = Self.canonicalArtworkKey(for: id), next[canon] != url {
+                next[canon] = url
+                changed = true
+            }
         }
         if changed {
             artwork = next
@@ -69,21 +118,40 @@ final class OnlineWebView: WKWebView {
 
     @Published var webView: WKWebView?
     @Published private(set) var preloadWebView: WKWebView?
-    @Published var showSource = false
+    @Published private(set) var warmDeckViews: [WKWebView] = []
+    @Published var showSource = false {
+        didSet {
+            guard showSource != oldValue else { return }
+            syncContentBlockerForActiveView()
+        }
+    }
     @Published var loading = false
     @Published var volume = 0.8
-    var shuffle = false
+    var shuffle = false {
+        didSet {
+            if shuffle != oldValue {
+                plannedNextIndex = nil
+                plannedNextSongID = nil
+                if active && playing { scheduleLookaheadPrewarm() }
+            }
+        }
+    }
     var repeatAll = false
     @Published var domLyrics: [String] = []
     @Published var domLyricIndex: Int = -1
+    private(set) var telemetry = PlaybackScheduleTelemetry()
     private var accountID: UUID?
     private var providerID = "qq"
     private var poll: Task<Void, Never>?
-    private var preloadSongID: String?
-    private var preloadAccountID: UUID?
-    private var preloadReady = false
+    private var warmDecks: [WarmDeckSlot] = []
+    private var prewarmTimeouts: [UUID: Task<Void, Never>] = [:]
+    private var speculateTask: Task<Void, Never>?
+    private var hotSpareReplenishTask: Task<Void, Never>?
+    private var skipCoalescer = SkipCoalescer()
+    private var pipelineWarmedUp = false
+    private var plannedNextIndex: Int?
+    private var plannedNextSongID: String?
     private var preloadAttempt: UUID?
-    private var preloadPosition: Int?
     private var sourceAccount: MusicAccount?
     private var sampleID: UUID?
     private var pendingNavigation: WKNavigation?
@@ -122,6 +190,7 @@ final class OnlineWebView: WKWebView {
     private var oauthPopupWindow: NSWindow?
     private var seekLockUntil: Date = .distantPast
     private var seekTarget: Double = 0
+    private var pausedAtTime: Double?
     var index: Int {
         if queue.indices.contains(queuePosition), queue[queuePosition].id == current?.id { return queuePosition }
         return queue.firstIndex(where: { $0.id == current?.id }) ?? 0
@@ -142,6 +211,9 @@ final class OnlineWebView: WKWebView {
         let local = localPlayer
         let q = queue
         Task { @MainActor [weak self] in
+            if let accID {
+                PlatformSessionKeeper.shared.clear(accountID: accID)
+            }
             await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
             guard let self, self.selectionID == generation, self.webView === view, self.pausedByUser else { return }
             self.message = tr("已清除平台网页登录，请在下方选择「微信登录」扫码。", "Cleared platform session — sign in with WeChat below.")
@@ -168,10 +240,30 @@ final class OnlineWebView: WKWebView {
                 : tr("这个来源尚未接入主页播放。")
             return
         }
-        let canPromote = preloadReady && preloadSongID == song.id && preloadAccountID == account.id
-            && position == preloadPosition && sourceAccount?.profileURL == account.profileURL
-            && sourceAccount?.nickname == account.nickname && MusicAccounts.shared.matches(account)
-        let isUnusedView = sourceAccount == nil && accountID == account.id && webView != nil
+        skipCoalescer.cancel()
+        speculateTask?.cancel()
+        speculateTask = nil
+
+        let previousWebView = webView as? OnlineWebView
+        let previousSong = current
+        let previousAccountID = accountID
+        let previousProviderID = providerID
+        let previousQueuePos = queuePosition
+        // Only retain previous deck for NetEase (direct <audio>); for QQ Music always cleanly
+        // tear down & unload the previous player WebView to prevent any WebAudio/detached ghost audio.
+        let canRetainPrevious = provider == "netease"
+            && previousWebView != nil
+            && previousSong != nil
+            && previousSong?.id != song.id
+            && previousAccountID == account.id
+            && previousProviderID == provider
+            && playerStarted
+            && !mutedForWrongSong
+            && !needsReload
+            && !showSource
+
+        let matchingWarmSlot = takeWarmDeck(songID: song.id, accountID: account.id, providerID: provider)
+        let isUnusedView = matchingWarmSlot == nil && sourceAccount == nil && accountID == account.id && webView != nil
         sourceAccount = account
         local.stepUnified = nil
         reconnectTask?.cancel()
@@ -182,7 +274,7 @@ final class OnlineWebView: WKWebView {
         lastMovingAt = Date()
         clockHasMoved = false
         providerID = provider
-        Self.trace("play song=\(song.title) url=\(song.url) queue=\(requested?.count ?? account.songs.count) reusedWebView=\(webView != nil)")
+        telemetry.totalPlays += 1
         local.pause(); localPlayer = local; active = true
         if let requested, !requested.isEmpty { queue = requested }
         else { queue = account.importedSongs }
@@ -194,15 +286,21 @@ final class OnlineWebView: WKWebView {
             queue = [song]
             queuePosition = 0
         }
+        // Reset planned next index if it pointed to the track we are now playing
+        if plannedNextSongID == song.id || plannedNextIndex == queuePosition {
+            plannedNextIndex = nil
+            plannedNextSongID = nil
+        }
         current = song
         progress = 0; duration = 0; playing = false; loading = true
         domLyrics = []; domLyricIndex = -1
-        message = provider == "netease" ? tr("正在连接网易云音乐…", "Connecting to NetEase Cloud Music…") : tr("正在连接 QQ 音乐…")
+        message = nil
         pausedByUser = false
         sampleID = nil
         pendingNavigation = nil
         seekLockUntil = .distantPast
         seekTarget = 0
+        pausedAtTime = nil
         observedClockRunning = false
         navigationCommitted = false
         mismatchSince = nil
@@ -219,84 +317,256 @@ final class OnlineWebView: WKWebView {
         poll?.cancel()
         snapshotSongID = nil; snapshotBody = nil
 
-        let disarmOld = #"""
-        (() => {
-          const docs = [document];
-          for (const f of document.querySelectorAll('iframe')) {
-            try { if (f.contentDocument) docs.push(f.contentDocument); } catch (_) {}
-          }
-          for (const d of docs) {
-            const w = d.defaultView;
-            if (w) { w.__meltUserPaused = true; w.__meltAllowPlay = false; w.__meltToken = 'stale'; }
-            const all = [...(((w && w.__meltMedia) || [])), ...d.querySelectorAll('audio,video')];
-            for (const e of all) { try { e.muted = true; e.pause(); } catch (_) {} }
-          }
-        })()
-        """#
-
-        // A QQ player stores the old song list in sessionStorage. Reusing its tab
-        // also lets a delayed navigation or a late play() reach the new selection.
-        if !isUnusedView, let old = webView {
-            old.navigationDelegate = nil
-            old.uiDelegate = nil
-            old.stopLoading()
-            old.evaluateJavaScript(disarmOld, completionHandler: nil)
-            old.setAllMediaPlaybackSuspended(true, completionHandler: nil)
-            old.pauseAllMediaPlayback(completionHandler: nil)
-            old.configuration.userContentController.removeScriptMessageHandler(forName: "meltMediaStarted")
-            old.configuration.userContentController.removeScriptMessageHandler(forName: "meltMediaClock")
-            old.configuration.userContentController.removeScriptMessageHandler(forName: "meltMediaEnded")
+        // Park the previous active deck as a silent buffered `.previousRetained` slot
+        // (for instant ~50 ms Previous switching), or tear it down cleanly.
+        if !isUnusedView, let old = previousWebView {
+            if canRetainPrevious, let prevSong = previousSong {
+                demoteActiveToPreviousSlot(
+                    old,
+                    song: prevSong,
+                    accountID: account.id,
+                    providerID: provider,
+                    position: previousQueuePos
+                )
+            } else {
+                teardownWebView(old)
+            }
         }
 
-        // Fast path: promote the silently prewarmed next-track WebView (which is
-        // already mounted in OnlineDeckSurface with real layout) so switching
-        // tracks skips page download & hydration.
-        if canPromote, let readyView = preloadWebView {
-            preloadWebView = nil
-            preloadSongID = nil
-            preloadAccountID = nil
-            preloadPosition = nil
-            preloadReady = false
+        // Ensure all background warm slots stay strictly silenced & suspended while active plays.
+        for slot in warmDecks where slot.stage == .audioBuffered || slot.stage == .blankHotSpare {
+            slot.preUnsuspended = false
+            slot.webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+        }
+
+        // FAST PATH 1: Instant promotion from Warm Deck Pool (`.audioBuffered` ~0-50 ms, or `.pageReady`/`.loading` in-flight).
+        if let slot = matchingWarmSlot {
+            let readyView = slot.webView
+            let wasBuffered = slot.stage == .audioBuffered
+            let alreadyUnsuspended = slot.preUnsuspended
+            telemetry.lastTier = wasBuffered ? .audioBufferedHit : .warmPageHit
+            telemetry.warmHits += 1
+            Self.trace("play PROMOTE(\(slot.stage.rawValue), preUnsuspended=\(alreadyUnsuspended)) song=\(song.title) hitRate=\(telemetry.hitRatePercent)%")
+
             webView = readyView
             accountID = account.id
-            navigationCommitted = true
-            mediaSuspended = true
+            navigationCommitted = (slot.stage != .loading) || (readyView.url != nil && readyView.url?.absoluteString != "about:blank")
+            mediaSuspended = wasBuffered && !alreadyUnsuspended
+            // CRITICAL: Replace the baked-in prewarmMode=true user script with an active-mode
+            // user script so any in-flight or subsequent navigation (/songDetail -> /player)
+            // never re-arms prewarm silence on the promoted active deck!
+            reconfigureUserScript(on: readyView, allowInitialPlay: true, prewarmMode: false)
+            syncContentBlockerForActiveView()
+
             let gen = selectionID
+            let token = mediaToken
+            let expectedTitleJSON = (try? JSONEncoder().encode(song.title)).flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
+            let vol = volume
+            let promoteJS = """
+            (() => {
+              const apply = (win, doc) => {
+                if (!win || !doc) return;
+                win.__meltPrewarmMode = false;
+                win.__meltToken = '\(token)';
+                win.__meltNotified = null;
+                win.__meltBuffered = false;
+                win.__meltIgniterDone = false;
+                win.__meltDetailClickAt = 0;
+                win.__meltPlayerClickAt = 0;
+                win.__meltNeteaseClickAt = 0;
+                win.__meltStarted = false;
+                win.__meltAllowPlay = true;
+                win.__meltUserPaused = false;
+                win.__meltExpectedTitle = \(expectedTitleJSON);
+                win.__meltHold = false;
+              };
+              apply(window, document);
+              for (const f of document.querySelectorAll('iframe')) {
+                try { if (f.contentWindow && f.contentDocument) apply(f.contentWindow, f.contentDocument); } catch (_) {}
+              }
+              const docs = [document];
+              for (const f of document.querySelectorAll('iframe')) {
+                try { if (f.contentDocument) docs.push(f.contentDocument); } catch (_) {}
+              }
+              const allMedia = docs.flatMap(d => [...(d.defaultView?.__meltMedia || []), ...d.querySelectorAll('audio')]);
+              const audio = window.__meltPrimary?.(allMedia);
+              if (audio && (audio.currentSrc || audio.src)) {
+                for (const other of allMedia) {
+                  if (other && other !== audio) {
+                    try { other.muted = true; other.volume = 0; other.pause(); } catch (_) {}
+                  }
+                }
+                try {
+                  audio.muted = false;
+                  audio.volume = \(vol);
+                  if (audio.currentTime > 0.25 || audio.ended) audio.currentTime = 0;
+                  window.__meltPlayingAudio = audio;
+                  const p = audio.play();
+                  if (p && p.catch) p.catch(() => {});
+                  return 'direct-audio';
+                } catch (_) {}
+              }
+              if (typeof window.__meltKickIgniter === 'function') {
+                window.__meltKickIgniter();
+              }
+              return 'kicked';
+            })()
+            """
+            if wasBuffered && alreadyUnsuspended {
+                // TRUE GAPLESS ZERO-HOP: already unsuspended & buffered -> fire audio.play() on this exact frame!
+                self.mediaSuspended = false
+                readyView.evaluateJavaScript(promoteJS) { [weak self, weak readyView] result, _ in
+                    Task { @MainActor in
+                        guard let self, let readyView, readyView === self.webView,
+                              self.selectionID == gen, !self.pausedByUser else { return }
+                        let outcome = result as? String ?? "kicked"
+                        self.startPolling()
+                        if outcome != "direct-audio" {
+                            await self.requestStart(in: readyView)
+                            guard readyView === self.webView, self.selectionID == gen, !self.pausedByUser else { return }
+                        }
+                        await self.sample()
+                        self.replenishHotSpareSoon(for: account.id, providerID: provider)
+                    }
+                }
+                return
+            }
             Task { @MainActor [weak self, weak readyView] in
                 guard let self, let readyView, readyView === self.webView,
                       self.selectionID == gen, !self.pausedByUser else { return }
-                await self.armMediaPlayback(readyView)
-                guard readyView === self.webView, self.selectionID == gen, !self.pausedByUser else { return }
-                self.setVolume(self.volume)
                 self.mediaSuspended = false
                 await self.ensureMediaUnsuspended(readyView)
                 guard readyView === self.webView, self.selectionID == gen, !self.pausedByUser else { return }
-                self.startPolling()
-                await self.requestStart(in: readyView)
+                let outcome = (try? await readyView.evaluateJavaScript(promoteJS)) as? String ?? "kicked"
+                Self.trace("promoteJS outcome=\(outcome) url=\(readyView.url?.absoluteString ?? "-")")
                 guard readyView === self.webView, self.selectionID == gen, !self.pausedByUser else { return }
+                self.startPolling()
+                if outcome != "direct-audio" {
+                    await self.requestStart(in: readyView)
+                    guard readyView === self.webView, self.selectionID == gen, !self.pausedByUser else { return }
+                }
                 await self.sample()
+                self.replenishHotSpareSoon(for: account.id, providerID: provider)
             }
             return
         }
 
-        discardPreload()
-        if !isUnusedView { webView = makeWebView(for: account.id) }
-        guard let activeView = webView else { return }
+        // FAST PATH 2: Cold miss — grab a pre-spawned Hot-Spare Blank WebView (0 ms process spawn).
+        let activeView: OnlineWebView
+        if isUnusedView, let existing = webView as? OnlineWebView {
+            activeView = existing
+            telemetry.lastTier = .hotSpareCold
+        } else if let spare = takeHotSpare(for: account.id) {
+            activeView = spare.webView
+            webView = activeView
+            telemetry.lastTier = .hotSpareCold
+        } else {
+            activeView = makeWebView(for: account.id, allowInitialPlay: true, prewarmMode: false)
+            webView = activeView
+            telemetry.lastTier = .fullCold
+        }
+        Self.trace("play COLD(\(telemetry.lastTier.rawValue)) song=\(song.title) url=\(song.url) hitRate=\(telemetry.hitRatePercent)%")
+
         accountID = account.id
         mediaSuspended = false
-        pendingNavigation = loadPage(activeView, URLRequest(url: url))
-        startPolling()
+        syncContentBlockerForActiveView()
+        let playGen = selectionID
+        let startNavigation: @MainActor () -> Void = { [weak self, weak activeView] in
+            guard let self, let activeView, activeView === self.webView, self.selectionID == playGen else { return }
+            if PlatformSessionKeeper.shared.isRestored(accountID: account.id) {
+                self.pendingNavigation = self.loadPage(activeView, URLRequest(url: url))
+                self.startPolling()
+                self.replenishHotSpareSoon(for: account.id, providerID: provider)
+            } else {
+                Task { @MainActor [weak self, weak activeView] in
+                    guard let self, let activeView, activeView === self.webView, self.selectionID == playGen else { return }
+                    await PlatformSessionKeeper.shared.restore(into: activeView.configuration.websiteDataStore, accountID: account.id)
+                    guard activeView === self.webView, self.selectionID == playGen else { return }
+                    self.pendingNavigation = self.loadPage(activeView, URLRequest(url: url))
+                    self.startPolling()
+                    self.replenishHotSpareSoon(for: account.id, providerID: provider)
+                }
+            }
+        }
+        skipCoalescer.scheduleColdNavigation(action: startNavigation)
     }
 
-    /// Pre-creates the WKWebView & WebContent process before the user clicks a track
-    /// so the first song skips cold WebKit process startup (~1.5-2.5s).
+    /// Eagerly warms up the entire online playback pipeline right at app launch:
+    /// 1. Compiles native WKContentRuleList (C++ ad/tracker/font/image blocker).
+    /// 2. Pre-connects DNS + TLS sockets to QQ Music & NetEase hosts.
+    /// 3. Pre-restores signed-in cookies so first play fires synchronously (0 ms async wait).
+    /// 4. Spawns a Hot-Spare blank WKWebView and speculatively buffers the first favorite song.
+    func warmUpPipeline() {
+        guard !pipelineWarmedUp else { return }
+        pipelineWarmedUp = true
+        PlaybackNetworkPrewarmer.preconnect()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            async let rulesTask: Void = { _ = await PlaybackContentBlocker.shared.prepare() }()
+            async let cookiesTask: Void = PlatformSessionKeeper.shared.prewarmRestoresForConnectedAccounts()
+            _ = await (rulesTask, cookiesTask)
+            self.syncContentBlockerForActiveView()
+            self.speculateFirstIfIdle()
+        }
+    }
+
+    /// Speculatively warms the first favorite song if playback hasn't started yet
+    /// (called after launch warmup and after async QQ Music library refresh).
+    func speculateFirstIfIdle() {
+        guard let primary = MusicAccounts.shared.accounts.first(where: {
+            ($0.providerID == "qq" || $0.providerID == "netease") && !$0.importedSongs.isEmpty
+        }) else { return }
+        if !active, let firstSong = primary.importedSongs.first {
+            speculate(firstSong, account: primary, queue: primary.importedSongs, position: 0, immediate: true)
+            replenishHotSpareSoon(for: primary.id, providerID: primary.providerID)
+        } else {
+            warmUpIfNeeded(for: primary)
+        }
+    }
+
+    /// Pre-creates a single Hot-Spare WKWebView before the user clicks a track
+    /// so cold jumps skip WebKit process startup (~1.5-2.5s) without competing WebViews.
     func warmUpIfNeeded(for account: MusicAccount) {
         guard account.providerID == "qq" || account.providerID == "netease" else { return }
-        guard webView == nil else { return }
-        let view = makeWebView(for: account.id, allowInitialPlay: true)
-        webView = view
-        accountID = account.id
-        mediaSuspended = false
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await PlaybackContentBlocker.shared.prepare()
+            await PlatformSessionKeeper.shared.restore(
+                into: WKWebsiteDataStore(forIdentifier: account.id),
+                accountID: account.id
+            )
+            self.ensureHotSpare(for: account.id, providerID: account.providerID)
+        }
+    }
+
+    /// Speculatively prewarms a song the user is hovering/focusing on (e.g., CoverFlow or 3D Vinyl Room).
+    /// Debounced by 180 ms by default so fast scrolling never wastes bandwidth.
+    func speculate(_ song: AccountSong, account: MusicAccount, queue: [AccountSong]? = nil, position: Int? = nil, immediate: Bool = false) {
+        let provider = account.providerID
+        guard provider == "qq" || provider == "netease" else { return }
+        guard current?.id != song.id || !active else { return }
+        guard !showSource else { return }
+        guard !warmDecks.contains(where: { $0.songID == song.id && $0.accountID == account.id && $0.providerID == provider }) else { return }
+        guard let url = playbackURL(for: song, provider: provider),
+              url.scheme == "https", ["music.163.com", "y.qq.com"].contains(url.host) else { return }
+
+        speculateTask?.cancel()
+        speculateTask = Task { @MainActor [weak self] in
+            if !immediate {
+                try? await Task.sleep(for: .milliseconds(180))
+            }
+            guard !Task.isCancelled, let self, !self.showSource else { return }
+            guard self.current?.id != song.id || !self.active else { return }
+            guard !self.warmDecks.contains(where: { $0.songID == song.id && $0.accountID == account.id && $0.providerID == provider }) else { return }
+            self.launchWarmDeck(
+                song: song,
+                url: url,
+                accountID: account.id,
+                providerID: provider,
+                role: .speculativeFocus,
+                position: position
+            )
+        }
     }
 
     /// Retries the currently loading/stalled track immediately.
@@ -312,33 +582,70 @@ final class OnlineWebView: WKWebView {
         Date().timeIntervalSince(loadStartedAt)
     }
 
-    private func makeWebView(for accountID: UUID, allowInitialPlay: Bool = true) -> OnlineWebView {
+    private func makeWebView(for accountID: UUID, allowInitialPlay: Bool = true, prewarmMode: Bool = false) -> OnlineWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = WKWebsiteDataStore(forIdentifier: accountID)
         // Playback is initiated only by a native play/skip gesture.
         configuration.mediaTypesRequiringUserActionForPlayback = []
+        // Allow QQ Music /songDetail -> window.open('/player') to route into our createWebViewWith delegate.
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+        if !showSource {
+            PlaybackContentBlocker.shared.attach(to: configuration.userContentController)
+        }
+        configuration.userContentController.addUserScript(
+            WKUserScript(
+                source: Self.makeMediaHookScript(allowInitialPlay: allowInitialPlay, prewarmMode: prewarmMode),
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false
+            )
+        )
+        configuration.userContentController.add(self, name: "meltMediaEnded")
+        configuration.userContentController.add(self, name: "meltMediaStarted")
+        configuration.userContentController.add(self, name: "meltMediaClock")
+        configuration.userContentController.add(self, name: "meltMediaBuffered")
+        let view = OnlineWebView(frame: NSRect(x: 0, y: 0, width: 960, height: 600), configuration: configuration)
+        view.navigationDelegate = self; view.uiDelegate = self
+        return view
+    }
+
+    private func reconfigureUserScript(on view: WKWebView, allowInitialPlay: Bool, prewarmMode: Bool) {
+        let ucc = view.configuration.userContentController
+        ucc.removeAllUserScripts()
+        ucc.addUserScript(
+            WKUserScript(
+                source: Self.makeMediaHookScript(allowInitialPlay: allowInitialPlay, prewarmMode: prewarmMode),
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false
+            )
+        )
+    }
+
+    private static func makeMediaHookScript(allowInitialPlay: Bool, prewarmMode: Bool) -> String {
         let initialAllow = allowInitialPlay ? "true" : "false"
-        let initialUserPaused = allowInitialPlay ? "false" : "true"
-        let mediaHook = """
+        let initialUserPaused = (allowInitialPlay || prewarmMode) ? "false" : "true"
+        let initialPrewarm = prewarmMode ? "true" : "false"
+        return """
         (() => {
           if (window.__meltMediaHooked) return;
           window.__meltMediaHooked = true;
+          window.__meltTabStorage = true;
+          if (typeof window.__meltPrewarmMode === 'undefined') { window.__meltPrewarmMode = \(initialPrewarm); }
           if (typeof window.__meltAllowPlay === 'undefined') { window.__meltAllowPlay = \(initialAllow); }
           if (typeof window.__meltUserPaused === 'undefined') { window.__meltUserPaused = \(initialUserPaused); }
         """ + #"""
-          // Only the playback pages get tab-local queue state. Keep the official
-          // WebKit account session intact, without erasing platform history.
-          if ((location.hostname === 'y.qq.com' && /\/(songDetail\/|player(?:\/|$))/.test(location.pathname)) ||
-              (location.hostname === 'music.163.com' && location.pathname === '/outchain/player')) {
+          // Preserve platform localStorage (which holds QQ Music login/token state!)
+          // and only clear stale player queue keys in sessionStorage so tracks never collide.
+          if (location.hostname === 'y.qq.com' && /\/(songDetail\/|player(?:\/|$))/.test(location.pathname)) {
             try {
-              Object.defineProperty(window, 'localStorage', {value: window.sessionStorage});
-              window.__meltTabStorage = window.localStorage === window.sessionStorage;
+              window.sessionStorage.removeItem('y_player_list');
+              window.sessionStorage.removeItem('player_list');
             } catch (_) {}
           }
           const list = (window.__meltMedia = []);
           // Same-origin frames share the active element. An old paused element,
           // a background video, or a second player must never end our song.
           const owner = (() => { try { return top.document ? top : window; } catch (_) { return window; } })();
+          const isPrewarming = () => !!(window.__meltPrewarmMode || owner.__meltPrewarmMode);
           window.__meltPrimary = (elements) => {
             const audio = elements.filter(e => e && e.tagName === 'AUDIO');
             const active = owner.__meltPlayingAudio;
@@ -348,7 +655,59 @@ final class OnlineWebView: WKWebView {
               || audio.find(e => e.readyState >= 1 && !e.ended)
               || audio.find(e => e.currentSrc || e.src);
           };
+          const enforcePrewarmSilence = el => {
+            if (!el || el.tagName !== 'AUDIO') return;
+            if (!isPrewarming()) return;
+            try {
+              if (!el.muted) el.muted = true;
+              if (el.volume !== 0) el.volume = 0;
+              if (el.preload !== 'auto') el.preload = 'auto';
+            } catch (_) {}
+          };
+          const markPrewarmBuffered = el => {
+            if (!isPrewarming() || !el || el.tagName !== 'AUDIO') return;
+            enforcePrewarmSilence(el);
+            if (el.readyState < 2 && el.currentTime <= 0) return;
+            try {
+              el.pause();
+              if (el.currentTime > 0.05) el.currentTime = 0;
+            } catch (_) {}
+            owner.__meltPlayingAudio = el;
+            owner.__meltBuffered = true;
+            owner.__meltIgniterDone = true;
+            if (!owner.__meltBufferedNotified) {
+              owner.__meltBufferedNotified = true;
+              try {
+                window.webkit.messageHandlers.meltMediaBuffered.postMessage({
+                  duration: Number.isFinite(el.duration) ? el.duration : 0,
+                  readyState: el.readyState || 0,
+                  src: el.currentSrc || el.src || ''
+                });
+              } catch (_) {}
+            }
+          };
+          const silenceOtherAudios = (keep) => {
+            const docs = [document];
+            for (const f of document.querySelectorAll('iframe')) {
+              try { if (f.contentDocument) docs.push(f.contentDocument); } catch (_) {}
+            }
+            for (const d of docs) {
+              const w = d.defaultView;
+              const all = [...(((w && w.__meltMedia) || [])), ...d.querySelectorAll('audio')];
+              for (const other of all) {
+                if (!other || other === keep || other.tagName !== 'AUDIO') continue;
+                try {
+                  if (!other.paused) other.pause();
+                  other.muted = true;
+                } catch (_) {}
+              }
+            }
+          };
           const rejectPlayback = el => {
+            if (isPrewarming()) {
+              enforcePrewarmSilence(el);
+              return true;
+            }
             if (window.__meltUserPaused || owner.__meltUserPaused || !window.__meltAllowPlay) return true;
             if (el.tagName !== 'AUDIO') return false;
             if (owner.__meltHold && el.__meltOriginalMute === undefined) {
@@ -359,10 +718,17 @@ final class OnlineWebView: WKWebView {
             return live && live !== el && !live.paused && !live.ended;
           };
           const notePlaying = (el) => {
-            if (rejectPlayback(el)) { el.pause(); return; }
+            if (isPrewarming()) {
+              enforcePrewarmSilence(el);
+              try { el.pause(); } catch (_) {}
+              markPrewarmBuffered(el);
+              return;
+            }
+            if (rejectPlayback(el)) { el.muted = true; el.pause(); return; }
             if (el.tagName !== 'AUDIO' || window.__meltUserPaused || owner.__meltUserPaused) return;
             const previous = owner.__meltPlayingAudio;
             if (!previous || previous.paused || previous.ended) owner.__meltPlayingAudio = el;
+            silenceOtherAudios(owner.__meltPlayingAudio);
             owner.__meltStarted = true;
             if (owner.__meltPlayingAudio === el && owner.__meltToken && owner.__meltNotified !== owner.__meltToken) {
               owner.__meltNotified = owner.__meltToken;
@@ -375,8 +741,22 @@ final class OnlineWebView: WKWebView {
               if (!list.includes(el)) {
                 list.push(el);
                 if (list.length > 16) list.shift();
+                enforcePrewarmSilence(el);
                 try {
+                  el.addEventListener('volumechange', () => {
+                    if (isPrewarming()) enforcePrewarmSilence(el);
+                  });
+                  el.addEventListener('loadeddata', () => {
+                    if (isPrewarming()) markPrewarmBuffered(el);
+                  });
+                  el.addEventListener('canplay', () => {
+                    if (isPrewarming()) markPrewarmBuffered(el);
+                  });
                   el.addEventListener('timeupdate', () => {
+                    if (isPrewarming()) {
+                      markPrewarmBuffered(el);
+                      return;
+                    }
                     if (window.__meltUserPaused) {
                       try { el.pause(); } catch (_) {}
                       return;
@@ -391,16 +771,22 @@ final class OnlineWebView: WKWebView {
                     } catch (_) {}
                   });
                   el.addEventListener('play', () => {
+                    if (isPrewarming()) {
+                      enforcePrewarmSilence(el);
+                      if (owner.__meltBuffered) { try { el.pause(); } catch (_) {} }
+                      return;
+                    }
                     if (rejectPlayback(el)) {
                       try { el.pause(); } catch (_) {}
                     }
                   });
                   el.addEventListener('playing', () => notePlaying(el));
                   el.addEventListener('ended', () => {
-                    if (owner.__meltHold || owner.__meltPlayingAudio !== el || !el.ended || el.seeking ||
+                    if (isPrewarming() || owner.__meltHold || owner.__meltPlayingAudio !== el || !el.ended || el.seeking ||
                         owner.__meltUserPaused || !owner.__meltAllowPlay || !owner.__meltToken) return;
                     const dur = el.duration, cur = el.currentTime;
-                    if (!Number.isFinite(dur) || dur <= 0 || !Number.isFinite(cur) || cur < dur - 0.25) return;
+                    const minEnd = Math.max(0, Math.min(dur - 2.5, dur * 0.96));
+                    if (!Number.isFinite(dur) || dur <= 0 || !Number.isFinite(cur) || cur < minEnd) return;
                     // Freeze platform autoplay only after the selected audio actually ended.
                     owner.__meltUserPaused = window.__meltUserPaused = true;
                     owner.__meltAllowPlay = window.__meltAllowPlay = false;
@@ -422,9 +808,25 @@ final class OnlineWebView: WKWebView {
           const origPlay = HTMLMediaElement.prototype.play;
           HTMLMediaElement.prototype.play = function() {
             reg(this);
-            if (rejectPlayback(this)) {
+            if (isPrewarming()) {
+              enforcePrewarmSilence(this);
+              if (this.tagName === 'AUDIO' && !owner.__meltBuffered) {
+                if (this.readyState >= 2) {
+                  markPrewarmBuffered(this);
+                } else if ((this.currentSrc || this.src) && this.readyState < 1 && !this.__meltPreloadTriggered) {
+                  this.__meltPreloadTriggered = true;
+                  try { this.load(); } catch (_) {}
+                }
+              }
               try { this.pause(); } catch (_) {}
               return Promise.resolve();
+            }
+            if (rejectPlayback(this)) {
+              try { this.muted = true; this.pause(); } catch (_) {}
+              return Promise.resolve();
+            }
+            if (this.tagName === 'AUDIO') {
+              silenceOtherAudios(this);
             }
             return origPlay.apply(this, arguments);
           };
@@ -439,17 +841,137 @@ final class OnlineWebView: WKWebView {
             if (typeof tag === 'string' && /^(audio|video)$/i.test(tag)) reg(el);
             return el;
           };
+          // Track Web Audio API contexts so pause/resume/teardown control WebAudio streams too.
+          const audioContexts = (window.__meltAudioContexts = []);
+          const wrapAudioCtx = (key) => {
+            const Orig = window[key];
+            if (typeof Orig !== 'function' || Orig.__meltWrapped) return;
+            const Wrapped = function(...args) {
+              const ctx = new Orig(...args);
+              try {
+                audioContexts.push(ctx);
+                if (audioContexts.length > 8) audioContexts.shift();
+                if (window.__meltUserPaused || owner.__meltUserPaused || isPrewarming()) {
+                  ctx.suspend?.().catch(() => {});
+                }
+              } catch (_) {}
+              return ctx;
+            };
+            Wrapped.prototype = Orig.prototype;
+            Wrapped.__meltWrapped = true;
+            try { window[key] = Wrapped; } catch (_) {}
+          };
+          wrapAudioCtx('AudioContext');
+          wrapAudioCtx('webkitAudioContext');
+
+          // Zero-latency event-driven DOM Auto-Igniter (MutationObserver).
+          // Eliminates polling & didFinish wait by clicking play / arming audio
+          // the exact millisecond the platform button or <audio> mounts.
+          if (window === owner) {
+            const tryIgnite = () => {
+              if (owner.__meltIgniterDone) return true;
+              const prewarm = isPrewarming();
+              if (!prewarm && (!window.__meltAllowPlay || window.__meltUserPaused)) return false;
+              if (prewarm && owner.__meltBuffered) { owner.__meltIgniterDone = true; return true; }
+              const path = location.pathname || '';
+              const host = location.hostname || '';
+              const visible = e => e && !e.disabled && e.getClientRects && e.getClientRects().length > 0 &&
+                !e.closest('aside,[class*="recommend"],.mod_other,.songlist__item,[class*="playlist__item"]');
+
+              if (host.includes('y.qq.com') && path.includes('/songDetail/')) {
+                // Keep QQ prewarm decks cleanly parked on /songDetail/ (pageReady, zero audio
+                // leak risk) and fire the green play button immediately once promoted to active.
+                if (prewarm) return true;
+                if (Date.now() - (owner.__meltDetailClickAt || 0) < 1800) return false;
+                const green = [...document.querySelectorAll('.mod_btn_green, [class*="btn_green"]')].find(visible);
+                if (green) {
+                  owner.__meltDetailClickAt = Date.now();
+                  green.click();
+                  return false;
+                }
+                return false;
+              }
+              if (host.includes('y.qq.com') && path.includes('/player')) {
+                const audio = window.__meltPrimary?.([...(window.__meltMedia || []), ...document.querySelectorAll('audio')]);
+                if (audio && (audio.currentSrc || audio.src) && !audio.ended) {
+                  if (prewarm) {
+                    enforcePrewarmSilence(audio);
+                    if (audio.readyState >= 2) { markPrewarmBuffered(audio); return true; }
+                    if (audio.readyState < 1 && !audio.__meltPreloadTriggered) {
+                      audio.__meltPreloadTriggered = true;
+                      try { audio.load(); } catch (_) {}
+                    }
+                    return false;
+                  }
+                  if (!audio.paused) { owner.__meltIgniterDone = true; return true; }
+                  try { audio.play().catch(() => {}); owner.__meltIgniterDone = true; return true; } catch (_) {}
+                }
+                const bar = document.querySelector('.btn_big_play:not(.btn_big_play--pause), .btn_play:not(.btn_play--pause), .player__btn--play');
+                if (bar && visible(bar) && (Date.now() - (owner.__meltPlayerClickAt || 0) >= 1800)) {
+                  owner.__meltPlayerClickAt = Date.now();
+                  bar.click();
+                  return false;
+                }
+                return false;
+              }
+              if (host.includes('music.163.com') && path.includes('/outchain/player')) {
+                const audio = window.__meltPrimary?.([...(window.__meltMedia || []), ...document.querySelectorAll('audio')]);
+                if (prewarm && audio && audio.readyState >= 2) {
+                  markPrewarmBuffered(audio);
+                  return true;
+                }
+                if (Date.now() - (owner.__meltNeteaseClickAt || 0) >= 1800) {
+                  const playBtn = document.querySelector('#play, .play-sm, [data-action="play"]');
+                  if (playBtn) {
+                    owner.__meltNeteaseClickAt = Date.now();
+                    playBtn.click();
+                    return false;
+                  }
+                }
+                return false;
+              }
+              return false;
+            };
+            let scheduled = false;
+            let observer = null;
+            const kick = () => {
+              if (owner.__meltIgniterDone) { observer?.disconnect(); return; }
+              if (scheduled) return;
+              scheduled = true;
+              setTimeout(() => {
+                scheduled = false;
+                if (tryIgnite()) observer?.disconnect();
+              }, 24);
+            };
+            window.__meltKickIgniter = () => {
+              owner.__meltIgniterDone = false;
+              kick();
+            };
+            const attachObserver = () => {
+              if (tryIgnite()) return;
+              if (!document.documentElement) return;
+              observer = new MutationObserver(kick);
+              observer.observe(document.documentElement, { childList: true, subtree: true });
+              setTimeout(() => observer?.disconnect(), 14000);
+            };
+            if (document.readyState === 'loading') {
+              document.addEventListener('DOMContentLoaded', attachObserver, { once: true });
+            } else {
+              attachObserver();
+            }
+          }
         })();
         """#
-        configuration.userContentController.addUserScript(
-            WKUserScript(source: mediaHook, injectionTime: .atDocumentStart, forMainFrameOnly: false)
-        )
-        configuration.userContentController.add(self, name: "meltMediaEnded")
-        configuration.userContentController.add(self, name: "meltMediaStarted")
-        configuration.userContentController.add(self, name: "meltMediaClock")
-        let view = OnlineWebView(frame: NSRect(x: 0, y: 0, width: 960, height: 600), configuration: configuration)
-        view.navigationDelegate = self; view.uiDelegate = self
-        return view
+    }
+
+    private func syncContentBlockerForActiveView() {
+        guard let activeView = webView else { return }
+        let ucc = activeView.configuration.userContentController
+        if showSource {
+            PlaybackContentBlocker.shared.detach(from: ucc)
+        } else {
+            PlaybackContentBlocker.shared.attach(to: ucc)
+        }
     }
 
     private func ensureMediaUnsuspended(_ view: WKWebView) async {
@@ -460,39 +982,273 @@ final class OnlineWebView: WKWebView {
         }
     }
 
-    private func prewarmNextTrack() {
-        guard active, playing, !pausedByUser, duration > 2, !shuffle, !showSource,
-              preloadAttempt != selectionID, localPlayer?.stepUnified == nil,
-              let id = accountID, let sourceAccount, MusicAccounts.shared.matches(sourceAccount),
-              queue.indices.contains(index + 1) else { return }
-        let next = queue[index + 1]
-        guard next.id != current?.id,
-              let url = playbackURL(for: next, provider: providerID),
+    // MARK: Predictive Multi-Slot Warm Deck Pool
+
+    private func syncWarmDeckViews() {
+        warmDeckViews = warmDecks.map { $0.webView }
+        preloadWebView = warmDecks.first(where: { $0.role == .nextLookahead })?.webView ?? warmDecks.first?.webView
+    }
+
+    private func resolvePlannedNextIndex() -> Int? {
+        guard !queue.isEmpty else { return nil }
+        if shuffle && queue.count > 1 {
+            if let planned = plannedNextIndex, queue.indices.contains(planned),
+               planned != index, queue[planned].id == plannedNextSongID {
+                return planned
+            }
+            var candidate = Int.random(in: 0..<queue.count)
+            if candidate == index { candidate = (candidate + 1) % queue.count }
+            plannedNextIndex = candidate
+            plannedNextSongID = queue[candidate].id
+            return candidate
+        }
+        if queue.indices.contains(index + 1) { return index + 1 }
+        if repeatAll && queue.count > 1 { return 0 }
+        return nil
+    }
+
+    /// Schedules predictive lookahead prewarming for the next track (works in sequential, shuffle, AND repeat-all modes!).
+    private func scheduleLookaheadPrewarm() {
+        guard active, !pausedByUser, !showSource, localPlayer?.stepUnified == nil,
+              let accID = accountID,
+              let nextIdx = resolvePlannedNextIndex(),
+              queue.indices.contains(nextIdx) else { return }
+        let nextSong = queue[nextIdx]
+        guard nextSong.id != current?.id,
+              let url = playbackURL(for: nextSong, provider: providerID),
               url.scheme == "https", ["music.163.com", "y.qq.com"].contains(url.host) else { return }
+
+        if let existing = warmDecks.first(where: { $0.songID == nextSong.id && $0.accountID == accID && $0.providerID == providerID }) {
+            existing.role = .nextLookahead
+            existing.queuePosition = nextIdx
+            existing.lastTouchedAt = Date()
+            return
+        }
         preloadAttempt = selectionID
-        let view = makeWebView(for: id, allowInitialPlay: false)
-        preloadSongID = next.id
-        preloadAccountID = id
-        preloadPosition = index + 1
-        preloadReady = false
-        preloadWebView = view
-        view.setAllMediaPlaybackSuspended(true) { [weak self, weak view] in
-            guard let self, let view, self.preloadWebView === view else { return }
-            _ = self.loadPage(view, URLRequest(url: url))
+        launchWarmDeck(
+            song: nextSong,
+            url: url,
+            accountID: accID,
+            providerID: providerID,
+            role: .nextLookahead,
+            position: nextIdx
+        )
+    }
+
+    private func launchWarmDeck(
+        song: AccountSong,
+        url: URL,
+        accountID: UUID,
+        providerID: String,
+        role: WarmDeckRole,
+        position: Int?
+    ) {
+        // Evict any stale slot in the same role (keep max 2 song decks + 1 blank hot-spare).
+        for slot in warmDecks where slot.role == role {
+            discardWarmDeck(slot)
+        }
+        let activeSongSlots = warmDecks.filter { $0.stage != .blankHotSpare }
+        if activeSongSlots.count >= 2,
+           let victim = activeSongSlots
+            .filter({ $0.role != .nextLookahead })
+            .min(by: { $0.lastTouchedAt < $1.lastTouchedAt })
+            ?? activeSongSlots.min(by: { $0.lastTouchedAt < $1.lastTouchedAt }) {
+            discardWarmDeck(victim)
+        }
+
+        let view = makeWebView(for: accountID, allowInitialPlay: false, prewarmMode: true)
+        let slot = WarmDeckSlot(
+            accountID: accountID,
+            providerID: providerID,
+            webView: view,
+            role: role,
+            stage: .loading
+        )
+        slot.songID = song.id
+        slot.songTitle = song.title
+        slot.queuePosition = position
+        warmDecks.append(slot)
+        syncWarmDeckViews()
+
+        Self.trace("prewarm START role=\(role.rawValue) song=\(song.title)")
+        _ = loadPage(view, URLRequest(url: url))
+
+        // Safety timeout: if track hasn't buffered within 11 s (e.g., VIP/unplayable),
+        // suspend its WebKit media pipeline so it consumes 0 % background CPU.
+        let slotID = slot.id
+        prewarmTimeouts[slotID]?.cancel()
+        prewarmTimeouts[slotID] = Task { @MainActor [weak self, weak slot] in
+            try? await Task.sleep(for: .seconds(11))
+            guard !Task.isCancelled, let self, let slot,
+                  self.warmDecks.contains(where: { $0.id == slotID }) else { return }
+            self.prewarmTimeouts.removeValue(forKey: slotID)
+            if slot.stage != .audioBuffered {
+                slot.webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+            }
         }
     }
 
-    private func discardPreload() {
-        preloadReady = false
-        preloadSongID = nil
-        preloadPosition = nil
-        preloadAccountID = nil
-        guard let view = preloadWebView else { return }
-        preloadWebView = nil
+    private func takeWarmDeck(songID: String, accountID: UUID, providerID: String) -> WarmDeckSlot? {
+        guard let idx = warmDecks.firstIndex(where: {
+            $0.stage != .blankHotSpare && $0.songID == songID && $0.accountID == accountID && $0.providerID == providerID
+        }) else { return nil }
+        let slot = warmDecks.remove(at: idx)
+        prewarmTimeouts.removeValue(forKey: slot.id)?.cancel()
+        syncWarmDeckViews()
+        return slot
+    }
+
+    private func takeHotSpare(for accountID: UUID) -> WarmDeckSlot? {
+        guard let idx = warmDecks.firstIndex(where: {
+            $0.stage == .blankHotSpare && $0.accountID == accountID
+        }) else { return nil }
+        let slot = warmDecks.remove(at: idx)
+        syncWarmDeckViews()
+        return slot
+    }
+
+    private func ensureHotSpare(for accountID: UUID, providerID: String) {
+        guard !warmDecks.contains(where: { $0.stage == .blankHotSpare && $0.accountID == accountID }) else { return }
+        for spare in warmDecks where spare.stage == .blankHotSpare {
+            discardWarmDeck(spare)
+        }
+        let view = makeWebView(for: accountID, allowInitialPlay: true, prewarmMode: false)
+        let slot = WarmDeckSlot(
+            accountID: accountID,
+            providerID: providerID,
+            webView: view,
+            role: .hotSpare,
+            stage: .blankHotSpare
+        )
+        warmDecks.append(slot)
+        syncWarmDeckViews()
+    }
+
+    private func replenishHotSpareSoon(for accountID: UUID, providerID: String) {
+        hotSpareReplenishTask?.cancel()
+        hotSpareReplenishTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled, let self else { return }
+            self.ensureHotSpare(for: accountID, providerID: providerID)
+        }
+    }
+
+    private func demoteActiveToPreviousSlot(
+        _ view: OnlineWebView,
+        song: AccountSong,
+        accountID: UUID,
+        providerID: String,
+        position: Int
+    ) {
+        // Evict any existing previousRetained slot and cap warm song decks to max 2.
+        for existing in warmDecks where existing.role == .previousRetained {
+            discardWarmDeck(existing)
+        }
+        let activeSongSlots = warmDecks.filter { $0.stage != .blankHotSpare }
+        if activeSongSlots.count >= 2,
+           let victim = activeSongSlots
+            .filter({ $0.role != .nextLookahead })
+            .min(by: { $0.lastTouchedAt < $1.lastTouchedAt })
+            ?? activeSongSlots.min(by: { $0.lastTouchedAt < $1.lastTouchedAt }) {
+            discardWarmDeck(victim)
+        }
+        let parkJS = #"""
+        (() => {
+          const park = (w, d) => {
+            if (!w || !d) return;
+            w.__meltPrewarmMode = true;
+            w.__meltAllowPlay = false;
+            w.__meltUserPaused = true;
+            w.__meltBuffered = true;
+            w.__meltBufferedNotified = true;
+            w.__meltToken = 'parked';
+            const all = [...(w.__meltMedia || []), ...d.querySelectorAll('audio,video')];
+            for (const e of all) {
+              try { e.muted = true; e.volume = 0; e.pause(); if (e.currentTime > 0.2) e.currentTime = 0; } catch (_) {}
+            }
+          };
+          park(window, document);
+          for (const f of document.querySelectorAll('iframe')) {
+            try { if (f.contentWindow && f.contentDocument) park(f.contentWindow, f.contentDocument); } catch (_) {}
+          }
+        })()
+        """#
+        view.evaluateJavaScript(parkJS, completionHandler: nil)
+        view.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+        view.pauseAllMediaPlayback(completionHandler: nil)
+
+        let slot = WarmDeckSlot(
+            accountID: accountID,
+            providerID: providerID,
+            webView: view,
+            role: .previousRetained,
+            stage: .audioBuffered
+        )
+        slot.songID = song.id
+        slot.songTitle = song.title
+        slot.queuePosition = position
+        warmDecks.append(slot)
+        syncWarmDeckViews()
+    }
+
+    private func teardownWebView(_ view: WKWebView) {
+        let disarmOld = #"""
+        (() => {
+          const docs = [document];
+          for (const f of document.querySelectorAll('iframe')) {
+            try { if (f.contentDocument) docs.push(f.contentDocument); } catch (_) {}
+          }
+          for (const d of docs) {
+            const w = d.defaultView;
+            if (w) {
+              w.__meltPrewarmMode = false;
+              w.__meltUserPaused = true;
+              w.__meltAllowPlay = false;
+              w.__meltToken = 'stale';
+              for (const ctx of (w.__meltAudioContexts || [])) {
+                try { ctx.close?.().catch(() => {}); } catch (_) {}
+              }
+            }
+            const all = [...(((w && w.__meltMedia) || [])), ...d.querySelectorAll('audio,video')];
+            for (const e of all) {
+              try { e.muted = true; e.volume = 0; e.pause(); e.removeAttribute('src'); e.load?.(); } catch (_) {}
+            }
+          }
+        })()
+        """#
         view.navigationDelegate = nil
         view.uiDelegate = nil
         view.stopLoading()
+        view.evaluateJavaScript(disarmOld, completionHandler: nil)
+        view.setAllMediaPlaybackSuspended(true, completionHandler: nil)
         view.pauseAllMediaPlayback(completionHandler: nil)
+        // Unload document completely so WebKit destroys any detached Audio/WebAudio nodes immediately.
+        view.loadHTMLString("", baseURL: nil)
+        let ucc = view.configuration.userContentController
+        ucc.removeScriptMessageHandler(forName: "meltMediaStarted")
+        ucc.removeScriptMessageHandler(forName: "meltMediaClock")
+        ucc.removeScriptMessageHandler(forName: "meltMediaEnded")
+        ucc.removeScriptMessageHandler(forName: "meltMediaBuffered")
+    }
+
+    private func discardWarmDeck(_ slot: WarmDeckSlot) {
+        prewarmTimeouts.removeValue(forKey: slot.id)?.cancel()
+        warmDecks.removeAll { $0.id == slot.id }
+        teardownWebView(slot.webView)
+        syncWarmDeckViews()
+    }
+
+    private func discardPreload() {
+        speculateTask?.cancel()
+        speculateTask = nil
+        let all = warmDecks
+        warmDecks.removeAll()
+        for (_, task) in prewarmTimeouts { task.cancel() }
+        prewarmTimeouts.removeAll()
+        for slot in all {
+            teardownWebView(slot.webView)
+        }
+        syncWarmDeckViews()
     }
 
     private static func isAllowedPlatformHost(_ host: String?) -> Bool {
@@ -537,17 +1293,21 @@ final class OnlineWebView: WKWebView {
                     && (self?.progress ?? 0) >= (self?.duration ?? 0) - 2
                 let isLoading = self?.loading == true
                 let interval: Duration = isLoading
-                    ? .milliseconds(180)
+                    ? .milliseconds(110)
                     : ((self?.playing == true)
-                        ? (nearEnd ? .milliseconds(180) : .milliseconds(500))
-                        : .milliseconds(500))
+                        ? (nearEnd ? .milliseconds(160) : .milliseconds(450))
+                        : .milliseconds(450))
                 try? await Task.sleep(for: interval)
                 guard !Task.isCancelled, let self else { return }
                 await self.sample()
                 guard !Task.isCancelled, self.active, !self.pausedByUser else { continue }
                 if self.playing, self.clockHasMoved, self.reconnectTask == nil,
                    Date().timeIntervalSince(self.lastMovingAt) > 9, self.endHandledFor == nil {
-                    self.reconnect()
+                    if self.duration > 5, self.lastProgress >= self.duration - 2.5 {
+                        self.finishCurrent()
+                    } else {
+                        self.reconnect()
+                    }
                 }
             }
         }
@@ -556,24 +1316,33 @@ final class OnlineWebView: WKWebView {
     func skip(_ delta: Int, local: Player, automatic: Bool = false) {
         if !automatic, local.stepUnified?(delta) == true { return }
         guard !queue.isEmpty, let id = accountID,
-              let account = MusicAccounts.shared.accounts.first(where: { $0.id == id }) else { return }
-        // Hard rule: next/previous are always the literal neighbours in the
-        // current queue. No shuffle branch, no wrap-around and no jump to a
-        // platform recommendation. Manual and automatic use the same path.
-        guard let sourceAccount, MusicAccounts.shared.matches(sourceAccount) else {
-            discardPreload()
-            message = tr("账号已更改，请重新选择歌曲。", "Account changed. Select a track again.")
-            return
-        }
-        let targetIndex = index + delta
-        Self.trace("skip delta=\(delta) auto=\(automatic) index=\(index) current=\(current?.title ?? "-") target=\(queue.indices.contains(targetIndex) ? queue[targetIndex].title : "OUT") head=\(queue.prefix(3).map { $0.title }.joined(separator: " | "))")
-        guard queue.indices.contains(targetIndex) else {
-            if automatic {
-                playing = false
-                progress = duration
+              let account = MusicAccounts.shared.accounts.first(where: { $0.id == id && (sourceAccount == nil || $0.providerID == sourceAccount?.providerID) }) else { return }
+        let targetIndex: Int
+        if shuffle && delta > 0 && queue.count > 1 {
+            if let planned = resolvePlannedNextIndex() {
+                targetIndex = planned
+                plannedNextIndex = nil
+                plannedNextSongID = nil
+            } else {
+                var candidate = Int.random(in: 0..<queue.count)
+                if candidate == index { candidate = (candidate + 1) % queue.count }
+                targetIndex = candidate
             }
-            return
+        } else {
+            let raw = index + delta
+            if queue.indices.contains(raw) {
+                targetIndex = raw
+            } else if repeatAll && !queue.isEmpty {
+                targetIndex = raw >= queue.count ? 0 : (queue.count - 1)
+            } else {
+                if automatic {
+                    playing = false
+                    progress = duration
+                }
+                return
+            }
         }
+        Self.trace("skip delta=\(delta) auto=\(automatic) index=\(index) current=\(current?.title ?? "-") target=\(queue[targetIndex].title)")
         play(queue[targetIndex], account: account, local: local, queue: queue, position: targetIndex)
     }
 
@@ -587,11 +1356,14 @@ final class OnlineWebView: WKWebView {
         reconnectTask?.cancel()
         reconnectTask = nil
         pausedByUser = true
+        let captured = progress > 0 ? progress : lastProgress
+        if captured > 0 { pausedAtTime = captured }
         sampleID = nil
         loading = false
         // Suspend WebKit media playback at the exact current timestamp (covers
-        // cross-origin iframes, detached Audio objects, and Web Audio contexts)
-        // and also pause accessible media elements in JS.
+        // cross-origin iframes, detached Audio objects, and Web Audio contexts),
+        // click the platform's own pause control (essential for QQ ryqq_v2), and
+        // pause all accessible media elements + AudioContexts in JS.
         let freeze = #"""
         (() => {
           const docs = [document];
@@ -600,20 +1372,28 @@ final class OnlineWebView: WKWebView {
           }
           for (const d of docs) {
             const w = d.defaultView;
-            if (w) { w.__meltUserPaused = true; w.__meltAllowPlay = false; }
+            if (w) {
+              w.__meltUserPaused = true;
+              w.__meltAllowPlay = false;
+              for (const ctx of (w.__meltAudioContexts || [])) {
+                try { ctx.suspend?.().catch(() => {}); } catch (_) {}
+              }
+            }
             const all = [...(((w && w.__meltMedia) || [])), ...d.querySelectorAll('audio,video')];
             for (const e of all) { try { e.pause(); } catch (_) {} }
           }
+          const qqPause = document.querySelector('.btn_big_play--pause, .btn_play--pause, .player__btn--pause');
+          if (qqPause) { try { qqPause.click(); } catch (_) {} }
         })()
         """#
         poll?.cancel()
         if let view = webView {
-            // Pause the element before freezing the page, so WebKit does not
-            // remember it as playing while a pending seek is completing.
+            // Pause the element & platform player before freezing WebKit media.
             view.evaluateJavaScript(freeze, completionHandler: nil)
             if providerID == "netease" {
                 view.evaluateJavaScript(Self.neteasePauseScript, completionHandler: nil)
             }
+            view.pauseAllMediaPlayback(completionHandler: nil)
             if !mediaSuspended {
                 mediaSuspended = true
                 view.setAllMediaPlaybackSuspended(true, completionHandler: nil)
@@ -623,6 +1403,11 @@ final class OnlineWebView: WKWebView {
     }
 
     func stopForLocal() {
+        skipCoalescer.cancel()
+        speculateTask?.cancel()
+        speculateTask = nil
+        hotSpareReplenishTask?.cancel()
+        hotSpareReplenishTask = nil
         poll?.cancel()
         poll = nil
         pause()
@@ -669,13 +1454,15 @@ final class OnlineWebView: WKWebView {
         pausedByUser = false
         startPolling()
         loading = true
-        let resumeAt = progress
+        let resumeAt = pausedAtTime ?? progress
+        pausedAtTime = nil
         // Lock the visible clock to the point we are resuming so no stale poll
         // tick can mistake the tail of the song for a natural end.
         progress = resumeAt
+        lastProgress = resumeAt
         seekTarget = resumeAt
-        seekLockUntil = Date().addingTimeInterval(1.5)
-        let script = Self.resumeScript
+        seekLockUntil = Date().addingTimeInterval(1.8)
+        let script = Self.makeResumeScript(targetTime: resumeAt, volume: volume)
         Task { @MainActor [weak self, weak webView] in
             guard let self, let webView else { return }
             @MainActor func valid() -> Bool {
@@ -693,7 +1480,7 @@ final class OnlineWebView: WKWebView {
             if !played { self.playing = false; self.loading = true }
             await self.sample()
             guard played, valid() else { return }
-            try? await Task.sleep(for: .milliseconds(550))
+            try? await Task.sleep(for: .milliseconds(320))
             guard valid(), !Task.isCancelled else { return }
             _ = try? await webView.evaluateJavaScript(Self.recoverStalledResumeScript)
         }
@@ -726,6 +1513,7 @@ final class OnlineWebView: WKWebView {
         let target = duration > 0 ? min(duration, max(0, value)) : max(0, value)
         lastMovingAt = Date()
         if needsReload || resumeOffset != nil { resumeOffset = target }
+        if pausedByUser { pausedAtTime = target }
         let knownDuration = duration > 0 ? duration : 0
         // Paint the thumb and clocks immediately; lock briefly so stale polling
         // ticks cannot snap progress backward while WebKit seeks.
@@ -798,17 +1586,24 @@ final class OnlineWebView: WKWebView {
     /// platform's very first audio.play() is NEVER blocked waiting for slow
     /// images/trackers in didFinish.
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        if webView === preloadWebView {
-            preloadReady = false
-            guard let position = preloadPosition, queue.indices.contains(position),
-                  let target = playbackURL(for: queue[position], provider: providerID),
-                  let url = webView.url, url.host == target.host, url.path == target.path,
-                  providerID != "netease" || url.query == target.query else { discardPreload(); return }
-            webView.evaluateJavaScript("window.__meltTabStorage === true") { [weak self, weak webView] result, _ in
-                guard let self, let webView, webView === self.preloadWebView, webView.url == url else { return }
-                if result as? Bool == true { self.preloadReady = true }
-                else { self.discardPreload() }
-            }
+        if let slot = warmDecks.first(where: { $0.webView === webView }) {
+            guard slot.stage != .blankHotSpare else { return }
+            if slot.stage == .loading { slot.stage = .pageReady }
+            slot.lastTouchedAt = Date()
+            Self.trace("prewarm didCommit url=\(webView.url?.absoluteString ?? "-") song=\(slot.songTitle ?? "-")")
+            let titleJSON = (try? JSONEncoder().encode(slot.songTitle ?? "")).flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
+            let stampWarm = """
+            (() => {
+              window.__meltPrewarmMode = true;
+              window.__meltAllowPlay = false;
+              window.__meltUserPaused = false;
+              window.__meltExpectedTitle = \(titleJSON);
+              if (typeof window.__meltKickIgniter === 'function' && !window.__meltBuffered) {
+                window.__meltKickIgniter();
+              }
+            })()
+            """
+            webView.evaluateJavaScript(stampWarm) { _, _ in }
             return
         }
         guard webView === self.webView else { return }
@@ -831,6 +1626,8 @@ final class OnlineWebView: WKWebView {
         let expectedTitleJSON = (try? JSONEncoder().encode(current?.title ?? "")).flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
         let stamp = """
         (() => {
+          window.__meltPrewarmMode = false;
+          window.__meltBuffered = false;
           window.__meltToken = '\(token)';
           window.__meltAllowPlay = \(allowFlag);
           window.__meltUserPaused = \(userPausedFlag);
@@ -838,12 +1635,17 @@ final class OnlineWebView: WKWebView {
           for (const f of document.querySelectorAll('iframe')) {
             try {
               if (f.contentWindow) {
+                f.contentWindow.__meltPrewarmMode = false;
+                f.contentWindow.__meltBuffered = false;
                 f.contentWindow.__meltToken = '\(token)';
                 f.contentWindow.__meltAllowPlay = \(allowFlag);
                 f.contentWindow.__meltUserPaused = \(userPausedFlag);
                 f.contentWindow.__meltExpectedTitle = \(expectedTitleJSON);
               }
             } catch (_) {}
+          }
+          if (\(allowFlag) && typeof window.__meltKickIgniter === 'function') {
+            window.__meltKickIgniter();
           }
         })()
         """
@@ -859,6 +1661,21 @@ final class OnlineWebView: WKWebView {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if let accID = accountID {
+            let store = webView.configuration.websiteDataStore
+            Task { @MainActor in
+                await PlatformSessionKeeper.shared.capture(from: store, accountID: accID)
+            }
+        }
+        if let slot = warmDecks.first(where: { $0.webView === webView }) {
+            Self.trace("prewarm didFinish url=\(webView.url?.absoluteString ?? "-") stage=\(slot.stage.rawValue) song=\(slot.songTitle ?? "-")")
+            if slot.stage != .audioBuffered {
+                webView.evaluateJavaScript("if (typeof window.__meltKickIgniter === 'function' && !window.__meltBuffered) window.__meltKickIgniter();", completionHandler: nil)
+            } else {
+                webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+            }
+            return
+        }
         guard webView === self.webView else {
             webView.pauseAllMediaPlayback(completionHandler: nil)
             return
@@ -891,15 +1708,44 @@ final class OnlineWebView: WKWebView {
             if !playing { playing = true }
             if loading { loading = false }
             if self.message != nil { self.message = nil }
-            if progress != time { progress = time; lastMovingAt = Date() }
+            if progress != time {
+                progress = time
+                lastMovingAt = Date()
+                if time > 0 && (duration <= 0 || time < duration) {
+                    observedClockRunning = true
+                    clockHasMoved = true
+                    lastClock = time
+                }
+                if time > lastProgress {
+                    lastProgress = time
+                }
+            }
+            prepareGaplessHandoffIfNearEnd(time: time, length: duration)
+            return
+        }
+        if message.name == "meltMediaBuffered" {
+            if let senderView = message.webView,
+               let slot = warmDecks.first(where: { $0.webView === senderView }) {
+                slot.stage = .audioBuffered
+                slot.lastTouchedAt = Date()
+                prewarmTimeouts.removeValue(forKey: slot.id)?.cancel()
+                senderView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+                let elapsedMs = Int(Date().timeIntervalSince(slot.createdAt) * 1000)
+                Self.trace("prewarm BUFFERED role=\(slot.role.rawValue) song=\(slot.songTitle ?? "-") in \(elapsedMs)ms")
+            }
             return
         }
         if message.name == "meltMediaStarted" {
             guard let view = message.webView, view === webView, let token = message.body as? String,
                   token == mediaToken, !pausedByUser, active, navigationCommitted else { return }
+            telemetry.lastStartToAudioMs = Int(Date().timeIntervalSince(loadStartedAt) * 1000)
+            Self.trace("AUDIO_READY tier=\(telemetry.lastTier.rawValue) ms=\(telemetry.lastStartToAudioMs) hitRate=\(telemetry.hitRatePercent)% song=\(current?.title ?? "-")")
+            if !playing { playing = true }
+            if loading { loading = false }
+            scheduleLookaheadPrewarm()
             // Sample the real clock after the first audio frames, without waiting for the UI timer.
             Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(40))
+                try? await Task.sleep(for: .milliseconds(35))
                 guard let self, token == self.mediaToken, !self.pausedByUser else { return }
                 await self.sample()
             }
@@ -915,9 +1761,10 @@ final class OnlineWebView: WKWebView {
     }
 
     private func handleMediaEnded(token: String, reportedTime: Double, reportedDuration: Double) {
+        let minEnd = max(0, min(reportedDuration - 2.5, reportedDuration * 0.96))
         guard active, navigationCommitted, token == mediaToken,
               reportedDuration.isFinite, reportedDuration > 0, reportedTime.isFinite,
-              reportedTime >= reportedDuration - 0.25, !mutedForWrongSong else { return }
+              reportedTime >= minEnd, !mutedForWrongSong else { return }
         finishCurrent()
     }
 
@@ -932,7 +1779,8 @@ final class OnlineWebView: WKWebView {
         progress = duration
         if localPlayer.shouldStopOnAutomaticTrackEnd?() == true { pause(); return }
         if localPlayer.stepUnified?(1) == true { return }
-        if !queue.indices.contains(index + 1) {
+        let hasSuccessor = queue.indices.contains(index + 1) || (repeatAll && queue.count > 1) || (shuffle && queue.count > 1)
+        guard hasSuccessor else {
             pause()
             return
         }
@@ -940,8 +1788,49 @@ final class OnlineWebView: WKWebView {
         if endHandledFor != nil { pause() } // unavailable account or invalid successor
     }
 
-    private func checkEnd(_ snapshot: [String: Any], time: Double, length: Double, running: Bool) -> Bool {
+    /// True gapless handoff coordinator:
+    /// - At remaining <= 3.0s: silently pre-unsuspend the already-buffered `.nextLookahead`
+    ///   WebView (kept paused & muted at 0:00) so the handoff skips async WebKit IPC latency.
+    /// - At remaining <= 0.35s: if the next track is already `.audioBuffered` & `preUnsuspended`,
+    ///   commit `finishCurrent()` immediately so track B starts with ~0 ms gap!
+    private func prepareGaplessHandoffIfNearEnd(time: Double, length: Double) {
+        guard active, playing, !pausedByUser, endHandledFor == nil,
+              length.isFinite, length > 10, time.isFinite,
+              observedClockRunning, Date() >= seekLockUntil else { return }
+        let remaining = length - time
+        guard remaining <= 3.2 else { return }
+
+        scheduleLookaheadPrewarm()
+
+        guard let nextIdx = resolvePlannedNextIndex(),
+              queue.indices.contains(nextIdx),
+              let accID = accountID else { return }
+        let nextSong = queue[nextIdx]
+        guard let slot = warmDecks.first(where: {
+            $0.stage == .audioBuffered && $0.songID == nextSong.id && $0.accountID == accID && $0.providerID == providerID
+        }) else { return }
+
+        if !slot.preUnsuspended {
+            slot.preUnsuspended = true
+            slot.webView.setAllMediaPlaybackSuspended(false, completionHandler: nil)
+        }
+        if remaining <= 0.35 {
+            finishCurrent()
+        }
+    }
+
+    private func checkEnd(_ snapshot: [String: Any], time: Double, length: Double, running: Bool, previousProgress: Double) -> Bool {
         guard !pausedByUser, length.isFinite, length > 0, time.isFinite else { return false }
+        if running {
+            prepareGaplessHandoffIfNearEnd(time: time, length: length)
+            if endHandledFor != nil { return true }
+        }
+        let wrappedToStart = observedClockRunning && Date() >= seekLockUntil && length > 5 &&
+            previousProgress >= length - 2.5 && time <= 1.5
+        if wrappedToStart {
+            finishCurrent()
+            return true
+        }
         if running, time > 0, time < length {
             observedClockRunning = true
             if !clockHasMoved || abs(time - lastClock) > 0.01 {
@@ -951,9 +1840,13 @@ final class OnlineWebView: WKWebView {
             }
         }
         let hasAudio = snapshot["hasAudio"] as? Bool == true
+        let minEnd = max(0, min(length - 2.5, length * 0.96))
+        let endedFlag = snapshot["ended"] as? Bool == true
+        let stoppedAtEnd = observedClockRunning && !running && Date() >= seekLockUntil && length > 5 &&
+            (time >= length - 1.5 || (previousProgress >= length - 2.5 && time <= 1.5))
         let atEnd = hasAudio
-            ? snapshot["ended"] as? Bool == true && time >= length - 0.25
-            : observedClockRunning && !running && time >= length && Date() >= seekLockUntil
+            ? ((endedFlag && time >= minEnd) || stoppedAtEnd)
+            : (observedClockRunning && !running && Date() >= seekLockUntil && (time >= length - 0.5 || (previousProgress >= length - 2.0 && time <= 1.5)))
         guard atEnd, !running else { return false }
         finishCurrent()
         return true
@@ -1023,8 +1916,10 @@ final class OnlineWebView: WKWebView {
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        if webView === self.preloadWebView {
-            discardPreload()
+        if let slot = warmDecks.first(where: { $0.webView === webView }) {
+            if (error as NSError).code != NSURLErrorCancelled {
+                discardWarmDeck(slot)
+            }
             return
         }
         guard webView === self.webView, pendingNavigation == nil || pendingNavigation === navigation else { return }
@@ -1032,12 +1927,14 @@ final class OnlineWebView: WKWebView {
             pendingNavigation = nil
             if recoverNetworkError(error) { return }
             loading = false
-            message = tr("连接失败，请展开播放页重试。", "Connection failed — open the player to retry.")
+            message = nil
         }
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        if webView === self.preloadWebView {
-            discardPreload()
+        if let slot = warmDecks.first(where: { $0.webView === webView }) {
+            if (error as NSError).code != NSURLErrorCancelled {
+                discardWarmDeck(slot)
+            }
             return
         }
         guard webView === self.webView, pendingNavigation == nil || pendingNavigation === navigation else { return }
@@ -1045,12 +1942,12 @@ final class OnlineWebView: WKWebView {
             pendingNavigation = nil
             if recoverNetworkError(error) { return }
             loading = false
-            message = tr("页面加载中断，请展开播放页或点击重试。", "Page load interrupted — open the player or retry.")
+            message = nil
         }
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        if webView === self.preloadWebView {
-            discardPreload()
+        if let slot = warmDecks.first(where: { $0.webView === webView }) {
+            discardWarmDeck(slot)
             return
         }
         guard webView === self.webView else { return }
@@ -1059,9 +1956,17 @@ final class OnlineWebView: WKWebView {
         if !pausedByUser { reconnect() }
     }
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        guard webView === self.webView, active, !pausedByUser, let url = navigationAction.request.url,
+        guard let url = navigationAction.request.url,
               (url.scheme == "https" || url.scheme == "http"),
               Self.isAllowedPlatformHost(url.host) else { return nil }
+        // Allow warm pre-buffering decks to follow QQ Music's /songDetail -> /player handoff in-place.
+        if let slot = warmDecks.first(where: { $0.webView === webView }) {
+            Self.trace("prewarm createWebViewWith url=\(url.absoluteString) song=\(slot.songTitle ?? "-")")
+            guard !Self.isOAuthPopupHost(url.host), slot.stage != .audioBuffered else { return nil }
+            webView.load(navigationAction.request)
+            return nil
+        }
+        guard webView === self.webView, active, !pausedByUser else { return nil }
         if Self.isOAuthPopupHost(url.host) {
             // Open WeChat / QQ OAuth QR login in a real popup window so window.opener
             // stays intact and the WeChat login callback writes cookies cleanly.
@@ -1087,7 +1992,14 @@ final class OnlineWebView: WKWebView {
         return nil
     }
     func webViewDidClose(_ webView: WKWebView) {
-        if webView !== self.webView && webView !== self.preloadWebView {
+        let isManagedDeck = webView === self.webView || warmDecks.contains(where: { $0.webView === webView })
+        if !isManagedDeck {
+            if let accID = accountID {
+                let store = webView.configuration.websiteDataStore
+                Task { @MainActor in
+                    await PlatformSessionKeeper.shared.capture(from: store, accountID: accID)
+                }
+            }
             oauthPopupWindow?.close()
             oauthPopupWindow = nil
         }
@@ -1152,7 +2064,7 @@ final class OnlineWebView: WKWebView {
             guard let result = try await webView.evaluateJavaScript(script) as? [String: Any], sampleID == probe else { return }
             Self.trace("tick path=\(webView.url?.path ?? "-") matches=\(result["matches"] ?? "nil") ready=\(result["ready"] ?? "nil") time=\(result["time"] ?? "nil") dur=\(result["duration"] ?? "nil") playing=\(result["playing"] ?? "nil") msg=\(message ?? "-")")
             if restorePosition(result, length: result["duration"] as? Double ?? 0) { return }
-            if artwork[song.id] == nil,
+            if artworkURL(for: song.id) == nil,
                (result["matches"] as? Bool) == true,
                let raw = result["artwork"] as? String,
                let url = URL(string: raw), url.scheme == "https" {
@@ -1185,12 +2097,10 @@ final class OnlineWebView: WKWebView {
                         playerStarted = true
                         if message != nil { message = nil }
                     }
+                    let prevProgress = lastProgress
                     lastProgress = mediaTime
-                    if checkEnd(result, time: mediaTime, length: mediaDuration, running: reportedPlaying) { return }
-                    if playing && mediaTime > 1 { prewarmNextTrack() }
-                }
-                if (result["login"] as? Bool) == true, mediaTime <= 0, Date().timeIntervalSince(loadStartedAt) > 3.0 {
-                    message = tr("QQ 音乐提示需要登录，请点击「展开播放页」扫码登录。", "QQ Music requires sign-in — click Open Player to sign in.")
+                    if checkEnd(result, time: mediaTime, length: mediaDuration, running: reportedPlaying, previousProgress: prevProgress) { return }
+                    if playing && mediaTime > 1 { scheduleLookaheadPrewarm() }
                 }
                 if result["playable"] as? Bool == true, mediaTime <= 0, result["playing"] as? Bool != true {
                     await requestStart(in: webView)
@@ -1198,14 +2108,14 @@ final class OnlineWebView: WKWebView {
                 }
                 if Date().timeIntervalSince(loadStartedAt) > 14, loading {
                     loading = false
-                    message = tr("平台未开始播放，请点击「展开播放页」查看登录或会员提示。", "Playback did not start — click Open Player for login/VIP details.")
+                    message = nil
                 }
                 return
             }
             guard path.contains("/player") || result["hasAudio"] as? Bool == true else {
                 if Date().timeIntervalSince(loadStartedAt) > 10, loading {
                     loading = false
-                    message = tr("平台跳转异常或需要登录，请点击「展开播放页」查看。", "Platform redirected or requires sign-in — click Open Player.")
+                    message = nil
                 }
                 return
             }
@@ -1221,6 +2131,10 @@ final class OnlineWebView: WKWebView {
                 reportedTime >= lastProgress && reportedTime > 0
             let mismatch = hasID ? liveID != targetID : !nowPlaying.isEmpty && !Self.titlesMatch(nowPlaying, song.title)
             if mismatch && !continuing {
+                if observedClockRunning && duration > 5 && lastProgress >= duration - 3.5 && Date() >= seekLockUntil {
+                    finishCurrent()
+                    return
+                }
                 if mismatchSince == nil { mismatchSince = Date() }
                 let elapsed = Date().timeIntervalSince(mismatchSince ?? Date())
                 if !mutedForWrongSong {
@@ -1236,8 +2150,7 @@ final class OnlineWebView: WKWebView {
                 }
                 if elapsed > 5 {
                     pause()
-                    message = tr("平台返回的歌曲与所选歌曲不符，已暂停。请重新选择或打开播放页。",
-                                 "The service returned a different song. Playback paused. Reselect it or open the player.")
+                    message = nil
                 }
                 return
             }
@@ -1268,11 +2181,12 @@ final class OnlineWebView: WKWebView {
             } else if !playing && progress <= 0.05 {
                 idleTicks += 1
             }
-            if !loading && playing && time > 1.0 { prewarmNextTrack() }
+            if !loading && playing && time > 1.0 { scheduleLookaheadPrewarm() }
+            let prevProgress = lastProgress
             lastProgress = time
             if loading && (idleTicks > 32 || (Date().timeIntervalSince(loadStartedAt) > 12 && progress <= 0.05)) {
                 loading = false
-                message = tr("播放尚未开始（可能需要登录或会员），请点击「展开播放页」查看。", "Playback hasn't started (login or VIP may be required) — click Open Player.")
+                message = nil
             }
             if let rawLyrics = result["lyrics"] as? [String], !rawLyrics.isEmpty, domLyrics != rawLyrics {
                 domLyrics = rawLyrics
@@ -1280,11 +2194,10 @@ final class OnlineWebView: WKWebView {
             if let lIdx = result["lyricIndex"] as? Int, domLyricIndex != lIdx {
                 domLyricIndex = lIdx
             }
-            _ = checkEnd(result, time: time, length: duration, running: playing)
+            _ = checkEnd(result, time: time, length: duration, running: playing, previousProgress: prevProgress)
         } catch {
             guard sampleID == probe else { return }
             Self.trace("js error \(error.localizedDescription)")
-            if !loading { message = tr("正在等待平台播放器响应…") }
         }
     }
 
@@ -1322,6 +2235,8 @@ final class OnlineWebView: WKWebView {
         let expectedTitleJSON = (try? JSONEncoder().encode(current?.title ?? "")).flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
         let armAll = """
         (() => {
+          window.__meltPrewarmMode = false;
+          window.__meltBuffered = false;
           window.__meltToken = '\(mediaToken)';
           window.__meltUserPaused = false;
           window.__meltAllowPlay = true;
@@ -1329,6 +2244,8 @@ final class OnlineWebView: WKWebView {
           for (const f of document.querySelectorAll('iframe')) {
             try {
               if (f.contentWindow) {
+                f.contentWindow.__meltPrewarmMode = false;
+                f.contentWindow.__meltBuffered = false;
                 f.contentWindow.__meltUserPaused = false;
                 f.contentWindow.__meltAllowPlay = true;
                 f.contentWindow.__meltExpectedTitle = \(expectedTitleJSON);
@@ -1351,7 +2268,10 @@ final class OnlineWebView: WKWebView {
         let outcome = try? await view.evaluateJavaScript(activePlayScript) as? String
         guard generation == selectionID, document == documentID, view === webView else { return }
         startPending = false
-        if let outcome, outcome != "none" { startIssued = true }
+        if let outcome, outcome != "none", outcome != "debounced" {
+            startIssued = true
+            Self.trace("requestStart outcome=\(outcome)")
+        }
     }
 
     private var activePlayScript: String {
@@ -1378,15 +2298,16 @@ final class OnlineWebView: WKWebView {
                 } else {
                     progress = mediaTime
                 }
+                let prevProgress = lastProgress
                 lastProgress = mediaTime
                 if loading { loading = false }
                 if message != nil, progress > 0 { message = nil }
-                if playing && mediaTime > 1.0 { prewarmNextTrack() }
+                if playing && mediaTime > 1.0 { scheduleLookaheadPrewarm() }
                 if !mediaPlaying, !reported, mediaTime <= 0 {
                     await requestStart(in: webView)
                     guard sampleID == probe else { return }
                 }
-                _ = checkEnd(result, time: mediaTime, length: mediaDur, running: mediaPlaying)
+                _ = checkEnd(result, time: mediaTime, length: mediaDur, running: mediaPlaying, previousProgress: prevProgress)
                 return
             }
 
@@ -1401,15 +2322,16 @@ final class OnlineWebView: WKWebView {
                 } else {
                     progress = computed
                 }
+                let prevProgress = lastProgress
                 lastProgress = computed
                 loading = false
                 if message != nil, progress > 0 { message = nil }
-                if playing && computed > 1.0 { prewarmNextTrack() }
+                if playing && computed > 1.0 { scheduleLookaheadPrewarm() }
                 if !reported, remaining == duration {
                     await requestStart(in: webView)
                     guard sampleID == probe else { return }
                 }
-                _ = checkEnd(result, time: computed, length: duration, running: reported)
+                _ = checkEnd(result, time: computed, length: duration, running: reported, previousProgress: prevProgress)
                 return
             }
 
@@ -1417,10 +2339,7 @@ final class OnlineWebView: WKWebView {
             guard sampleID == probe else { return }
             if Date().timeIntervalSince(loadStartedAt) > 11, loading {
                 loading = false
-                if message == nil {
-                    message = tr("官方外链播放器没有开始播放，这首歌可能限制了外链试听。",
-                                 "The official embed didn't start; this track may not allow embedded playback.")
-                }
+                message = nil
             }
         } catch {
             Self.trace("ne js error \(error.localizedDescription)")
@@ -1465,8 +2384,9 @@ final class OnlineWebView: WKWebView {
     (() => {
       const audio = window.__meltPrimary?.([...(window.__meltMedia || []), ...document.querySelectorAll('audio')]);
       if (window.__meltStarted || (audio && !audio.paused && !audio.ended)) return 'playing';
+      if (Date.now() - (window.__meltNeteaseClickAt || 0) < 1800) return 'debounced';
       const play = document.querySelector('#play, .play-sm, [data-action="play"]');
-      if (play) { play.click(); return 'play' }
+      if (play) { window.__meltNeteaseClickAt = Date.now(); play.click(); return 'play' }
       if (audio && (audio.currentSrc || audio.src)) { audio.play().catch(() => {}); return 'audio'; }
       return 'none'
     })()
@@ -1512,38 +2432,73 @@ final class OnlineWebView: WKWebView {
       };
     })()
     """#
-    private static let resumeScript = #"""
-    (() => {
-      const docs = [document];
-      for (const f of document.querySelectorAll('iframe')) {
-        try { if (f.contentDocument) docs.push(f.contentDocument); } catch (_) {}
-      }
-      const elements = docs.flatMap(d => [...(d.defaultView?.__meltMedia || []), ...d.querySelectorAll('audio')]);
-      const audio = window.__meltPrimary?.(elements);
-      if (audio) {
-        // The displayed clock may be a poll behind the actual paused time.
-        if (audio.ended) audio.currentTime = 0;
-        window.__meltResume = { audio, token: window.__meltToken, src: audio.currentSrc, time: audio.currentTime };
-        if (audio.paused) audio.play().catch(() => {});
-        return true;
-      }
-      const button = document.querySelector('#play, .play-sm, [data-action="play"]');
-      if (button) button.click();
-      return !!button;
-    })()
-    """#
+    private static func makeResumeScript(targetTime: Double, volume: Double) -> String {
+        let clampedTime = targetTime.isFinite && targetTime > 0 ? targetTime : 0
+        let clampedVol = min(1, max(0, volume))
+        return """
+        (() => {
+          const targetTime = \(clampedTime);
+          const vol = \(clampedVol);
+          const docs = [document];
+          for (const f of document.querySelectorAll('iframe')) {
+            try { if (f.contentDocument) docs.push(f.contentDocument); } catch (_) {}
+          }
+          for (const d of docs) {
+            const w = d.defaultView;
+            for (const ctx of ((w && w.__meltAudioContexts) || [])) {
+              try { ctx.resume?.().catch(() => {}); } catch (_) {}
+            }
+          }
+          const elements = docs.flatMap(d => [...(d.defaultView?.__meltMedia || []), ...d.querySelectorAll('audio')]);
+          const audio = window.__meltPrimary?.(elements);
+          if (audio) {
+            for (const other of elements) {
+              if (other && other !== audio) {
+                try { other.muted = true; other.pause(); } catch (_) {}
+              }
+            }
+            const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
+            if (audio.ended && targetTime <= 0.4) {
+              audio.currentTime = 0;
+            } else if (targetTime > 0.4 && (dur <= 0 || targetTime < dur - 0.5)) {
+              if (Math.abs((audio.currentTime || 0) - targetTime) > 1.0) {
+                try { audio.currentTime = targetTime; } catch (_) {}
+              }
+            }
+            audio.muted = false;
+            audio.volume = vol;
+            window.__meltPlayingAudio = audio;
+            const anchorTime = targetTime > 0.4 ? targetTime : (audio.currentTime || 0);
+            window.__meltResume = { audio, token: window.__meltToken, src: audio.currentSrc, time: anchorTime };
+            if (audio.paused) audio.play().catch(() => {});
+            return true;
+          }
+          const alreadyPlaying = !!document.querySelector('.btn_big_play--pause, .btn_play--pause, .player__btn--pause');
+          if (!alreadyPlaying) {
+            const button = document.querySelector('#play, .play-sm, [data-action="play"], .btn_big_play:not(.btn_big_play--pause), .btn_play:not(.btn_play--pause)');
+            if (button) button.click();
+          }
+          return true;
+        })()
+        """
+    }
 
     // A seek immediately followed by suspension can leave WebKit reporting
-    // playing + HAVE_ENOUGH_DATA while the clock never moves. Retry once at
-    // the precise paused time, never after a pause, seek, source change or end.
+    // playing + HAVE_ENOUGH_DATA while the clock never moves, or a platform player
+    // can snap currentTime back to 0 on resume. Restore the exact paused position once.
     private static let recoverStalledResumeScript = #"""
     (() => {
       const saved = window.__meltResume;
       if (!saved || window.__meltUserPaused || !window.__meltAllowPlay || window.__meltToken !== saved.token) return;
       delete window.__meltResume;
       const e = saved.audio;
-      if (window.__meltPlayingAudio !== e || e.currentSrc !== saved.src || e.ended || e.paused ||
-          e.seeking || e.readyState < 3 || e.playbackRate <= 0 || Math.abs(e.currentTime - saved.time) > 0.001) return;
+      if (!e || window.__meltPlayingAudio !== e || e.currentSrc !== saved.src || e.ended || e.seeking) return;
+      if (saved.time > 3.0 && (e.currentTime || 0) < 1.5 && (!Number.isFinite(e.duration) || saved.time < e.duration - 0.5)) {
+        try { e.currentTime = saved.time; } catch (_) {}
+        if (e.paused) e.play().catch(() => {});
+        return;
+      }
+      if (e.paused || e.readyState < 3 || e.playbackRate <= 0 || Math.abs(e.currentTime - saved.time) > 0.001) return;
       const time = e.currentTime;
       e.pause();
       e.currentTime = time;
@@ -1562,7 +2517,7 @@ final class OnlineWebView: WKWebView {
         const w = d.defaultView;
         allMedia.push(...(((w && w.__meltMedia) || [])), ...d.querySelectorAll('audio,video'));
       }
-      // Never click a play/pause toggle if audio is already playing!
+      // Never click a play/pause toggle if audio is already playing or the igniter already clicked!
       if (window.__meltStarted || allMedia.some(e => e?.tagName === 'AUDIO' && !e.paused && !e.ended)) {
         return 'already-playing';
       }
@@ -1570,16 +2525,16 @@ final class OnlineWebView: WKWebView {
         !e.closest('aside,[class*="recommend"],.mod_other,.songlist__item,[class*="playlist__item"]');
       const norm = e => (e.textContent || '').replace(/\s+/g, '');
       const isDetail = location.pathname.includes('/songDetail/');
-      // On QQ Music /songDetail/, always click the green play button first so any
-      // background <video> or stub <audio> tag never skips the real play handoff.
       if (isDetail) {
+        if (Date.now() - (window.__meltDetailClickAt || 0) < 1800) return 'debounced';
         const green = [...document.querySelectorAll('.mod_btn_green, [class*="btn_green"]')].find(visible);
-        if (green && visible(green)) { green.click(); return 'green'; }
+        if (green && visible(green)) { window.__meltDetailClickAt = Date.now(); green.click(); return 'green'; }
       } else {
         const audio = window.__meltPrimary?.(allMedia);
         if (audio && (audio.currentSrc || audio.src) && !audio.ended) {
           try { audio.play().catch(() => {}); return 'media-direct'; } catch (_) {}
         }
+        if (Date.now() - (window.__meltPlayerClickAt || 0) < 1800) return 'debounced';
       }
       const wants = ['开始播放', '立即播放', '继续播放', '播放'];
       const clickables = [...document.querySelectorAll('a,button,[role="button"]')]
@@ -1587,9 +2542,13 @@ final class OnlineWebView: WKWebView {
       const btn = clickables.find(e => norm(e) === '开始播放')
         || clickables.find(e => norm(e) === '立即播放')
         || clickables[clickables.length - 1];
-      if (btn) { btn.click(); return 'text:' + norm(btn); }
+      if (btn) {
+        if (isDetail) window.__meltDetailClickAt = Date.now(); else window.__meltPlayerClickAt = Date.now();
+        btn.click();
+        return 'text:' + norm(btn);
+      }
       const bar = document.querySelector('.btn_big_play:not(.btn_big_play--pause), .btn_play:not(.btn_play--pause), .player__btn--play, [class*="btn_play"]:not([class*="pause"]), [class*="play_btn"]:not([class*="pause"])');
-      if (bar && visible(bar)) { bar.click(); return 'class'; }
+      if (bar && visible(bar)) { window.__meltPlayerClickAt = Date.now(); bar.click(); return 'class'; }
       return 'none';
     })()
     """#
@@ -1706,12 +2665,13 @@ struct OnlineSurface: NSViewRepresentable {
     }
 }
 
-/// Hosts both the active and silently prewarmed WKWebViews inside a live
-/// window-attached NSView container so the prewarmed deck gets real layout
+/// Hosts both the active and all silently prewarmed WKWebViews inside a live
+/// window-attached NSView container so every warm deck gets real layout
 /// geometry (getClientRects > 0) and swaps to front with zero detach/reattach.
 struct OnlineDeckSurface: NSViewRepresentable {
     let activeWebView: WKWebView?
     let preloadWebView: WKWebView?
+    var warmWebViews: [WKWebView] = []
     var interactive: Bool = false
 
     func makeNSView(context: Context) -> NSView {
@@ -1726,14 +2686,21 @@ struct OnlineDeckSurface: NSViewRepresentable {
     }
 
     private func sync(_ host: NSView) {
-        let desired: [WKWebView] = [preloadWebView, activeWebView].compactMap { $0 }
+        var backgroundViews: [WKWebView] = []
+        for v in warmWebViews where v !== activeWebView && !backgroundViews.contains(where: { $0 === v }) {
+            backgroundViews.append(v)
+        }
+        if let pre = preloadWebView, pre !== activeWebView, !backgroundViews.contains(where: { $0 === pre }) {
+            backgroundViews.append(pre)
+        }
+        let desired: [WKWebView] = backgroundViews + [activeWebView].compactMap { $0 }
         for sub in host.subviews where !desired.contains(where: { $0 === sub }) {
             sub.removeFromSuperview()
         }
         let targetBounds = host.bounds.width > 10 && host.bounds.height > 10
             ? host.bounds
             : NSRect(x: 0, y: 0, width: 960, height: 600)
-        if let pre = preloadWebView {
+        for pre in backgroundViews {
             (pre as? OnlineWebView)?.acceptsPointerInput = false
             pre.frame = NSRect(x: 0, y: 0, width: 960, height: 600)
             pre.autoresizingMask = []

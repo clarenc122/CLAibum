@@ -9,7 +9,17 @@ import {
 import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
 
 import type { ParticleStyle } from '@/components/AmbientParticles'
+import { SeasonalMiniPreview } from '@/components/SeasonalOverlay'
 import { RefractionGrid } from '@/components/RefractionGrid'
+import {
+  SEASONAL_EDITIONS,
+  type SeasonalAutoSwitchMode,
+  type SeasonalEditionId,
+  type SeasonalOwnershipMap,
+  type SeasonalSceneDensity,
+  type UnlockableSeasonId,
+  type WinterSceneElements,
+} from '@/lib/seasonal'
 import { GlassButton, GlassTabs } from '@/components/liquid-glass'
 import { RangeSlider } from '@/components/liquid-glass/controls/RangeSlider'
 import { Switch } from '@/components/liquid-glass/controls/Switch'
@@ -26,6 +36,12 @@ import { GlassSelect } from '@/components/liquid-glass/glass-select'
 import { toast } from '@/components/liquid-glass/glass-toast'
 import { THEME_ACCENTS, type ThemeAccent, type ThemeAccentKey } from '@/data/albums'
 import { t, type AppLanguage } from '@/lib/i18n'
+import {
+  DEFAULT_GLASS_CONFIG,
+  GLASS_STYLE_PRESETS,
+  type GlassMaterialConfig,
+  type GlassStylePresetId,
+} from '@/lib/glass-theme'
 import { updateAdaptivePreferences, useAdaptiveLayout, type SidebarPreference } from '@/lib/adaptive-layout'
 import { postNative, type IslandDisplays, type IslandMode, type IslandStyle, type NativeAudioDevice, type NativeUpdateState } from '@/lib/nativeBridge'
 
@@ -523,6 +539,8 @@ export type SettingsViewProps = {
   onShowGridChange: (v: boolean) => void
   themeAccentKey: ThemeAccentKey
   onThemeAccentChange: (k: ThemeAccentKey) => void
+  glassConfig: GlassMaterialConfig
+  onGlassConfigChange: (patch: Partial<GlassMaterialConfig>) => void
   auraIntensity: number
   onAuraIntensityChange: (pct: number) => void
   uiScale: UiScaleMode
@@ -591,6 +609,28 @@ export type SettingsViewProps = {
   onParticleDensityChange: (pct: number) => void
   onParticleSpeedChange: (spd: number) => void
   onParticleAudioReactiveChange: (v: boolean) => void
+  seasonalEdition: SeasonalEditionId
+  seasonalOwnership: SeasonalOwnershipMap
+  seasonalAutoSwitch: SeasonalAutoSwitchMode
+  seasonalDensity: number
+  seasonalSpeed: number
+  seasonalAccumulation: number
+  seasonalSceneEnabled: boolean
+  seasonalSceneDensity: SeasonalSceneDensity
+  winterSceneElements: WinterSceneElements
+  seasonalPreviewEdition: UnlockableSeasonId | null
+  seasonalPreviewSeconds: number | null
+  onSeasonalEditionChange: (edition: SeasonalEditionId) => void
+  onPreviewSeasonalEdition: (edition: UnlockableSeasonId) => void
+  onStopSeasonalPreview: () => void
+  onSeasonalAutoSwitchChange: (mode: SeasonalAutoSwitchMode) => void
+  onSeasonalDensityChange: (pct: number) => void
+  onSeasonalSpeedChange: (spd: number) => void
+  onSeasonalAccumulationChange: (pct: number) => void
+  onSeasonalSceneEnabledChange: (enabled: boolean) => void
+  onSeasonalSceneDensityChange: (density: SeasonalSceneDensity) => void
+  onToggleWinterElement: (key: keyof WinterSceneElements) => void
+  onResetSeasonalSettings: () => void
   vinyl3DStyle: Vinyl3DStyleId
   vinyl3DScale: number
   vinyl3DSpinSpeed: number
@@ -651,6 +691,8 @@ export const SettingsView = memo(function SettingsView({
   onShowGridChange,
   themeAccentKey,
   onThemeAccentChange,
+  glassConfig,
+  onGlassConfigChange,
   auraIntensity,
   onAuraIntensityChange,
   uiScale,
@@ -719,6 +761,28 @@ export const SettingsView = memo(function SettingsView({
   onParticleDensityChange,
   onParticleSpeedChange,
   onParticleAudioReactiveChange,
+  seasonalEdition,
+  seasonalOwnership,
+  seasonalAutoSwitch,
+  seasonalDensity,
+  seasonalSpeed,
+  seasonalAccumulation,
+  seasonalSceneEnabled,
+  seasonalSceneDensity,
+  winterSceneElements,
+  seasonalPreviewEdition,
+  seasonalPreviewSeconds,
+  onSeasonalEditionChange,
+  onPreviewSeasonalEdition,
+  onStopSeasonalPreview,
+  onSeasonalAutoSwitchChange,
+  onSeasonalDensityChange,
+  onSeasonalSpeedChange,
+  onSeasonalAccumulationChange,
+  onSeasonalSceneEnabledChange,
+  onSeasonalSceneDensityChange,
+  onToggleWinterElement,
+  onResetSeasonalSettings,
   vinyl3DStyle,
   vinyl3DScale,
   vinyl3DSpinSpeed,
@@ -768,7 +832,10 @@ export const SettingsView = memo(function SettingsView({
 }: SettingsViewProps) {
   const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>(initialCategory ?? 'studio')
   const [searchQuery, setSearchQuery] = useState('')
+  const [miniPreviewOverride, setMiniPreviewOverride] = useState<SeasonalEditionId | null>(null)
   const adaptive = useAdaptiveLayout()
+  const displayedMiniSeason: SeasonalEditionId =
+    seasonalPreviewEdition ?? miniPreviewOverride ?? seasonalEdition
 
   useEffect(() => {
     if (initialCategory) setActiveCategory(initialCategory)
@@ -1085,6 +1152,123 @@ export const SettingsView = memo(function SettingsView({
             {/* ==================== 0. VISUAL STUDIO ==================== */}
             {activeCategory === 'studio' && (
               <>
+                {/* Unified Liquid Glass Material Studio */}
+                <AppleGroup
+                  darkMode={darkMode}
+                  title={t(lang, '全局液态玻璃材质与布局', 'Unified Liquid Glass Material')}
+                  action={
+                    <GlassButton
+                      size="sm"
+                      material="clear"
+                      onClick={() => {
+                        onGlassConfigChange(DEFAULT_GLASS_CONFIG)
+                        toast.success(t(lang, '已恢复默认液态玻璃参数', 'Liquid Glass reset to defaults'))
+                      }}
+                    >
+                      {t(lang, '恢复默认', 'Reset')}
+                    </GlassButton>
+                  }
+                  footer={t(
+                    lang,
+                    '同一套毛玻璃参数实时统一作用于侧边栏、底部播放状态栏及全站所有面板，搭配内部真液态玻璃控件呈现克制通透的质感。',
+                    'One unified frosted glass material drives the sidebar, bottom status dock, and all panels alongside the WebGL liquid-glass controls.',
+                  )}
+                >
+                  <div className="py-3">
+                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                      {GLASS_STYLE_PRESETS.map((preset) => {
+                        const selected = glassConfig.preset === preset.id
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() =>
+                              onGlassConfigChange({
+                                preset: preset.id as GlassStylePresetId,
+                                ...preset.defaults,
+                              })
+                            }
+                            className={`flex cursor-pointer flex-col gap-1.5 rounded-[16px] border p-2.5 text-left transition-all ${
+                              selected
+                                ? darkMode
+                                  ? 'border-white/30 bg-white/[0.10] shadow-sm'
+                                  : 'border-violet-500/40 bg-white/80 shadow-sm'
+                                : darkMode
+                                  ? 'border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.07]'
+                                  : 'border-black/[0.07] bg-white/45 hover:bg-white/75'
+                            }`}
+                          >
+                            <div
+                              className="h-9 w-full rounded-[10px] border border-white/30 shadow-inner"
+                              style={{ background: preset.swatch }}
+                            />
+                            <div className="text-[12.5px] font-semibold">
+                              {lang === 'en' ? preset.en : preset.zh}
+                            </div>
+                            <div className="line-clamp-2 text-[10.5px] leading-snug opacity-58">
+                              {lang === 'en' ? preset.descEn : preset.descZh}
+                            </div>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-x-6 gap-y-2 py-3 sm:grid-cols-3">
+                    <div>
+                      <div className="mb-1.5 flex items-center justify-between text-[12.5px]">
+                        <span className="font-medium">{t(lang, '磨砂模糊度', 'Frost Blur')}</span>
+                        <span className="tabular-nums opacity-55">{glassConfig.blur} px</span>
+                      </div>
+                      <RangeSlider
+                        label=""
+                        showValue={false}
+                        value={glassConfig.blur}
+                        onChange={(blur) => onGlassConfigChange({ blur })}
+                        min={6}
+                        max={36}
+                        step={1}
+                        size="sm"
+                        color={accent.hex}
+                      />
+                    </div>
+                    <div>
+                      <div className="mb-1.5 flex items-center justify-between text-[12.5px]">
+                        <span className="font-medium">{t(lang, '玻璃覆色浓度', 'Glass Tint')}</span>
+                        <span className="tabular-nums opacity-55">{glassConfig.tint}%</span>
+                      </div>
+                      <RangeSlider
+                        label=""
+                        showValue={false}
+                        value={glassConfig.tint}
+                        onChange={(tint) => onGlassConfigChange({ tint })}
+                        min={16}
+                        max={84}
+                        step={2}
+                        size="sm"
+                        color={accent.hex}
+                      />
+                    </div>
+                    <div>
+                      <div className="mb-1.5 flex items-center justify-between text-[12.5px]">
+                        <span className="font-medium">{t(lang, '状态栏边框柔和度', 'Subtle Edge Line')}</span>
+                        <span className="tabular-nums opacity-55">{glassConfig.rimGlow}%</span>
+                      </div>
+                      <RangeSlider
+                        label=""
+                        showValue={false}
+                        value={glassConfig.rimGlow}
+                        onChange={(rimGlow) => onGlassConfigChange({ rimGlow })}
+                        min={0}
+                        max={100}
+                        step={2}
+                        size="sm"
+                        color={accent.hex}
+                      />
+                    </div>
+                  </div>
+                </AppleGroup>
+
                 {/* Background Wallpaper & Presets */}
                 <AppleGroup
                   darkMode={darkMode}
@@ -1189,25 +1373,550 @@ export const SettingsView = memo(function SettingsView({
                   </div>
                 </AppleGroup>
 
+                {/* Holiday / Seasonal Limited Editions (Time-gated login unlock) */}
+                <AppleGroup
+                  darkMode={darkMode}
+                  title={t(lang, '节日限定特别模式', 'Seasonal Limited Editions')}
+                  action={
+                    <GlassButton size="sm" material="clear" onClick={onResetSeasonalSettings}>
+                      {t(lang, '重置参数', 'Reset')}
+                    </GlassButton>
+                  }
+                  footer={t(
+                    lang,
+                    '节日特别模式需在规定日期内登录软件方可永久解锁（圣诞：12月10日–1月5日；春日：3月1日–5月15日）。开启后雪花或樱瓣会飘落覆盖于界面、专辑封面与底栏并自然堆积。',
+                    'Limited seasonal editions unlock permanently only when you log in during their event window (Christmas: Dec 10–Jan 5; Spring: Mar 1–May 15). Effects fall across the UI and accumulate on album covers and the dock.',
+                  )}
+                >
+                  {/* Live Miniature Stage Preview */}
+                  <div className="py-3">
+                    <SeasonalMiniPreview
+                      edition={displayedMiniSeason}
+                      density={seasonalDensity}
+                      speed={seasonalSpeed}
+                      accumulation={seasonalAccumulation}
+                      sceneEnabled={seasonalSceneEnabled}
+                      sceneDensity={seasonalSceneDensity}
+                      winterElements={winterSceneElements}
+                      darkMode={darkMode}
+                      lang={lang}
+                    />
+                  </div>
+
+                  {/* Edition Cards (None / Christmas Snow / Spring Cherry Blossom) */}
+                  <div className="py-3.5">
+                    <div className="grid grid-cols-3 gap-3">
+                      {/* None */}
+                      {(() => {
+                        const selected = seasonalEdition === 'off' && !seasonalPreviewEdition
+                        return (
+                          <div className="flex flex-col items-center text-center">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMiniPreviewOverride(null)
+                                onSeasonalEditionChange('off')
+                              }}
+                              className={`flex h-[68px] w-full cursor-pointer items-center justify-center rounded-[16px] border-2 transition-all hover:scale-[1.02] ${
+                                selected
+                                  ? 'border-sky-400 shadow-[0_0_0_3px_rgba(56,189,248,0.22)]'
+                                  : darkMode
+                                    ? 'border-white/10 bg-white/[0.05]'
+                                    : 'border-black/[0.08] bg-black/[0.04]'
+                              }`}
+                            >
+                              <svg viewBox="0 0 24 24" className="h-7 w-7 opacity-65" fill="none" stroke="currentColor" strokeWidth="1.8">
+                                <circle cx="12" cy="12" r="8" />
+                                <path d="M6.4 6.4L17.6 17.6" strokeLinecap="round" />
+                              </svg>
+                            </button>
+                            <span className="mt-2 text-[12.5px] font-semibold">
+                              {t(lang, '关闭', 'None')}
+                            </span>
+                            <span className="mt-0.5 text-[11px] opacity-48">
+                              {t(lang, '常规纯净界面', 'Standard UI')}
+                            </span>
+                          </div>
+                        )
+                      })()}
+
+                      {/* Christmas & Spring Limited Editions */}
+                      {(['christmas', 'spring'] as const).map((seasonId) => {
+                        const meta = SEASONAL_EDITIONS[seasonId]
+                        const owned = Boolean(seasonalOwnership[seasonId])
+                        const selected = seasonalEdition === seasonId && !seasonalPreviewEdition
+                        const isPreviewing = seasonalPreviewEdition === seasonId
+                        const isChristmas = seasonId === 'christmas'
+
+                        const cardBg = isChristmas
+                          ? 'linear-gradient(145deg, #bae6fd 0%, #60a5fa 48%, #3b82f6 100%)'
+                          : 'linear-gradient(145deg, #fff1f6 0%, #fbcfe8 54%, #f9a8d4 100%)'
+
+                        return (
+                          <div key={seasonId} className="flex flex-col items-center text-center">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (owned) {
+                                  setMiniPreviewOverride(null)
+                                  onSeasonalEditionChange(seasonId)
+                                } else {
+                                  setMiniPreviewOverride(seasonId)
+                                  onSeasonalEditionChange(seasonId)
+                                }
+                              }}
+                              style={{ background: cardBg }}
+                              className={`relative flex h-[68px] w-full cursor-pointer items-center justify-center overflow-hidden rounded-[16px] border-2 transition-all hover:scale-[1.02] ${
+                                selected
+                                  ? isChristmas
+                                    ? 'border-[#38bdf8] shadow-[0_0_0_3px_rgba(56,189,248,0.28)]'
+                                    : 'border-[#f472b6] shadow-[0_0_0_3px_rgba(244,114,182,0.28)]'
+                                  : isPreviewing
+                                    ? 'border-pink-400 shadow-[0_0_0_3px_rgba(244,114,182,0.24)]'
+                                    : 'border-white/30'
+                              } ${!owned ? 'opacity-82 saturate-[0.88]' : ''}`}
+                            >
+                              {/* Subtle corner glow specks */}
+                              {isChristmas ? (
+                                <>
+                                  <span className="pointer-events-none absolute top-2.5 left-4 h-1.5 w-1.5 rounded-full bg-white/80" />
+                                  <span className="pointer-events-none absolute top-3.5 right-4 h-1 w-1 rounded-full bg-white/70" />
+                                  <span className="pointer-events-none absolute bottom-3 left-6 h-1 w-1 rounded-full bg-white/60" />
+                                  <svg viewBox="0 0 36 36" className="h-9 w-9 text-white drop-shadow-[0_2px_6px_rgba(30,64,175,0.35)]" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round">
+                                    <path d="M18 4V32M5.9 11L30.1 25M30.1 11L5.9 25" />
+                                    <path d="M15 7.5L18 10.5L21 7.5M15 28.5L18 25.5L21 28.5" />
+                                    <path d="M9.8 9.2L10.8 13.3L6.8 14.3M26.2 26.8L25.2 22.7L29.2 21.7" />
+                                    <path d="M26.2 9.2L25.2 13.3L29.2 14.3M9.8 26.8L10.8 22.7L6.8 21.7" />
+                                  </svg>
+                                </>
+                              ) : (
+                                <svg viewBox="0 0 36 36" className="h-9 w-9 drop-shadow-[0_2px_6px_rgba(190,24,93,0.24)]" fill="none">
+                                  {[0, 72, 144, 216, 288].map((deg) => (
+                                    <g key={deg} transform={`translate(18, 18) rotate(${deg})`}>
+                                      <path
+                                        d="M0,-2 C-4.2,-5.5 -5.4,-11.2 -2.2,-14.4 C-1,-15 -0.4,-13.2 0,-12 C0.4,-13.2 1,-15 2.2,-14.4 C5.4,-11.2 4.2,-5.5 0,-2 Z"
+                                        fill="#f472b6"
+                                        fillOpacity="0.88"
+                                      />
+                                      <path
+                                        d="M0,-3.5 C-2,-6 -2.4,-9.5 -0.8,-11.5 C0,-10.5 0,-10.5 0.8,-11.5 C2.4,-9.5 2,-6 0,-3.5 Z"
+                                        fill="#fbcfe8"
+                                        fillOpacity="0.72"
+                                      />
+                                    </g>
+                                  ))}
+                                  <circle cx="18" cy="18" r="2.6" fill="#be185d" opacity="0.78" />
+                                  <circle cx="18" cy="18" r="1.2" fill="#fde68a" />
+                                </svg>
+                              )}
+
+                              {/* Lock badge if not yet owned */}
+                              {!owned && (
+                                <span className="absolute top-1.5 right-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm">
+                                  <svg viewBox="0 0 16 16" className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="1.6">
+                                    <rect x="3.5" y="7" width="9" height="6.5" rx="1.6" />
+                                    <path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" />
+                                  </svg>
+                                </span>
+                              )}
+                            </button>
+
+                            <span className="mt-2 text-[12.5px] font-semibold">
+                              {lang === 'en' ? meta.nameEn : meta.nameZh}
+                            </span>
+
+                            {owned ? (
+                              <span
+                                className={`mt-0.5 text-[11px] font-medium ${
+                                  isChristmas ? 'text-sky-400' : 'text-pink-400'
+                                }`}
+                              >
+                                {lang === 'en' ? meta.editionEn : `${meta.editionZh} · 已拥有`}
+                              </span>
+                            ) : (
+                              <div className="mt-0.5 flex flex-col items-center gap-1">
+                                <span className="text-[11px] opacity-48">
+                                  {lang === 'en' ? 'Not Owned' : `未拥有 · ${meta.windowLabelZh}`}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (isPreviewing) {
+                                      onStopSeasonalPreview()
+                                    } else {
+                                      setMiniPreviewOverride(seasonId)
+                                      onPreviewSeasonalEdition(seasonId)
+                                    }
+                                  }}
+                                  className={`cursor-pointer rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium transition ${
+                                    isPreviewing
+                                      ? 'border-pink-400/60 bg-pink-500/20 text-pink-300'
+                                      : darkMode
+                                        ? 'border-white/14 bg-white/[0.06] text-white/75 hover:bg-white/[0.12]'
+                                        : 'border-black/12 bg-black/[0.04] text-neutral-700 hover:bg-black/[0.08]'
+                                  }`}
+                                >
+                                  {isPreviewing
+                                    ? t(lang, `预览中 ${seasonalPreviewSeconds ?? 0}s`, `Preview ${seasonalPreviewSeconds ?? 0}s`)
+                                    : t(lang, '试看 8 秒', 'Preview 8s')}
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Density */}
+                  <div className="py-3">
+                    <div className="mb-2 flex items-center justify-between text-[13px]">
+                      <span className="font-medium">{t(lang, '飘落密度', 'Density')}</span>
+                      <span className="text-[12px] font-medium tabular-nums opacity-55">{seasonalDensity}%</span>
+                    </div>
+                    <RangeSlider
+                      label=""
+                      showValue={false}
+                      value={seasonalDensity}
+                      onChange={onSeasonalDensityChange}
+                      min={10}
+                      max={100}
+                      step={5}
+                      size="sm"
+                      color={displayedMiniSeason === 'spring' ? '#ec4899' : '#3b82f6'}
+                    />
+                  </div>
+
+                  {/* Fall Speed */}
+                  <div className="py-3">
+                    <div className="mb-2 flex items-center justify-between text-[13px]">
+                      <span className="font-medium">{t(lang, '飘落速度', 'Fall Speed')}</span>
+                      <span className="text-[12px] font-medium tabular-nums opacity-55">{seasonalSpeed.toFixed(1)}×</span>
+                    </div>
+                    <RangeSlider
+                      label=""
+                      showValue={false}
+                      value={Math.round(seasonalSpeed * 10)}
+                      onChange={(v) => onSeasonalSpeedChange(v / 10)}
+                      min={3}
+                      max={22}
+                      step={1}
+                      size="sm"
+                      color={displayedMiniSeason === 'spring' ? '#ec4899' : '#3b82f6'}
+                    />
+                  </div>
+
+                  {/* Accumulation */}
+                  <div className="py-3">
+                    <div className="mb-2 flex items-center justify-between text-[13px]">
+                      <span className="font-medium">{t(lang, '积雪 / 落瓣厚度', 'Accumulation')}</span>
+                      <span className="text-[12px] font-medium tabular-nums opacity-55">{seasonalAccumulation}%</span>
+                    </div>
+                    <RangeSlider
+                      label=""
+                      showValue={false}
+                      value={seasonalAccumulation}
+                      onChange={onSeasonalAccumulationChange}
+                      min={0}
+                      max={100}
+                      step={5}
+                      size="sm"
+                      color={displayedMiniSeason === 'spring' ? '#ec4899' : '#3b82f6'}
+                    />
+                  </div>
+
+                  {/* Festive Bottom-Edge Scene Miniatures / Spring Flora */}
+                  <AppleRow
+                    title={t(lang, '底缘场景微景装饰', 'Bottom-Edge Scene Miniatures')}
+                    description={t(
+                      lang,
+                      '冬日显示雪地小景，春日生长花花草草；仅贴合窗口最底缘，不遮挡任何文字',
+                      'Winter snow village or spring swaying flora along the bottom margin — never overlaps text',
+                    )}
+                  >
+                    <Switch
+                      label=""
+                      size="sm"
+                      checked={seasonalSceneEnabled}
+                      onChange={onSeasonalSceneEnabledChange}
+                      color={displayedMiniSeason === 'spring' ? '#ec4899' : '#3b82f6'}
+                    />
+                  </AppleRow>
+
+                  {seasonalSceneEnabled && (
+                    <div className="space-y-3 py-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[13px] font-medium">
+                          {t(lang, '装饰数量（可多可选少）', 'Scene Density')}
+                        </span>
+                        <div
+                          className={`inline-flex rounded-full border p-0.5 ${
+                            darkMode
+                              ? 'border-white/10 bg-white/[0.04]'
+                              : 'border-black/10 bg-black/[0.03]'
+                          }`}
+                        >
+                          {([
+                            { id: 'sparse', zh: '精简 · 少', en: 'Sparse' },
+                            { id: 'balanced', zh: '适中', en: 'Balanced' },
+                            { id: 'rich', zh: '热闹 · 多', en: 'Lively' },
+                          ] as const).map((opt) => {
+                            const active = seasonalSceneDensity === opt.id
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => onSeasonalSceneDensityChange(opt.id)}
+                                style={
+                                  active
+                                    ? {
+                                        backgroundColor:
+                                          displayedMiniSeason === 'spring' ? '#ec4899' : '#3b82f6',
+                                      }
+                                    : undefined
+                                }
+                                className={`cursor-pointer rounded-full px-3 py-1 text-[11.5px] font-medium transition ${
+                                  active ? 'text-white shadow-sm' : 'opacity-65 hover:opacity-100'
+                                }`}
+                              >
+                                {lang === 'en' ? opt.en : opt.zh}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Winter Exclusive Miniature Element Toggles */}
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[12px]">
+                          <span className="font-medium opacity-75">
+                            {t(lang, '冬日限定元素自由搭配', 'Winter Edition Elements')}
+                          </span>
+                          <span className="text-[11px] opacity-48">
+                            {t(lang, '春日限定自动生长花花草草', 'Spring grows flowers & grass')}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {([
+                            {
+                              key: 'santa',
+                              zh: '圣诞老人',
+                              en: 'Santa',
+                              icon: (
+                                <svg viewBox="0 0 20 20" className="h-[15px] w-[15px]" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                                  <path d="M4.2 10.6C4.8 6.8 7.4 4.2 10.6 4.2C13 4.2 14.8 5.5 15.8 7.5" fill="currentColor" fillOpacity="0.14" />
+                                  <circle cx="16.4" cy="8.4" r="1.4" fill="currentColor" fillOpacity="0.32" />
+                                  <rect x="3.5" y="10.4" width="10.6" height="2.4" rx="1.2" fill="currentColor" fillOpacity="0.2" />
+                                  <path d="M5.2 12.8C5.4 15.6 7.1 17 8.8 17C10.5 17 12.2 15.6 12.4 12.8" />
+                                </svg>
+                              ),
+                            },
+                            {
+                              key: 'snowCrew',
+                              zh: '推雪 / 清雪小人',
+                              en: 'Snow Crew',
+                              icon: (
+                                <svg viewBox="0 0 20 20" className="h-[15px] w-[15px]" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                                  <path d="M14.2 4L7.8 10.4" />
+                                  <path d="M12.7 2.8L15.4 5.5" />
+                                  <path d="M6.2 9.4L9.2 12.4L6.1 15.5C5.2 16.4 3.8 16.4 3 15.5C2.2 14.7 2.2 13.3 3.1 12.4L6.2 9.4Z" fill="currentColor" fillOpacity="0.18" />
+                                  <circle cx="13.8" cy="14.2" r="0.9" fill="currentColor" stroke="none" />
+                                  <circle cx="16.2" cy="12" r="0.7" fill="currentColor" stroke="none" opacity="0.7" />
+                                </svg>
+                              ),
+                            },
+                            {
+                              key: 'reindeer',
+                              zh: '小鹿',
+                              en: 'Reindeer',
+                              icon: (
+                                <svg viewBox="0 0 20 20" className="h-[15px] w-[15px]" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                                  <path d="M7.5 8.5L5.4 4.2M6.4 6.2L4 5.6M12.5 8.5L14.6 4.2M13.6 6.2L16 5.6" />
+                                  <path d="M6.4 10.6C6.4 8.9 8 7.8 10 7.8C12 7.8 13.6 8.9 13.6 10.6C13.6 13.2 12.1 16.2 10 16.2C7.9 16.2 6.4 13.2 6.4 10.6Z" fill="currentColor" fillOpacity="0.14" />
+                                  <circle cx="10" cy="14.4" r="1.1" fill="currentColor" stroke="none" />
+                                </svg>
+                              ),
+                            },
+                            {
+                              key: 'trees',
+                              zh: '迷你圣诞树',
+                              en: 'Mini Trees',
+                              icon: (
+                                <svg viewBox="0 0 20 20" className="h-[15px] w-[15px]" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                                  <path d="M10 3.2L13.5 8.2H11.4L14.8 12.4H12.2L15.6 15.8H4.4L7.8 12.4H5.2L8.6 8.2H6.5L10 3.2Z" fill="currentColor" fillOpacity="0.16" />
+                                  <path d="M10 15.8V17.8" />
+                                </svg>
+                              ),
+                            },
+                            {
+                              key: 'gifts',
+                              zh: '礼物盒',
+                              en: 'Gifts',
+                              icon: (
+                                <svg viewBox="0 0 20 20" className="h-[15px] w-[15px]" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                                  <rect x="4" y="8.2" width="12" height="8.6" rx="1.8" fill="currentColor" fillOpacity="0.14" />
+                                  <path d="M3.2 8.2H16.8M10 8.2V16.8" />
+                                  <path d="M10 8.2C8.4 8.2 6.4 7.4 6.4 5.9C6.4 4.8 7.3 4.2 8.2 4.5C9.2 4.8 9.8 6.4 10 8.2Z" />
+                                  <path d="M10 8.2C11.6 8.2 13.6 7.4 13.6 5.9C13.6 4.8 12.7 4.2 11.8 4.5C10.8 4.8 10.2 6.4 10 8.2Z" />
+                                </svg>
+                              ),
+                            },
+                          ] as const).map((item) => {
+                            const on = winterSceneElements[item.key]
+                            return (
+                              <button
+                                key={item.key}
+                                type="button"
+                                onClick={() => onToggleWinterElement(item.key)}
+                                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-[12px] font-medium transition ${
+                                  on
+                                    ? darkMode
+                                      ? 'border-sky-400/55 bg-sky-500/20 text-sky-200'
+                                      : 'border-sky-500/50 bg-sky-500/14 text-sky-900'
+                                    : darkMode
+                                      ? 'border-white/10 bg-white/[0.03] text-white/45 hover:text-white/75'
+                                      : 'border-black/10 bg-black/[0.02] text-neutral-500 hover:text-neutral-800'
+                                }`}
+                              >
+                                <span aria-hidden className="flex items-center justify-center opacity-90">{item.icon}</span>
+                                <span>{lang === 'en' ? item.en : item.zh}</span>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Auto Seasonal Switching */}
+                  <AppleRow
+                    title={t(lang, '自动随节日切换', 'Auto Skin Switching')}
+                    description={t(
+                      lang,
+                      '在圣诞与春日限定期间自动切换为对应皮肤，其余日期恢复常规界面',
+                      'Automatically switch to active holiday edition during its event window',
+                    )}
+                  >
+                    <div className="w-[152px]">
+                      <GlassSelect
+                        label=""
+                        value={seasonalAutoSwitch}
+                        onValueChange={(v) => {
+                          if (v === 'off' || v === 'auto') onSeasonalAutoSwitchChange(v)
+                        }}
+                        options={[
+                          { value: 'off', label: t(lang, '关闭', 'Off') },
+                          { value: 'auto', label: t(lang, '自动切换', 'Auto') },
+                        ]}
+                        className="w-full"
+                      />
+                    </div>
+                  </AppleRow>
+                </AppleGroup>
+
                 {/* Spatial Particle FX */}
                 <AppleGroup
                   darkMode={darkMode}
                   title={t(lang, '动态空间粒子特效', 'Ambient Particle Effects')}
                   footer={t(
                     lang,
-                    '60fps 硬件加速粒子引擎，开启音乐律动后在播放时自动加速并增强星辉亮度。',
-                    '60fps Canvas particle engine with optional audio-reactive speed and luminance boost.',
+                    'Retina 60fps 景深光学流体粒子引擎：支持三层空间景深视差、卷曲流场飘动、鼠标微风交互与音乐律动光辉。',
+                    'Retina 60fps optical depth-of-field fluid particle engine with 3-plane parallax, curl flow, cursor breeze, and audio-reactive bloom.',
                   )}
                 >
                   <div className="py-3">
                     <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
                       {([
-                        { id: 'off', zh: '关闭', en: 'Off', badge: '○' },
-                        { id: 'starlight', zh: '星尘流光', en: 'Starlight', badge: '✦' },
-                        { id: 'sakura', zh: '飘落樱瓣', en: 'Sakura', badge: '❀' },
-                        { id: 'prism', zh: '浮空棱晶', en: 'Prism', badge: '◇' },
-                        { id: 'aurora', zh: '极光雾霭', en: 'Aurora', badge: '◈' },
-                        { id: 'sparks', zh: '音律火花', en: 'Sparks', badge: '✧' },
+                        {
+                          id: 'off',
+                          zh: '关闭',
+                          en: 'Off',
+                          grad: darkMode
+                            ? 'radial-gradient(circle at 50% 45%, rgba(255,255,255,0.06), transparent 70%)'
+                            : 'radial-gradient(circle at 50% 45%, rgba(15,23,42,0.06), transparent 70%)',
+                          icon: (
+                            <svg viewBox="0 0 24 24" className="h-[18px] w-[18px]" fill="none" stroke="currentColor" strokeWidth="1.5">
+                              <circle cx="12" cy="12" r="7.5" strokeDasharray="3 3" opacity="0.7" />
+                              <path d="M8.5 15.5L15.5 8.5" strokeLinecap="round" opacity="0.6" />
+                            </svg>
+                          ),
+                        },
+                        {
+                          id: 'starlight',
+                          zh: '星尘流光',
+                          en: 'Starlight',
+                          grad: darkMode
+                            ? 'radial-gradient(circle at 50% 35%, rgba(167,139,250,0.34), rgba(56,189,248,0.12) 55%, transparent 78%)'
+                            : 'radial-gradient(circle at 50% 35%, rgba(124,58,237,0.22), rgba(56,189,248,0.10) 55%, transparent 78%)',
+                          icon: (
+                            <svg viewBox="0 0 24 24" className="h-[18px] w-[18px]" fill="none">
+                              <path d="M12 2.5L13.45 9.55L20.5 11L13.45 12.45L12 19.5L10.55 12.45L3.5 11L10.55 9.55L12 2.5Z" fill="currentColor" opacity="0.92" />
+                              <circle cx="17.8" cy="6.2" r="1.15" fill="currentColor" opacity="0.65" />
+                              <circle cx="6.5" cy="16.8" r="0.9" fill="currentColor" opacity="0.5" />
+                            </svg>
+                          ),
+                        },
+                        {
+                          id: 'sakura',
+                          zh: '飘落樱瓣',
+                          en: 'Sakura',
+                          grad: darkMode
+                            ? 'radial-gradient(circle at 50% 35%, rgba(251,182,206,0.34), rgba(244,114,182,0.12) 58%, transparent 78%)'
+                            : 'radial-gradient(circle at 50% 35%, rgba(244,114,182,0.24), rgba(251,182,206,0.12) 58%, transparent 78%)',
+                          icon: (
+                            <svg viewBox="0 0 24 24" className="h-[18px] w-[18px]" fill="none">
+                              <path
+                                d="M12.2 19.4C8.4 17.6 5.6 14 6.2 9.4C6.6 6.4 8.7 4.7 10.6 5.1C11.4 5.3 11.9 6.2 12.2 7.1C12.5 6.2 13 5.3 13.8 5.1C15.7 4.7 17.8 6.4 18.2 9.4C18.8 14 16 17.6 12.2 19.4Z"
+                                fill="currentColor"
+                                opacity="0.88"
+                              />
+                              <path d="M12.2 8.2V16.6" stroke={darkMode ? '#14141d' : '#ffffff'} strokeWidth="0.9" strokeLinecap="round" opacity="0.5" />
+                            </svg>
+                          ),
+                        },
+                        {
+                          id: 'prism',
+                          zh: '浮空棱晶',
+                          en: 'Prism',
+                          grad: darkMode
+                            ? 'radial-gradient(circle at 50% 35%, rgba(96,165,250,0.32), rgba(192,132,252,0.14) 58%, transparent 78%)'
+                            : 'radial-gradient(circle at 50% 35%, rgba(59,130,246,0.22), rgba(168,85,247,0.12) 58%, transparent 78%)',
+                          icon: (
+                            <svg viewBox="0 0 24 24" className="h-[18px] w-[18px]" fill="none">
+                              <path d="M12 3L18.5 11.6L12 21L5.5 11.6L12 3Z" stroke="currentColor" strokeWidth="1.4" fill="currentColor" fillOpacity="0.16" />
+                              <path d="M12 3L13.4 11.4L12 21M5.5 11.6L13.4 11.4L18.5 11.6" stroke="currentColor" strokeWidth="1.05" opacity="0.72" />
+                            </svg>
+                          ),
+                        },
+                        {
+                          id: 'aurora',
+                          zh: '极光雾霭',
+                          en: 'Aurora',
+                          grad: darkMode
+                            ? 'radial-gradient(circle at 50% 35%, rgba(52,211,153,0.34), rgba(56,189,248,0.16) 58%, transparent 78%)'
+                            : 'radial-gradient(circle at 50% 35%, rgba(16,185,129,0.24), rgba(14,165,233,0.14) 58%, transparent 78%)',
+                          icon: (
+                            <svg viewBox="0 0 24 24" className="h-[18px] w-[18px]" fill="none" stroke="currentColor" strokeLinecap="round">
+                              <path d="M3.5 14.5C6.8 9.2 10.2 16.4 13.8 10.6C16.2 6.8 18.4 9.5 20.5 7.4" strokeWidth="1.7" opacity="0.92" />
+                              <path d="M4.2 17.8C7.6 13.2 11.2 19.2 14.8 14.2C17.2 10.8 19.0 13.0 20.4 11.5" strokeWidth="1.2" opacity="0.52" />
+                            </svg>
+                          ),
+                        },
+                        {
+                          id: 'sparks',
+                          zh: '音律火花',
+                          en: 'Sparks',
+                          grad: darkMode
+                            ? 'radial-gradient(circle at 50% 35%, rgba(251,146,60,0.36), rgba(244,63,94,0.14) 58%, transparent 78%)'
+                            : 'radial-gradient(circle at 50% 35%, rgba(249,115,22,0.24), rgba(244,63,94,0.12) 58%, transparent 78%)',
+                          icon: (
+                            <svg viewBox="0 0 24 24" className="h-[18px] w-[18px]" fill="none">
+                              <path d="M13.2 4.2C12.2 8.2 16.2 10.2 14.8 14.8C14.1 17.1 12.1 18.8 10.2 19.5C11.4 16.2 8.4 14.2 9.4 10.4C10.1 7.8 11.6 5.8 13.2 4.2Z" fill="currentColor" opacity="0.9" />
+                              <circle cx="17.2" cy="7.2" r="1.2" fill="currentColor" opacity="0.7" />
+                              <circle cx="7.4" cy="14.2" r="0.95" fill="currentColor" opacity="0.55" />
+                            </svg>
+                          ),
+                        },
                       ] as const).map((p) => {
                         const selected = particleStyle === p.id
                         return (
@@ -1215,12 +1924,21 @@ export const SettingsView = memo(function SettingsView({
                             key={p.id}
                             type="button"
                             onClick={() => onParticleStyleChange(p.id)}
-                            style={selected ? { borderColor: accent.hex, backgroundColor: `${accent.hex}24` } : undefined}
-                            className={`flex cursor-pointer flex-col items-center gap-1 rounded-[12px] border px-2 py-2.5 text-center transition-all hover:scale-[1.03] ${
+                            style={{
+                              backgroundImage: p.grad,
+                              ...(selected
+                                ? {
+                                    borderColor: accent.hex,
+                                    backgroundColor: `${accent.hex}22`,
+                                    boxShadow: `0 0 0 1px ${accent.hex}44 inset`,
+                                  }
+                                : undefined),
+                            }}
+                            className={`flex cursor-pointer flex-col items-center gap-1.5 rounded-[12px] border px-2 py-2.5 text-center transition-all hover:scale-[1.03] ${
                               darkMode ? 'border-white/10 bg-white/[0.03]' : 'border-black/10 bg-black/[0.02]'
                             }`}
                           >
-                            <span className="text-[16px] leading-none">{p.badge}</span>
+                            <span className="flex h-5 w-5 items-center justify-center opacity-90">{p.icon}</span>
                             <span className="text-[11px] font-medium">{lang === 'en' ? p.en : p.zh}</span>
                           </button>
                         )
@@ -1669,6 +2387,25 @@ export const SettingsView = memo(function SettingsView({
                 </AppleGroup>
 
                 <AppleGroup darkMode={darkMode} title={t(lang, '液态玻璃与光场', 'Liquid Glass & Lighting')}>
+                  <AppleRow
+                    title={t(lang, '全局毛玻璃质感', 'Global Frosted Glass Preset')}
+                    description={t(lang, '统一控制侧边栏、底部状态栏与所有面板的通透与磨砂风格', 'Unifies sidebar, bottom status dock, and panels under one frost style')}
+                  >
+                    <GlassTabs<GlassStylePresetId>
+                      aria-label={t(lang, '全局毛玻璃质感', 'Global Frosted Glass Preset')}
+                      size="sm"
+                      value={glassConfig.preset}
+                      onValueChange={(id) => {
+                        const found = GLASS_STYLE_PRESETS.find((p) => p.id === id)
+                        onGlassConfigChange(found ? { preset: id, ...found.defaults } : { preset: id })
+                      }}
+                      options={GLASS_STYLE_PRESETS.map((p) => ({
+                        value: p.id,
+                        label: lang === 'en' ? p.en : p.zh,
+                      }))}
+                    />
+                  </AppleRow>
+
                   <AppleRow
                     title={t(lang, '封面光晕联动', 'Dynamic Artwork Aura')}
                     description={t(lang, '随当前播放曲目的专辑主色实时渲染背景氛围光', 'Sync backdrop glow palette with active album art')}

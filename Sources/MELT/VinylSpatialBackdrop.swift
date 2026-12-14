@@ -370,6 +370,7 @@ private final class VinylMetalParticleRenderer: NSObject, MTKViewDelegate {
 
     private var currentAlbumKey: String = ""
     private var currentHasArtwork: Bool = false
+    private var currentArtworkToken: ObjectIdentifier?
     private var currentLyricText: String = ""
     private var accentColor: SIMD4<Float> = SIMD4<Float>(0.92, 0.42, 0.56, 1.0)
     private var targetAccentColor: SIMD4<Float> = SIMD4<Float>(0.92, 0.42, 0.56, 1.0)
@@ -476,9 +477,19 @@ private final class VinylMetalParticleRenderer: NSObject, MTKViewDelegate {
 
     func updateAlbum(artwork: NSImage?, albumKey: String) {
         let hasArt = artwork != nil
-        guard albumKey != currentAlbumKey || (hasArt && !currentHasArtwork) else { return }
+        let token = artwork.map(ObjectIdentifier.init)
+        // If album switched and new cover is still fetching (artwork == nil), wait briefly instead of
+        // freezing on stale/cosmic particles; the moment the real NSImage arrives, token changes and resamples!
+        if albumKey != currentAlbumKey && !hasArt {
+            currentAlbumKey = albumKey
+            currentHasArtwork = false
+            currentArtworkToken = nil
+            return
+        }
+        guard albumKey != currentAlbumKey || token != currentArtworkToken || (hasArt && !currentHasArtwork) else { return }
         currentAlbumKey = albumKey
         currentHasArtwork = hasArt
+        currentArtworkToken = token
 
         let cgImage: CGImage?
         if let artwork {
@@ -712,7 +723,9 @@ private final class VinylMetalParticleRenderer: NSObject, MTKViewDelegate {
                 ctx.interpolationQuality = .medium
                 let iw = CGFloat(cgImage.width)
                 let ih = CGFloat(cgImage.height)
-                let scale = max(CGFloat(cols) / max(1, iw), CGFloat(rows) / max(1, ih))
+                let minScale = min(CGFloat(cols) / max(1, iw), CGFloat(rows) / max(1, ih))
+                let maxScale = max(CGFloat(cols) / max(1, iw), CGFloat(rows) / max(1, ih))
+                let scale = minScale + (maxScale - minScale) * 0.45
                 let dw = iw * scale
                 let dh = ih * scale
                 let drawRect = CGRect(x: (CGFloat(cols) - dw) * 0.5, y: (CGFloat(rows) - dh) * 0.5, width: dw, height: dh)

@@ -38,7 +38,9 @@ struct VinylPage: View {
     @State private var draggingSeekFraction: Double?
     @State private var isDraggingVolume = false
     @State private var coverArtwork: NSImage?
+    @State private var coverArtworkAlbumID: String?
     @State private var frontCoverArtwork: NSImage?
+    @State private var frontCoverArtworkAlbumID: String?
     @State private var showCustomizer = false
     @State private var showTutorial = false
     @State private var lastAutoStartedAlbumID: String?
@@ -69,7 +71,13 @@ struct VinylPage: View {
         controller.selected ?? controller.albums.first
     }
     private var activeBackdropArtwork: NSImage? {
-        controller.selected != nil ? coverArtwork : frontCoverArtwork
+        if let sel = controller.selected {
+            return coverArtworkAlbumID == sel.id ? coverArtwork : nil
+        }
+        if let front = controller.albums.first {
+            return frontCoverArtworkAlbumID == front.id ? frontCoverArtwork : nil
+        }
+        return nil
     }
     private var activeParticleLyricText: String {
         guard controller.phase.isPlaybackStage else { return "" }
@@ -295,9 +303,8 @@ struct VinylPage: View {
             let albums = VinylLibrary.makeAlbums()
             controller.load(albums, layout: layout)
             loadFrontCoverArtwork()
-            if let primaryOnline = accounts.accounts.first(where: { ($0.providerID == "qq" || $0.providerID == "netease") && !$0.importedSongs.isEmpty }) {
-                online.warmUpIfNeeded(for: primaryOnline)
-            }
+            online.warmUpPipeline()
+            speculateFrontAlbum()
             if ProcessInfo.processInfo.environment["MELT_VINYL_STEP"] != nil {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) { controller.stepCarousel(1) }
             }
@@ -348,10 +355,12 @@ struct VinylPage: View {
             }
         }
         .onChange(of: controller.trackIndex) { _, _ in
+            loadSelectedCoverArtwork()
             refreshLyricsForCurrentTrack()
         }
         .onChange(of: controller.albums.first?.id) { _, _ in
             loadFrontCoverArtwork()
+            speculateFrontAlbum()
         }
         .onReceive(accounts.$accounts.map { $0.map(\.updated) }.removeDuplicates().dropFirst()
             .debounce(for: .milliseconds(500), scheduler: RunLoop.main)) { _ in
@@ -363,32 +372,75 @@ struct VinylPage: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) { controller.stepCarousel(1) }
             }
         }
-        .onChange(of: apple.playing) { _, playing in
-            if selected?.providerID == "apple" {
-                controller.setPlaying(playing && apple.currentSong?.id == currentTrack?.id)
+        .modifier(PlaybackSyncModifier(
+            applePlaying: apple.playing,
+            appleSongID: apple.currentSong?.id,
+            onlinePlaying: online.playing,
+            onlineAccountID: online.currentAccountID,
+            onlineSongID: online.current?.id,
+            onlineArtworkCount: online.artwork.count,
+            localPlaying: player.playing,
+            localSongID: player.current?.id,
+            onApplePlaying: { playing in
+                if selected?.providerID == "apple" {
+                    controller.setPlaying(playing && apple.currentSong?.id == currentTrack?.id)
+                }
+            },
+            onAppleSong: { id in syncToPlayingTrack(id: id, providerID: "apple") },
+            onOnlinePlaying: { playing in
+                if let selected, selected.providerID != "local", selected.providerID != "apple" {
+                    controller.setPlaying(playing && online.current?.id == currentTrack?.id)
+                }
+            },
+            onLocalPlaying: { playing in
+                if selected?.providerID == "local" {
+                    controller.setPlaying(playing && player.current?.id == currentTrack?.id)
+                }
+            },
+            onOnlineAccount: {
+                if online.active { syncToPlayingTrack(id: online.current?.id, providerID: "online") }
+            },
+            onOnlineSong: { id in syncToPlayingTrack(id: id, providerID: "online") },
+            onLocalSong: { id in syncToPlayingTrack(id: id, providerID: "local") },
+            onOnlineArtworkCount: {
+                if coverArtwork == nil, controller.selected != nil {
+                    loadSelectedCoverArtwork()
+                }
+                if frontCoverArtwork == nil, controller.albums.first != nil {
+                    loadFrontCoverArtwork()
+                }
             }
-        }
-        .onChange(of: apple.currentSong?.id) { _, id in
-            syncToPlayingTrack(id: id, providerID: "apple")
-        }
-        .onChange(of: online.playing) { _, playing in
-            if let selected, selected.providerID != "local", selected.providerID != "apple" {
-                controller.setPlaying(playing && online.current?.id == currentTrack?.id)
-            }
-        }
-        .onChange(of: player.playing) { _, playing in
-            if selected?.providerID == "local" {
-                controller.setPlaying(playing && player.current?.id == currentTrack?.id)
-            }
-        }
-        .onChange(of: online.currentAccountID) { _, _ in
-            if online.active { syncToPlayingTrack(id: online.current?.id, providerID: "online") }
-        }
-        .onChange(of: online.current?.id) { _, id in
-            syncToPlayingTrack(id: id, providerID: "online")
-        }
-        .onChange(of: player.current?.id) { _, id in
-            syncToPlayingTrack(id: id, providerID: "local")
+        ))
+    }
+
+    private struct PlaybackSyncModifier: ViewModifier {
+        let applePlaying: Bool
+        let appleSongID: String?
+        let onlinePlaying: Bool
+        let onlineAccountID: UUID?
+        let onlineSongID: String?
+        let onlineArtworkCount: Int
+        let localPlaying: Bool
+        let localSongID: String?
+        let onApplePlaying: (Bool) -> Void
+        let onAppleSong: (String?) -> Void
+        let onOnlinePlaying: (Bool) -> Void
+        let onLocalPlaying: (Bool) -> Void
+        let onOnlineAccount: () -> Void
+        let onOnlineSong: (String?) -> Void
+        let onLocalSong: (String?) -> Void
+        let onOnlineArtworkCount: () -> Void
+
+        func body(content: Content) -> some View {
+            content
+                .onChange(of: applePlaying) { _, v in onApplePlaying(v) }
+                .onChange(of: appleSongID) { _, v in onAppleSong(v) }
+                .onChange(of: onlinePlaying) { _, v in onOnlinePlaying(v) }
+                .onChange(of: localPlaying) { _, v in onLocalPlaying(v) }
+                .onChange(of: onlineAccountID) { _, _ in onOnlineAccount() }
+                .onChange(of: onlineSongID) { _, v in onOnlineSong(v) }
+                .onChange(of: localSongID) { _, v in onLocalSong(v) }
+                .onChange(of: onlineArtworkCount) { _, _ in onOnlineArtworkCount() }
         }
     }
 
@@ -1167,35 +1219,101 @@ struct VinylPage: View {
     // MARK: Artwork & Lyrics
 
     private func loadSelectedCoverArtwork() {
-        guard let selected else { coverArtwork = nil; return }
-        if let data = selected.artworkData, let img = NSImage(data: data) {
-            coverArtwork = img
+        guard let selected else {
+            coverArtwork = nil
+            coverArtworkAlbumID = nil
             return
         }
-        guard let url = selected.artworkURL else { coverArtwork = nil; return }
         let targetID = selected.id
+        if coverArtworkAlbumID != targetID {
+            coverArtwork = nil
+            coverArtworkAlbumID = nil
+        }
+        if let data = selected.artworkData, let img = NSImage(data: data) {
+            coverArtwork = img
+            coverArtworkAlbumID = targetID
+            return
+        }
+        let resolvedURL = (currentTrack.flatMap { OnlinePlayback.shared.artworkURL(for: $0.id) })
+            ?? selected.artworkURL
+            ?? (selected.primaryTrack.flatMap { OnlinePlayback.shared.artworkURL(for: $0.id) })
+        guard let url = resolvedURL else {
+            coverArtwork = nil
+            coverArtworkAlbumID = targetID
+            return
+        }
         Task { @MainActor in
-            guard let data = try? await URLSession.shared.data(from: url).0,
-                  let img = NSImage(data: data),
-                  self.controller.selected?.id == targetID else { return }
+            let img = await Self.fetchArtworkImage(from: url)
+            guard self.controller.selected?.id == targetID else { return }
             self.coverArtwork = img
+            self.coverArtworkAlbumID = targetID
         }
     }
 
+    private func speculateFrontAlbum() {
+        guard controller.phase == .discovering,
+              let front = controller.albums.first,
+              (front.providerID == "qq" || front.providerID == "netease"),
+              let song = front.primaryTrack?.accountSong,
+              let accID = front.accountID,
+              let account = accounts.accounts.first(where: { $0.id == accID }) else { return }
+        online.speculate(song, account: account, queue: account.importedSongs)
+    }
+
     private func loadFrontCoverArtwork() {
-        guard let front = controller.albums.first else { frontCoverArtwork = nil; return }
-        if let data = front.artworkData, let img = NSImage(data: data) {
-            frontCoverArtwork = img
+        guard let front = controller.albums.first else {
+            frontCoverArtwork = nil
+            frontCoverArtworkAlbumID = nil
             return
         }
-        guard let url = front.artworkURL else { frontCoverArtwork = nil; return }
         let targetID = front.id
-        Task { @MainActor in
-            guard let data = try? await URLSession.shared.data(from: url).0,
-                  let img = NSImage(data: data),
-                  self.controller.albums.first?.id == targetID else { return }
-            self.frontCoverArtwork = img
+        if frontCoverArtworkAlbumID != targetID {
+            frontCoverArtwork = nil
+            frontCoverArtworkAlbumID = nil
         }
+        if let data = front.artworkData, let img = NSImage(data: data) {
+            frontCoverArtwork = img
+            frontCoverArtworkAlbumID = targetID
+            return
+        }
+        let resolvedURL = front.artworkURL
+            ?? (front.primaryTrack.flatMap { OnlinePlayback.shared.artworkURL(for: $0.id) })
+        guard let url = resolvedURL else {
+            frontCoverArtwork = nil
+            frontCoverArtworkAlbumID = targetID
+            return
+        }
+        Task { @MainActor in
+            let img = await Self.fetchArtworkImage(from: url)
+            guard self.controller.albums.first?.id == targetID else { return }
+            self.frontCoverArtwork = img
+            self.frontCoverArtworkAlbumID = targetID
+        }
+    }
+
+    private static func fetchArtworkImage(from url: URL) async -> NSImage? {
+        var candidates: [URL] = [url]
+        if url.absoluteString.contains("T002R500x500M000"),
+           let fallback = URL(string: url.absoluteString.replacingOccurrences(of: "T002R500x500M000", with: "T002R300x300M000")) {
+            candidates.append(fallback)
+        }
+        for candidate in candidates {
+            var req = URLRequest(url: candidate, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 10)
+            if let host = candidate.host?.lowercased() {
+                if host.contains("qq.com") {
+                    req.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+                } else if host.contains("126.net") || host.contains("163.com") {
+                    req.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
+                }
+            }
+            req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+            if let (data, response) = try? await URLSession.shared.data(for: req),
+               ((response as? HTTPURLResponse)?.statusCode ?? 200) < 300,
+               let img = NSImage(data: data) {
+                return img
+            }
+        }
+        return nil
     }
 
     private func refreshLyricsForCurrentTrack() {

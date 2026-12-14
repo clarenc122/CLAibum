@@ -122,9 +122,22 @@ private final class ArtworkSchemeBox: @unchecked Sendable {
 
     func setRemote(_ url: URL, value: (Data, String)) {
         lock.withLock {
-            if remoteCache.count > 260 { remoteCache.removeAll() }
+            if remoteCache.count > 800 {
+                // Evict half instead of wiping all cached covers on sync/scroll
+                let keysToDrop = Array(remoteCache.keys.prefix(400))
+                for k in keysToDrop { remoteCache.removeValue(forKey: k) }
+            }
             remoteCache[url] = value
         }
+    }
+
+    static func isValidImageData(_ data: Data) -> Bool {
+        guard data.count >= 12 else { return false }
+        if data.starts(with: [0xFF, 0xD8, 0xFF]) { return true } // JPEG
+        if data.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return true } // PNG
+        if data.starts(with: [0x52, 0x49, 0x46, 0x46]) { return true } // WebP
+        if data.starts(with: [0x47, 0x49, 0x46, 0x38]) { return true } // GIF
+        return false
     }
 
     func clearAll() {
@@ -400,7 +413,7 @@ final class CrystalSchemeHandler: NSObject, WKURLSchemeHandler, @unchecked Senda
 
             if let fileURL = ArtworkSchemeBox.diskFile(for: remoteURL),
                let diskData = try? Data(contentsOf: fileURL),
-               !diskData.isEmpty {
+               ArtworkSchemeBox.isValidImageData(diskData) {
                 let mime = ArtworkSchemeBox.sniffImageMime(diskData)
                 box.setRemote(remoteURL, value: (diskData, mime))
                 await MainActor.run {
@@ -411,33 +424,47 @@ final class CrystalSchemeHandler: NSObject, WKURLSchemeHandler, @unchecked Senda
                 return
             }
 
-            let req = URLRequest(url: remoteURL, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 12)
-            do {
-                let (data, response) = try await URLSession.shared.data(for: req)
+            var candidates: [URL] = [remoteURL]
+            if remoteURL.absoluteString.contains("T002R500x500M000"),
+               let fallback = URL(string: remoteURL.absoluteString.replacingOccurrences(of: "T002R500x500M000", with: "T002R300x300M000")) {
+                candidates.append(fallback)
+            }
+
+            for candidate in candidates {
                 if box.isStopped(taskKey) || Task.isCancelled { return }
-                guard !data.isEmpty else {
+                var req = URLRequest(url: candidate, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 12)
+                if let host = candidate.host?.lowercased() {
+                    if host.contains("qq.com") {
+                        req.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+                    } else if host.contains("126.net") || host.contains("163.com") {
+                        req.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
+                    }
+                }
+                req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+                do {
+                    let (data, response) = try await URLSession.shared.data(for: req)
+                    if box.isStopped(taskKey) || Task.isCancelled { return }
+                    let status = (response as? HTTPURLResponse)?.statusCode ?? 200
+                    guard (200..<300).contains(status), ArtworkSchemeBox.isValidImageData(data) else { continue }
+                    let mime = ArtworkSchemeBox.sniffImageMime(data)
+                    box.setRemote(remoteURL, value: (data, mime))
+                    if let fileURL = ArtworkSchemeBox.diskFile(for: remoteURL) {
+                        try? data.write(to: fileURL, options: .atomic)
+                    }
                     await MainActor.run {
                         if !box.isStopped(taskKey) {
-                            self?.finishWithError(wrapped.raw, code: 404)
+                            self?.respond(task: wrapped.raw, url: url, data: data, mime: mime)
                         }
                     }
                     return
+                } catch {
+                    continue
                 }
-                let mime = (response as? HTTPURLResponse)?.mimeType ?? ArtworkSchemeBox.sniffImageMime(data)
-                box.setRemote(remoteURL, value: (data, mime))
-                if let fileURL = ArtworkSchemeBox.diskFile(for: remoteURL) {
-                    try? data.write(to: fileURL, options: .atomic)
-                }
-                await MainActor.run {
-                    if !box.isStopped(taskKey) {
-                        self?.respond(task: wrapped.raw, url: url, data: data, mime: mime)
-                    }
-                }
-            } catch {
-                await MainActor.run {
-                    if !box.isStopped(taskKey) {
-                        self?.finishWithError(wrapped.raw, code: 404)
-                    }
+            }
+
+            await MainActor.run {
+                if !box.isStopped(taskKey) {
+                    self?.finishWithError(wrapped.raw, code: 404)
                 }
             }
         }
@@ -503,6 +530,7 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
     var voice: VoiceInput
     var latestTracks: [Track] = []
     var onImportMusic: () -> Void
+    var onRescanLocal: () async -> Int
     var onLoadDemo: () -> Void
     var onOpenService: (MusicProvider, MusicAccount) -> Void
     var onOpenApple: () -> Void
@@ -518,6 +546,8 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
     private var onlineSongCache: [String: (song: AccountSong, account: MusicAccount)] = [:]
     private var currentOnlineQueue: [AccountSong] = []
     private var fetchingPlaylists = Set<String>()
+    private var syncingServices = Set<String>()
+    private var didLaunchAutoScan = false
     private var failedPlaylist: String?
     private var lastTickSignature: String = ""
     private var lastSentLyricsKey: String = ""
@@ -553,6 +583,7 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
         accounts: MusicAccounts,
         voice: VoiceInput,
         onImportMusic: @escaping () -> Void,
+        onRescanLocal: @escaping () async -> Int = { 0 },
         onLoadDemo: @escaping () -> Void,
         onOpenService: @escaping (MusicProvider, MusicAccount) -> Void,
         onOpenApple: @escaping () -> Void,
@@ -567,6 +598,7 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
         self.accounts = accounts
         self.voice = voice
         self.onImportMusic = onImportMusic
+        self.onRescanLocal = onRescanLocal
         self.onLoadDemo = onLoadDemo
         self.onOpenService = onOpenService
         self.onOpenApple = onOpenApple
@@ -582,7 +614,7 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
             self?.localTrackCache[id]?.artwork ?? self?.apple.artworkData(for: id)
         }
         schemeHandler.lookupRemoteArtworkURL = { [weak self] id in
-            self?.online.artwork[id]
+            self?.online.artworkURL(for: id)
         }
     }
 
@@ -593,6 +625,7 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
     func startObserving() {
         guard !observersStarted else { return }
         observersStarted = true
+        PlatformSessionKeeper.shared.startKeepAliveLoop()
 
         #if !MELT_PORTABLE
         CrystalDesktopCenter.shared.onOpenVinyl3D = { [weak self] in
@@ -628,6 +661,14 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
 
         NotificationCenter.default.publisher(for: .meltOpenQuickSwitch)
             .sink { [weak self] _ in self?.sendCommand("search") }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: .meltServiceLoggedIn)
+            .sink { [weak self] note in
+                guard let self,
+                      let providerID = note.userInfo?["providerID"] as? String else { return }
+                self.handleSyncService(rawID: providerID, silentIfUnchanged: false, isLoginTrigger: true)
+            }
             .store(in: &cancellables)
 
         appearanceTask?.cancel()
@@ -683,6 +724,7 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
         case "ready":
             jsReady = true
             pushLibrarySync()
+            triggerLaunchAutoScanIfNeeded()
 
         case "startWindowDrag":
             if let event = NSApp.currentEvent, let window = webView?.window {
@@ -715,6 +757,11 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
         case "playTrack":
             if let id = body["trackId"] as? String {
                 playTrack(id: id, position: (body["queueIndex"] as? NSNumber)?.intValue)
+            }
+
+        case "speculateTrack":
+            if let id = body["trackId"] as? String {
+                speculateTrack(id: id, position: (body["queueIndex"] as? NSNumber)?.intValue)
             }
 
         case "togglePlay":
@@ -953,14 +1000,6 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
                 pushNotice(tr("已取消睡眠定时", "Sleep timer cancelled"))
             }
 
-        case "setCrossfade":
-            if let sec = body["seconds"] as? Double {
-                let clamped = max(0, min(8, sec))
-                player.crossfadeSeconds = clamped
-                UserDefaults.standard.set(clamped, forKey: "crossfadeSeconds")
-                pushLibrarySync()
-            }
-
         case "savePosterImage":
             if let b64 = body["base64"] as? String {
                 let name = (body["filename"] as? String) ?? "CLAibum-Vinyl-Poster.png"
@@ -1022,6 +1061,10 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
             let mapped = mapProviderID(rawID)
             if let enabled = body["enabled"] as? Bool {
                 UserDefaults.standard.set(enabled, forKey: "serviceAutoSync.\(mapped)")
+                pushLibrarySync()
+                if enabled {
+                    handleSyncService(rawID: mapped, silentIfUnchanged: false)
+                }
             }
 
         case "loadDemo":
@@ -1039,6 +1082,9 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
 
         case "syncService":
             handleSyncService(rawID: (body["providerId"] as? String) ?? "")
+
+        case "scanAllServices":
+            handleScanAllServices(silentIfUnchanged: false)
 
         case "importMusic":
             onImportMusic()
@@ -1142,54 +1188,222 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
         }
     }
 
-    private func handleSyncService(rawID: String) {
+    private func triggerLaunchAutoScanIfNeeded() {
+        guard !didLaunchAutoScan else { return }
+        didLaunchAutoScan = true
+        Task { @MainActor [weak self] in
+            // Give first-track playback and WebKit pipeline warmup full network/CPU priority
+            // before launching background playlist auto-scans.
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled, let self else { return }
+            while self.online.loading {
+                try? await Task.sleep(for: .milliseconds(500))
+                if Task.isCancelled { return }
+            }
+            self.handleScanAllServices(silentIfUnchanged: true)
+        }
+    }
+
+    private func serviceCardID(for mappedProviderID: String) -> String {
+        switch mappedProviderID {
+        case "qq": return "qq-music"
+        case "apple": return "apple-music"
+        case "netease": return "netease"
+        case "local": return "nas-local"
+        default: return mappedProviderID
+        }
+    }
+
+    private func setServiceSyncing(_ cardID: String, active: Bool) {
+        if active {
+            syncingServices.insert(cardID)
+        } else {
+            syncingServices.remove(cardID)
+        }
+        pushLibrarySync()
+    }
+
+    private func handleScanAllServices(silentIfUnchanged: Bool) {
+        var targets: [String] = []
+        if let qq = accounts.current("qq"),
+           qq.nickname != nil || !qq.playlists.isEmpty || !qq.songs.isEmpty,
+           (UserDefaults.standard.object(forKey: "serviceAutoSync.qq") as? Bool ?? true) {
+            targets.append("qq")
+        }
+        if let ne = accounts.current("netease"),
+           ne.nickname != nil || !ne.playlists.isEmpty || !ne.songs.isEmpty,
+           (UserDefaults.standard.object(forKey: "serviceAutoSync.netease") as? Bool ?? true) {
+            targets.append("netease")
+        }
+        if let ap = accounts.current("apple"),
+           ap.nickname != nil || !ap.playlists.isEmpty || !ap.songs.isEmpty,
+           (UserDefaults.standard.object(forKey: "serviceAutoSync.apple") as? Bool ?? true) {
+            targets.append("apple")
+        }
+        if !latestTracks.isEmpty && (UserDefaults.standard.object(forKey: "serviceAutoSync.local") as? Bool ?? true) {
+            targets.append("local")
+        }
+
+        guard !targets.isEmpty else {
+            if !silentIfUnchanged {
+                pushNotice(tr("当前没有已连接的音源，请先接入音乐平台或导入本地曲目。", "No connected services to scan yet."))
+            }
+            return
+        }
+
+        if !silentIfUnchanged {
+            pushNotice(tr("正在重新扫描所有已连接音源的最新收藏专辑…", "Scanning all connected services for new favorite albums…"))
+        }
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            var totalAdded = 0
+            for provider in targets {
+                totalAdded += await self.performServiceScan(mappedID: provider, silentIfUnchanged: true, isLoginTrigger: false, allowPrompt: false)
+            }
+            self.pushLibrarySync()
+            self.online.speculateFirstIfIdle()
+            if totalAdded > 0 {
+                self.pushNotice(tr("扫描完成：新增 \(totalAdded) 首收藏曲目并已更新专辑墙", "Scan complete: \(totalAdded) new favorite tracks added"))
+            } else if !silentIfUnchanged {
+                self.pushNotice(tr("扫描完成：全部音源均已是最新收藏", "Scan complete: all connected libraries are up to date"))
+            }
+        }
+    }
+
+    private func handleSyncService(rawID: String, silentIfUnchanged: Bool = false, isLoginTrigger: Bool = false) {
         let mappedID = mapProviderID(rawID)
+        let cardID = serviceCardID(for: mappedID)
+        guard !syncingServices.contains(cardID) else { return }
+
+        if mappedID == "local" {
+            let hasUserLocal = latestTracks.contains { !$0.path.contains("/Resources/Demo/") }
+            if !hasUserLocal && !silentIfUnchanged {
+                onImportMusic()
+                return
+            }
+        }
+
+        if !silentIfUnchanged {
+            let label: String
+            switch mappedID {
+            case "qq": label = tr("QQ 音乐", "QQ Music")
+            case "netease": label = tr("网易云音乐", "NetEase Cloud Music")
+            case "apple": label = "Apple Music"
+            case "local": label = tr("本地无损曲库", "Local Lossless Library")
+            default: label = mappedID
+            }
+            pushNotice(isLoginTrigger
+                ? tr("登录成功，正在自动扫描 \(label) 最新收藏专辑…", "Signed in — scanning \(label) for latest favorite albums…")
+                : tr("正在扫描 \(label) 最新收藏专辑…", "Scanning \(label) for new favorite albums…"))
+        }
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await self.performServiceScan(
+                mappedID: mappedID,
+                silentIfUnchanged: silentIfUnchanged,
+                isLoginTrigger: isLoginTrigger,
+                allowPrompt: !silentIfUnchanged
+            )
+        }
+    }
+
+    @discardableResult
+    private func performServiceScan(
+        mappedID: String,
+        silentIfUnchanged: Bool,
+        isLoginTrigger: Bool,
+        allowPrompt: Bool
+    ) async -> Int {
+        let cardID = serviceCardID(for: mappedID)
+        guard !syncingServices.contains(cardID) else { return 0 }
+        setServiceSyncing(cardID, active: true)
+        defer { setServiceSyncing(cardID, active: false) }
+
         switch mappedID {
         case "local":
-            onImportMusic()
-        case "apple":
-            pushNotice(tr("正在同步 Apple Music 歌单…", "Syncing Apple Music playlists…"))
-            Task { [weak self] in
-                guard let self else { return }
-                await self.apple.syncAll(allowMusicAppPrompt: true)
-                self.pushLibrarySync()
-                self.pushNotice(self.apple.status)
+            let added = await onRescanLocal()
+            pushLibrarySync()
+            if !silentIfUnchanged {
+                if added > 0 {
+                    pushNotice(tr("本地曲库扫描完成：新增 \(added) 首曲目", "Local scan complete: \(added) new tracks added"))
+                } else {
+                    pushNotice(tr("本地曲库扫描完成：已是最新（共 \(latestTracks.count) 首）", "Local library is up to date (\(latestTracks.count) tracks)"))
+                }
             }
+            return added
+
+        case "apple":
+            let beforeIDs = Set(accounts.current("apple")?.importedSongs.map(\.id) ?? [])
+            await apple.syncAll(allowMusicAppPrompt: allowPrompt)
+            pushLibrarySync()
+            let afterSongs = accounts.current("apple")?.importedSongs ?? []
+            let added = afterSongs.filter { !beforeIDs.contains($0.id) }.count
+            if !silentIfUnchanged {
+                if added > 0 {
+                    pushNotice(tr("Apple Music 扫描完成：新增 \(added) 首喜爱曲目（共 \(afterSongs.count) 首）", "Apple Music scanned: +\(added) favorites (\(afterSongs.count) total)"))
+                } else {
+                    pushNotice(apple.status)
+                }
+            }
+            return added
+
         case "qq":
             let account = accounts.current("qq") ?? accounts.add("qq")
-            pushNotice(tr("正在同步 QQ 音乐歌单…", "Syncing QQ Music playlists…"))
-            Task { [weak self] in
-                guard let self else { return }
-                let localOK = await QQMusicLocal.importIntoAsync(accountID: account.id)
-                PlaylistImportService.shared.importMissing(accountID: account.id, force: true)
-                self.pushLibrarySync()
-                if localOK {
-                    let count = self.accounts.accounts.first(where: { $0.id == account.id })?.playlists.count ?? 0
-                    self.pushNotice(tr("QQ 音乐同步已触发（\(count) 个歌单）", "QQ Music sync started (\(count) playlists)"))
-                } else if let provider = MusicProvider.all.first(where: { $0.id == "qq" }) {
-                    self.onOpenService(provider, account)
+            let beforeCanon = Set(account.importedSongs.map { OnlinePlayback.canonicalArtworkKey(for: $0.id) ?? $0.id })
+            let localOK = await QQMusicLocal.importIntoAsync(accountID: account.id)
+            let webFavOK = await PlaylistImportService.shared.syncQQFavoritesFromWeb(accountID: account.id)
+            let webRes = await PlaylistImportService.shared.importMissingAsync(accountID: account.id, force: true)
+            pushLibrarySync()
+            online.speculateFirstIfIdle()
+            let refreshed = accounts.accounts.first(where: { $0.id == account.id })
+            let afterSongs = refreshed?.importedSongs ?? []
+            let added = afterSongs.filter { !beforeCanon.contains(OnlinePlayback.canonicalArtworkKey(for: $0.id) ?? $0.id) }.count
+            let ok = localOK || webFavOK || webRes.done > 0
+            if !silentIfUnchanged {
+                if ok {
+                    if added > 0 {
+                        pushNotice(tr("QQ 音乐扫描完成：发现 \(added) 首新收藏（共 \(afterSongs.count) 首）", "QQ Music scanned: +\(added) new favorites (\(afterSongs.count) total)"))
+                    } else {
+                        pushNotice(tr("QQ 音乐扫描完成：已是最新收藏（共 \(afterSongs.count) 首）", "QQ Music is up to date (\(afterSongs.count) favorites)"))
+                    }
+                } else if !isLoginTrigger, let provider = MusicProvider.all.first(where: { $0.id == "qq" }) {
+                    pushNotice(tr("请先登录 QQ 音乐账号后重试扫描", "Please sign in to QQ Music first"))
+                    onOpenService(provider, account)
                 }
             }
+            return added
+
         case "netease":
             let account = accounts.current("netease") ?? accounts.add("netease")
-            pushNotice(tr("正在检查网易云登录状态并同步歌单…", "Syncing NetEase Cloud Music playlists…"))
-            Task { [weak self] in
-                guard let self else { return }
-                let ok = await PlaylistImportService.shared.syncAccountFromWeb(accountID: account.id)
-                self.pushLibrarySync()
+            let beforeCanon = Set(account.importedSongs.map { OnlinePlayback.canonicalArtworkKey(for: $0.id) ?? $0.id })
+            let ok = await PlaylistImportService.shared.syncAccountFromWeb(accountID: account.id)
+            pushLibrarySync()
+            online.speculateFirstIfIdle()
+            let refreshed = accounts.accounts.first(where: { $0.id == account.id })
+            let afterSongs = refreshed?.importedSongs ?? []
+            let added = afterSongs.filter { !beforeCanon.contains(OnlinePlayback.canonicalArtworkKey(for: $0.id) ?? $0.id) }.count
+            if !silentIfUnchanged {
                 if ok {
-                    let count = self.accounts.accounts.first(where: { $0.id == account.id })?.playlists.count ?? 0
-                    self.pushNotice(tr("已读取 \(count) 个网易云歌单，正在同步曲目", "Loaded \(count) NetEase playlists"))
-                } else if let provider = MusicProvider.all.first(where: { $0.id == "netease" }) {
-                    self.pushNotice(tr("请先登录网易云音乐账号", "Please sign in to NetEase Cloud Music first"))
-                    self.onOpenService(provider, account)
+                    if added > 0 {
+                        pushNotice(tr("网易云音乐扫描完成：发现 \(added) 首新收藏（共 \(afterSongs.count) 首）", "NetEase scanned: +\(added) new favorites (\(afterSongs.count) total)"))
+                    } else {
+                        pushNotice(tr("网易云音乐扫描完成：已是最新收藏（共 \(afterSongs.count) 首）", "NetEase is up to date (\(afterSongs.count) favorites)"))
+                    }
+                } else if !isLoginTrigger, let provider = MusicProvider.all.first(where: { $0.id == "netease" }) {
+                    pushNotice(tr("请先登录网易云音乐账号", "Please sign in to NetEase Cloud Music first"))
+                    onOpenService(provider, account)
                 }
             }
+            return added
+
         default:
-            if let provider = MusicProvider.all.first(where: { $0.id == mappedID }) {
+            if !silentIfUnchanged, let provider = MusicProvider.all.first(where: { $0.id == mappedID }) {
                 let account = accounts.current(provider.id) ?? accounts.add(provider.id)
                 onOpenService(provider, account)
             }
+            return 0
         }
     }
 
@@ -1624,6 +1838,14 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
         unified.position ?? (apple.active ? apple.index : (online.active ? online.index : player.state.index))
     }
 
+    private func speculateTrack(id: String, position: Int? = nil) {
+        guard let entry = onlineSongCache[id],
+              entry.account.providerID == "qq" || entry.account.providerID == "netease" else { return }
+        let queue = currentOnlineQueue.isEmpty ? entry.account.importedSongs : currentOnlineQueue
+        let occurrence = position.flatMap { queue.indices.contains($0) && queue[$0].id == id ? $0 : nil }
+        online.speculate(entry.song, account: entry.account, queue: queue, position: occurrence)
+    }
+
     private func playTrack(id: String, position: Int? = nil) {
         if selectedPlaylistId == "unified", unified.entries.contains(where: { $0.id == id }) {
             unified.play(id)
@@ -1644,10 +1866,11 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
             pushPlaybackTick(force: true)
             return
         }
-        if let entry = onlineSongCache[id], accounts.matches(entry.account) {
-            let queue = currentOnlineQueue.isEmpty ? entry.account.importedSongs : currentOnlineQueue
+        if let entry = onlineSongCache[id] {
+            let liveAccount = accounts.accounts.first(where: { $0.id == entry.account.id && $0.providerID == entry.account.providerID }) ?? entry.account
+            let queue = currentOnlineQueue.isEmpty ? liveAccount.importedSongs : currentOnlineQueue
             let occurrence = position.flatMap { queue.indices.contains($0) && queue[$0].id == id ? $0 : nil }
-            if entry.account.providerID == "apple" {
+            if liveAccount.providerID == "apple" {
                 if player.stepUnified == nil, apple.active, apple.currentSong?.id == entry.song.id, queue == apple.queue,
                    occurrence == nil || occurrence == apple.index {
                     apple.resume()
@@ -1656,10 +1879,14 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
                 }
                 apple.play(entry.song, queue: queue, localPlayer: player, position: occurrence)
             } else {
-                if player.stepUnified == nil, online.active, online.currentAccountID == entry.account.id,
-                   online.current?.id == entry.song.id, queue == online.queue,
-                   occurrence == nil || occurrence == online.index {
-                    if online.playing || online.loading {
+                if player.stepUnified == nil, online.active, online.currentAccountID == liveAccount.id,
+                   online.current?.id == entry.song.id,
+                   occurrence == nil || occurrence == online.index || queue != online.queue {
+                    if online.playing {
+                        pushPlaybackTick(force: true)
+                        return
+                    }
+                    if online.loading && online.loadElapsedSeconds < 5.0 {
                         pushPlaybackTick(force: true)
                         return
                     }
@@ -1671,7 +1898,7 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
                     // Previous load stalled/failed with no audio — fall through to cleanly reload & play.
                 }
                 apple.stopPlayback()
-                online.play(entry.song, account: entry.account, local: player, queue: queue, position: occurrence)
+                online.play(entry.song, account: liveAccount, local: player, queue: queue, position: occurrence)
             }
             pushPlaybackTick(force: true)
         }
@@ -1971,7 +2198,7 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
                     "durationSec": track?.duration ?? 0,
                 ]
                 if let account = entry.accountID { item["accountId"] = account.uuidString }
-                if track?.artwork != nil || apple.artworkData(for: song.id) != nil || online.artwork[song.id] != nil {
+                if track?.artwork != nil || apple.artworkData(for: song.id) != nil || online.artworkURL(for: song.id) != nil {
                     item["artworkUrl"] = Self.artworkURLString(for: song.id)
                 }
                 trackPayloads.append(item)
@@ -1997,7 +2224,7 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
                     "durationSec": (online.current?.id == song.id && online.duration > 0) ? online.duration : 210,
                 ]
                 let hasLocalArt = apple.artworkData(for: song.id) != nil
-                if (hasLocalArt || online.artwork[song.id] != nil),
+                if (hasLocalArt || online.artworkURL(for: song.id) != nil),
                    let artURL = Self.artworkURLString(for: song.id) {
                     item["artworkUrl"] = artURL
                 }
@@ -2046,51 +2273,64 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
         let qqAutoSync = UserDefaults.standard.object(forKey: "serviceAutoSync.qq") as? Bool ?? qqConnected
         let apAutoSync = UserDefaults.standard.object(forKey: "serviceAutoSync.apple") as? Bool ?? appleConnected
         let neAutoSync = UserDefaults.standard.object(forKey: "serviceAutoSync.netease") as? Bool ?? neteaseConnected
+        let localAutoSync = UserDefaults.standard.object(forKey: "serviceAutoSync.local") as? Bool ?? true
 
         let servicePayloads: [[String: Any]] = [
             [
                 "id": "qq-music",
                 "name": tr("QQ 音乐", "QQ Music"),
-                "subtitle": qqAcc?.status ?? tr("臻品母带 · 个人歌单与本地曲库同步", "Hi-Res · Personal playlists & local library sync"),
+                "subtitle": syncingServices.contains("qq-music")
+                    ? tr("正在扫描最新「我喜欢」收藏专辑…", "Scanning latest Favorites…")
+                    : (qqAcc?.status ?? tr("臻品母带 · 个人歌单与本地曲库同步", "Hi-Res · Personal playlists & local library sync")),
                 "badge": "Hi-Res",
                 "badgeClass": "bg-emerald-600 text-white",
                 "auraGradient": "radial-gradient(circle at 24% 20%, rgba(16, 185, 129, 0.46), rgba(56, 189, 248, 0.18) 58%, transparent 80%)",
                 "tracksCount": qqConnected ? "\(playlistsLabel(qqLists)) · \(songsLabel(qqSongs))" : tr("等待登录连接", "Sign in to connect"),
                 "connected": qqConnected,
                 "autoSync": qqAutoSync,
+                "syncing": syncingServices.contains("qq-music"),
             ],
             [
                 "id": "apple-music",
                 "name": "Apple Music",
-                "subtitle": appleAcc?.status ?? (apple.busy ? apple.status : tr("空间音频 · 系统音乐与资料库同步", "Spatial Audio · System Music & library sync")),
-                "badge": "Synced",
-                "badgeClass": "bg-rose-600 text-white",
+                "subtitle": (syncingServices.contains("apple-music") || apple.busy)
+                    ? apple.status
+                    : (appleAcc?.status ?? tr("空间音频 · 系统音乐与资料库同步", "Spatial Audio · System Music & library sync")),
+                "badge": appleConnected ? "Synced" : "Spatial",
+                "badgeClass": appleConnected ? "bg-rose-600 text-white" : "bg-rose-500/75 text-white",
                 "auraGradient": "radial-gradient(circle at 75% 22%, rgba(244, 63, 94, 0.44), rgba(168, 85, 247, 0.22) 58%, transparent 80%)",
                 "tracksCount": appleConnected ? "\(playlistsLabel(apLists)) · \(songsLabel(apSongs))" : tr("点击接入或同步", "Click to connect or sync"),
                 "connected": appleConnected,
                 "autoSync": apAutoSync,
+                "syncing": syncingServices.contains("apple-music") || apple.busy,
             ],
             [
                 "id": "netease",
                 "name": tr("网易云音乐", "NetEase Cloud Music"),
-                "subtitle": neteaseAcc?.status ?? tr("云盘收藏 · 黑胶歌单与个人主页同步", "Cloud library · Playlists & profile sync"),
+                "subtitle": syncingServices.contains("netease")
+                    ? tr("正在扫描最新「喜欢的音乐」…", "Scanning latest Favorites…")
+                    : (neteaseAcc?.status ?? tr("云盘收藏 · 黑胶歌单与个人主页同步", "Cloud library · Playlists & profile sync")),
                 "badge": "Cloud",
                 "badgeClass": "bg-violet-600 text-white",
                 "auraGradient": "radial-gradient(circle at 28% 76%, rgba(139, 92, 246, 0.46), rgba(99, 102, 241, 0.22) 58%, transparent 80%)",
                 "tracksCount": neteaseConnected ? "\(playlistsLabel(neLists)) · \(songsLabel(neSongs))" : tr("待授权登录", "Sign in required"),
                 "connected": neteaseConnected,
                 "autoSync": neAutoSync,
+                "syncing": syncingServices.contains("netease"),
             ],
             [
                 "id": "nas-local",
                 "name": tr("本地无损音乐库", "Local Lossless Library"),
-                "subtitle": tr("FLAC / WAV / ALAC 本地母带直读", "Direct local FLAC / WAV / ALAC playback"),
+                "subtitle": syncingServices.contains("nas-local")
+                    ? tr("正在重新扫描本地音乐目录…", "Scanning local music folders…")
+                    : tr("FLAC / WAV / ALAC 本地母带直读", "Direct local FLAC / WAV / ALAC playback"),
                 "badge": "Local",
                 "badgeClass": "bg-sky-600 text-white",
                 "auraGradient": "radial-gradient(circle at 76% 74%, rgba(14, 165, 233, 0.46), rgba(45, 212, 191, 0.20) 58%, transparent 80%)",
                 "tracksCount": "\(localTracks.count) \(tr("首本地曲目", localTracks.count == 1 ? "local track" : "local tracks"))",
                 "connected": true,
-                "autoSync": true,
+                "autoSync": localAutoSync,
+                "syncing": syncingServices.contains("nas-local") || player.importing,
             ],
         ]
 
@@ -2288,7 +2528,7 @@ struct CrystalWebView: NSViewRepresentable {
         if let url = URL(string: "crystal-ui://app/index.html") {
             webView.load(URLRequest(url: url))
         }
-        DispatchQueue.main.async { (webView as? FlexibleWebView)?.pinViewport() }
+        DispatchQueue.main.async { webView.pinViewport() }
         return webView
     }
 
@@ -2316,6 +2556,7 @@ struct CrystalWebHostRoot: View {
     var voice: VoiceInput
     let tracks: [Track]
     let onImportMusic: () -> Void
+    let onRescanLocal: () async -> Int
     let onLoadDemo: () -> Void
     let onSetAppearance: (Bool) -> Void
 
@@ -2330,6 +2571,7 @@ struct CrystalWebHostRoot: View {
         voice: VoiceInput,
         tracks: [Track],
         onImportMusic: @escaping () -> Void,
+        onRescanLocal: @escaping () async -> Int = { 0 },
         onLoadDemo: @escaping () -> Void,
         onSetAppearance: @escaping (Bool) -> Void
     ) {
@@ -2339,6 +2581,7 @@ struct CrystalWebHostRoot: View {
         self.voice = voice
         self.tracks = tracks
         self.onImportMusic = onImportMusic
+        self.onRescanLocal = onRescanLocal
         self.onLoadDemo = onLoadDemo
         self.onSetAppearance = onSetAppearance
 
@@ -2349,6 +2592,7 @@ struct CrystalWebHostRoot: View {
             accounts: accounts,
             voice: voice,
             onImportMusic: onImportMusic,
+            onRescanLocal: onRescanLocal,
             onLoadDemo: onLoadDemo,
             onOpenService: { _, _ in },
             onOpenApple: {},
@@ -2384,7 +2628,7 @@ struct CrystalWebHostRoot: View {
             ))
             .sheet(item: $serviceSheet, onDismiss: { bridge.pushLibrarySync() }) { sheet in
                 ServiceBrowser(provider: sheet.provider, account: sheet.account)
-                    .frame(minWidth: 960, minHeight: 660)
+                    .frame(minWidth: 1140, idealWidth: 1200, minHeight: 720, idealHeight: 760)
             }
             .sheet(isPresented: $showAppleSheet, onDismiss: { bridge.pushLibrarySync() }) {
                 AppleMusicLibraryView(localPlayer: player)
@@ -2399,7 +2643,7 @@ struct CrystalWebHostRoot: View {
             // IMPORTANT: Keep real non-zero geometry (960x600) without 0x0 clipping even when
             // hidden behind the opaque stage, so macOS WebKit never throttles JS/React hydration
             // or media decoding inside the background deck.
-            if online.webView != nil || online.preloadWebView != nil {
+            if online.webView != nil || online.preloadWebView != nil || !online.warmDeckViews.isEmpty {
                 VStack(spacing: 0) {
                     if showOnlineSource {
                         HStack(spacing: 8) {
@@ -2422,6 +2666,7 @@ struct CrystalWebHostRoot: View {
                     OnlineDeckSurface(
                         activeWebView: online.webView,
                         preloadWebView: online.preloadWebView,
+                        warmWebViews: online.warmDeckViews,
                         interactive: showOnlineSource
                     )
                         .frame(width: showOnlineSource ? nil : 960, height: showOnlineSource ? 380 : 600)
@@ -2541,13 +2786,7 @@ private struct CrystalHostSyncModifier: ViewModifier {
                 PlaybackIsland.shared.playlist = weakBridge.unified
                 weakBridge.startObserving()
                 weakBridge.pushLibrarySync()
-                if let qq = accounts.current("qq"),
-                   qq.profileURL == nil, qq.nickname != nil || !qq.playlists.isEmpty,
-                   (UserDefaults.standard.object(forKey: "serviceAutoSync.qq") as? Bool ?? true) {
-                    Task {
-                        _ = await QQMusicLocal.importIntoAsync(accountID: qq.id)
-                    }
-                }
+                online.warmUpPipeline()
             }
             .onChange(of: tracks.count) { _, _ in
                 bridge.latestTracks = tracks

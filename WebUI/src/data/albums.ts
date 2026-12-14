@@ -222,6 +222,7 @@ export type MusicServiceItem = {
   tracksCount: string
   connected: boolean
   autoSync: boolean
+  syncing?: boolean
 }
 
 export const INITIAL_SERVICES: MusicServiceItem[] = [

@@ -40,7 +40,30 @@ import {
 } from 'react'
 
 import { AmbientParticles, type ParticleStyle } from '@/components/AmbientParticles'
+import { SeasonalDockCap, SeasonalOverlay } from '@/components/SeasonalOverlay'
 import { AlbumArtwork, CoverFlow } from '@/components/CoverFlow'
+import {
+  DEFAULT_WINTER_ELEMENTS,
+  SEASONAL_EDITIONS,
+  claimEligibleSeasonalEditions,
+  getActiveEventSeason,
+  loadSavedSeasonalConfig,
+  loadSeasonalOwnership,
+  persistSeasonalAccumulation,
+  persistSeasonalAutoSwitch,
+  persistSeasonalDensity,
+  persistSeasonalEdition,
+  persistSeasonalSceneDensity,
+  persistSeasonalSceneEnabled,
+  persistSeasonalSpeed,
+  persistWinterElements,
+  type SeasonalAutoSwitchMode,
+  type SeasonalEditionId,
+  type SeasonalOwnershipMap,
+  type SeasonalSceneDensity,
+  type UnlockableSeasonId,
+  type WinterSceneElements,
+} from '@/lib/seasonal'
 import { RefractionGrid } from '@/components/RefractionGrid'
 import {
   SpotlightTour,
@@ -55,7 +78,7 @@ import {
   GlassButtonGroupSeparator,
 } from '@/components/liquid-glass'
 import { RangeSlider } from '@/components/liquid-glass/controls/RangeSlider'
-import { Switch } from '@/components/liquid-glass/controls/Switch'
+import { LuminousThemeToggle } from '@/components/LuminousThemeToggle'
 import {
   GlassPopover,
   GlassPopoverClose,
@@ -79,6 +102,11 @@ import {
   type ThemeAccentKey,
 } from '@/data/albums'
 import { t, type AppLanguage } from '@/lib/i18n'
+import {
+  DEFAULT_GLASS_CONFIG,
+  applyUnifiedGlassCssVars,
+  type GlassMaterialConfig,
+} from '@/lib/glass-theme'
 import { resetAdaptivePreferences, useAdaptiveLayout } from '@/lib/adaptive-layout'
 import {
   isNativeHost,
@@ -113,12 +141,20 @@ import {
   type Vinyl3DStyleId,
 } from '@/views/SettingsView'
 
-const BG_PRESET_GRADIENTS: Record<Exclude<BgPresetId, 'none' | 'custom'>, string> = {
-  nebula: 'radial-gradient(circle at 20% 20%, #3b0764 0%, #1e1b4b 45%, #070814 100%)',
-  aurora: 'radial-gradient(circle at 25% 15%, #065f46 0%, #0e7490 40%, #1e1b4b 78%, #070914 100%)',
-  sakura: 'radial-gradient(circle at 75% 20%, #831843 0%, #4c0519 42%, #1e1b4b 82%, #090814 100%)',
-  obsidian: 'radial-gradient(circle at 50% 10%, #451a03 0%, #18181b 48%, #09090b 100%)',
-  sunset: 'radial-gradient(circle at 80% 18%, #9a3412 0%, #831843 45%, #1e1b4b 85%, #090814 100%)',
+const BG_PRESET_GRADIENTS_DARK: Record<Exclude<BgPresetId, 'none' | 'custom'>, string> = {
+  nebula: 'radial-gradient(circle at 20% 20%, #3b1363 0%, #1a1842 46%, #080914 100%)',
+  aurora: 'radial-gradient(circle at 18% 15%, #0b4f4a 0%, #0d3a54 38%, #161534 74%, #080912 100%)',
+  sakura: 'radial-gradient(circle at 75% 20%, #5e173a 0%, #2c1230 46%, #131129 82%, #080812 100%)',
+  obsidian: 'radial-gradient(circle at 50% 10%, #3b1a07 0%, #15151b 48%, #08080b 100%)',
+  sunset: 'radial-gradient(circle at 80% 18%, #6b2914 0%, #451531 46%, #171430 84%, #090812 100%)',
+}
+
+const BG_PRESET_GRADIENTS_LIGHT: Record<Exclude<BgPresetId, 'none' | 'custom'>, string> = {
+  nebula: 'radial-gradient(circle at 18% 16%, #eadcf9 0%, #e4e8fc 46%, #f4f3fc 82%, #f8f9fd 100%)',
+  aurora: 'radial-gradient(circle at 16% 18%, #d7f3ee 0%, #e1eef9 42%, #ecebfd 76%, #f6f7fc 100%)',
+  sakura: 'radial-gradient(circle at 78% 16%, #fbe1ee 0%, #f3e4f9 44%, #ecebfa 80%, #f8f8fc 100%)',
+  obsidian: 'radial-gradient(circle at 50% 12%, #f4ebe1 0%, #eff1f5 48%, #f7f8fb 100%)',
+  sunset: 'radial-gradient(circle at 80% 18%, #fce7d6 0%, #f9e2ec 46%, #ecebfa 82%, #f9f8fb 100%)',
 }
 import { TheaterView } from '@/views/TheaterView'
 import { VinylView } from '@/views/VinylView'
@@ -814,6 +850,7 @@ export function App() {
   const [darkMode, setDarkMode] = useState(() => {
     try { return window.matchMedia('(prefers-color-scheme: dark)').matches } catch { return true }
   })
+  const [themeTransitionSeq, setThemeTransitionSeq] = useState(0)
   const [appearanceMode, setAppearanceMode] = useState<'system' | 'light' | 'dark'>('system')
   const [showGrid, setShowGrid] = useState(() => {
     try { return localStorage.getItem('crystal.showGrid') !== 'false' } catch { return true }
@@ -825,6 +862,33 @@ export function App() {
     } catch { /* ignore */ }
     return 'violet'
   })
+  const [glassConfig, setGlassConfig] = useState<GlassMaterialConfig>(() => {
+    try {
+      const raw = localStorage.getItem('crystal.glassConfig.v1')
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<GlassMaterialConfig>
+        return {
+          preset: parsed.preset === 'liquid' || parsed.preset === 'frosted' || parsed.preset === 'crystal' || parsed.preset === 'mist'
+            ? parsed.preset
+            : DEFAULT_GLASS_CONFIG.preset,
+          blur: typeof parsed.blur === 'number' && Number.isFinite(parsed.blur) ? parsed.blur : DEFAULT_GLASS_CONFIG.blur,
+          tint: typeof parsed.tint === 'number' && Number.isFinite(parsed.tint) ? parsed.tint : DEFAULT_GLASS_CONFIG.tint,
+          rimGlow: typeof parsed.rimGlow === 'number' && Number.isFinite(parsed.rimGlow) ? parsed.rimGlow : DEFAULT_GLASS_CONFIG.rimGlow,
+        }
+      }
+    } catch { /* ignore */ }
+    return DEFAULT_GLASS_CONFIG
+  })
+  const updateGlassConfig = useCallback((patch: Partial<GlassMaterialConfig>) => {
+    setGlassConfig((prev) => {
+      const next = { ...prev, ...patch }
+      try { localStorage.setItem('crystal.glassConfig.v1', JSON.stringify(next)) } catch { /* ignore */ }
+      return next
+    })
+  }, [])
+  useEffect(() => {
+    applyUnifiedGlassCssVars(glassConfig)
+  }, [glassConfig])
   const [auraIntensity, setAuraIntensity] = useState(() => {
     try {
       const n = Number(localStorage.getItem('crystal.auraIntensity'))
@@ -1007,6 +1071,162 @@ export function App() {
   const [particleAudioReactive, setParticleAudioReactive] = useState(() => {
     try { return localStorage.getItem('crystal.particleAudioReactive') !== 'false' } catch { return true }
   })
+
+  // Seasonal Limited Editions (time-gated login unlock: Christmas Dec 10–Jan 5, Spring Mar 1–May 15)
+  const initialSeasonalRef = useRef<{
+    ownership: SeasonalOwnershipMap
+    newlyUnlocked: UnlockableSeasonId[]
+    config: ReturnType<typeof loadSavedSeasonalConfig>
+  } | null>(null)
+  if (!initialSeasonalRef.current) {
+    const now = new Date()
+    const { ownership, newlyUnlocked } = claimEligibleSeasonalEditions(loadSeasonalOwnership(), now)
+    const config = loadSavedSeasonalConfig(ownership, now)
+    initialSeasonalRef.current = { ownership, newlyUnlocked, config }
+  }
+  const [seasonalOwnership, setSeasonalOwnership] = useState<SeasonalOwnershipMap>(
+    () => initialSeasonalRef.current!.ownership,
+  )
+  const [seasonalEdition, setSeasonalEdition] = useState<SeasonalEditionId>(
+    () => initialSeasonalRef.current!.config.edition,
+  )
+  const [seasonalAutoSwitch, setSeasonalAutoSwitch] = useState<SeasonalAutoSwitchMode>(
+    () => initialSeasonalRef.current!.config.autoSwitch,
+  )
+  const [seasonalDensity, setSeasonalDensity] = useState<number>(
+    () => initialSeasonalRef.current!.config.density,
+  )
+  const [seasonalSpeed, setSeasonalSpeed] = useState<number>(
+    () => initialSeasonalRef.current!.config.speed,
+  )
+  const [seasonalAccumulation, setSeasonalAccumulation] = useState<number>(
+    () => initialSeasonalRef.current!.config.accumulation,
+  )
+  const [seasonalSceneEnabled, setSeasonalSceneEnabled] = useState<boolean>(
+    () => initialSeasonalRef.current!.config.sceneEnabled,
+  )
+  const [seasonalSceneDensity, setSeasonalSceneDensity] = useState<SeasonalSceneDensity>(
+    () => initialSeasonalRef.current!.config.sceneDensity,
+  )
+  const [winterSceneElements, setWinterSceneElements] = useState<WinterSceneElements>(
+    () => initialSeasonalRef.current!.config.winterElements,
+  )
+  const [seasonalPreview, setSeasonalPreview] = useState<{
+    edition: UnlockableSeasonId
+    secondsLeft: number
+  } | null>(null)
+
+  // Announce newly unlocked holiday edition when opening/logging in during an event window
+  useEffect(() => {
+    const newlyUnlocked = initialSeasonalRef.current?.newlyUnlocked ?? []
+    if (newlyUnlocked.length === 0) return
+    const timer = window.setTimeout(() => {
+      for (const seasonId of newlyUnlocked) {
+        const meta = SEASONAL_EDITIONS[seasonId]
+        toast.success(
+          language === 'en'
+            ? `Unlocked ${meta.nameEn} (${meta.editionEn})`
+            : `已解锁节日限定「${meta.nameZh} · ${meta.editionZh}」`,
+          {
+            description:
+              language === 'en'
+                ? `Signed in during ${meta.windowLabelEn} — permanently added to Personalization.`
+                : `已在 ${meta.windowLabelZh} 期间登录永久领取，可在「个性工坊」自由调节积雪与密度。`,
+          },
+        )
+      }
+    }, 1100)
+    return () => window.clearTimeout(timer)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Re-check date window on midnight / service login in case user stays logged in into an event date
+  useEffect(() => {
+    const checkUnlock = () => {
+      const now = new Date()
+      const { ownership, newlyUnlocked } = claimEligibleSeasonalEditions(seasonalOwnership, now)
+      if (newlyUnlocked.length > 0) {
+        setSeasonalOwnership(ownership)
+        if (seasonalAutoSwitch === 'auto') {
+          const ev = getActiveEventSeason(now)
+          if (ev && ownership[ev]) setSeasonalEdition(ev)
+        }
+      }
+    }
+    const interval = window.setInterval(checkUnlock, 60 * 60 * 1000)
+    return () => window.clearInterval(interval)
+  }, [seasonalOwnership, seasonalAutoSwitch])
+
+  // Countdown timer for non-permanent preview of locked seasonal editions
+  useEffect(() => {
+    if (!seasonalPreview) return
+    if (seasonalPreview.secondsLeft <= 0) {
+      setSeasonalPreview(null)
+      return
+    }
+    const timer = window.setTimeout(() => {
+      setSeasonalPreview((prev) =>
+        prev && prev.secondsLeft > 1 ? { ...prev, secondsLeft: prev.secondsLeft - 1 } : null,
+      )
+    }, 1000)
+    return () => window.clearTimeout(timer)
+  }, [seasonalPreview])
+
+  const handleSelectSeasonalEdition = useCallback(
+    (next: SeasonalEditionId) => {
+      setSeasonalPreview(null)
+      if (next !== 'off' && !seasonalOwnership[next]) {
+        const meta = SEASONAL_EDITIONS[next]
+        toast.info(
+          t(language, `尚未拥有「${meta.nameZh}」`, `${meta.nameEn} (${meta.editionEn}) Not Owned`),
+          {
+            description: t(
+              language,
+              `仅限每年 ${meta.windowLabelZh} 登录软件自动永久解锁`,
+              `Log in during ${meta.windowLabelEn} to unlock permanently.`,
+            ),
+          },
+        )
+        return
+      }
+      setSeasonalEdition(next)
+      persistSeasonalEdition(next)
+    },
+    [seasonalOwnership, language],
+  )
+
+  const handlePreviewSeasonalEdition = useCallback((seasonId: UnlockableSeasonId) => {
+    setSeasonalPreview({ edition: seasonId, secondsLeft: 8 })
+  }, [])
+
+  const handleSeasonalAutoSwitchChange = useCallback(
+    (mode: SeasonalAutoSwitchMode) => {
+      setSeasonalAutoSwitch(mode)
+      persistSeasonalAutoSwitch(mode)
+      if (mode === 'auto') {
+        const ev = getActiveEventSeason(new Date())
+        const next: SeasonalEditionId = ev && seasonalOwnership[ev] ? ev : 'off'
+        setSeasonalEdition(next)
+        persistSeasonalEdition(next)
+      }
+    },
+    [seasonalOwnership],
+  )
+
+  const handleResetSeasonalSettings = useCallback(() => {
+    setSeasonalDensity(72)
+    setSeasonalSpeed(1.0)
+    setSeasonalAccumulation(74)
+    setSeasonalSceneEnabled(true)
+    setSeasonalSceneDensity('balanced')
+    setWinterSceneElements({ ...DEFAULT_WINTER_ELEMENTS })
+    persistSeasonalDensity(72)
+    persistSeasonalSpeed(1.0)
+    persistSeasonalAccumulation(74)
+    persistSeasonalSceneEnabled(true)
+    persistSeasonalSceneDensity('balanced')
+    persistWinterElements({ ...DEFAULT_WINTER_ELEMENTS })
+    toast.info(t(language, '已恢复节日粒子与场景默认参数', 'Seasonal overlay & scene reset'))
+  }, [language])
   const [vinyl3DStyle, setVinyl3DStyle] = useState<Vinyl3DStyleId>(() => {
     try {
       const v = localStorage.getItem('crystal.vinyl3DStyle') as Vinyl3DStyleId | null
@@ -1088,6 +1308,11 @@ export function App() {
   const [isLegacyMacOS, setIsLegacyMacOS] = useState(false)
   const effectiveSimplified =
     legacyPerfMode === 'simplified' || (legacyPerfMode === 'auto' && isLegacyMacOS)
+  const effectiveSeasonalEdition: SeasonalEditionId = effectiveSimplified
+    ? 'off'
+    : seasonalPreview
+      ? seasonalPreview.edition
+      : seasonalEdition
 
   const lastPlaylistRef = useRef<string | undefined>(undefined)
   const lastSyncedTrackIdRef = useRef<string | undefined>(undefined)
@@ -1422,14 +1647,8 @@ export function App() {
         }
         if (payload.statusMessage !== undefined) {
           setStatusMessage(payload.statusMessage)
-          if (payload.statusMessage && payload.statusMessage !== lastStatusToastRef.current) {
-            lastStatusToastRef.current = payload.statusMessage
-            toast.info(payload.statusMessage, {
-              action: {
-                label: '打开播放页',
-                onAction: () => postNative({ type: 'openPlaybackPage' }),
-              },
-            })
+          if (!payload.statusMessage) {
+            lastStatusToastRef.current = null
           }
         }
         if (payload.desktopLyricsVisible !== undefined) setDesktopLyricsVisible(payload.desktopLyricsVisible)
@@ -1478,14 +1697,8 @@ export function App() {
         }
         if (tick.statusMessage !== undefined) {
           setStatusMessage((prev) => (prev === tick.statusMessage ? prev : (tick.statusMessage ?? null)))
-          if (tick.statusMessage && tick.statusMessage !== lastStatusToastRef.current) {
-            lastStatusToastRef.current = tick.statusMessage
-            toast.info(tick.statusMessage, {
-              action: {
-                label: '打开播放页',
-                onAction: () => postNative({ type: 'openPlaybackPage' }),
-              },
-            })
+          if (!tick.statusMessage) {
+            lastStatusToastRef.current = null
           }
         }
         if (tick.desktopLyricsVisible !== undefined) setDesktopLyricsVisible(tick.desktopLyricsVisible)
@@ -1643,8 +1856,10 @@ export function App() {
       if (albums.length === 0) return
       const clamped = Math.min(Math.max(0, idx), albums.length - 1)
       setActiveIndex(clamped)
-      setProgressSnapshot({ progressSec: 0, durationOverrideSec: null })
       const target = albums[clamped]
+      if (!target || target.id !== clockTrackId) {
+        setProgressSnapshot({ progressSec: 0, durationOverrideSec: null })
+      }
       if (autoPlay && target) {
         if (isNativeHost) {
           if (!hasRealSource) {
@@ -1657,7 +1872,7 @@ export function App() {
         }
       }
     },
-    [albums, hasRealSource],
+    [albums, hasRealSource, clockTrackId],
   )
 
   const handleCoverFlowSelect = useCallback(
@@ -1694,6 +1909,17 @@ export function App() {
       rollGridSelection()
     }
   }, [viewMode, albums.length, gridIndices.length, rollGridSelection])
+
+  // Speculatively pre-buffer whichever cover settles in CoverFlow focus so clicking Play starts instantaneously.
+  useEffect(() => {
+    if (!isNativeHost || !hasRealSource || !currentAlbum?.id) return
+    const trackId = currentAlbum.id
+    const idx = safeIndex
+    const timer = window.setTimeout(() => {
+      postNative({ type: 'speculateTrack', trackId, queueIndex: idx })
+    }, 180)
+    return () => window.clearTimeout(timer)
+  }, [hasRealSource, currentAlbum?.id, safeIndex])
 
   const handleViewModeToggle = useCallback(() => {
     setNav('home')
@@ -1763,6 +1989,10 @@ export function App() {
 
   const handleRefreshService = useCallback((id: string) => {
     if (isNativeHost) postNative({ type: 'syncService', providerId: id })
+  }, [])
+
+  const handleScanAllServices = useCallback(() => {
+    if (isNativeHost) postNative({ type: 'scanAllServices' })
   }, [])
 
   const handleLoadDemo = useMemo(
@@ -1981,20 +2211,36 @@ export function App() {
             <div
               className="h-full w-full scale-105 transition-all duration-700"
               style={{
-                background: BG_PRESET_GRADIENTS[bgPreset as Exclude<BgPresetId, 'none' | 'custom'>],
+                background: (darkMode ? BG_PRESET_GRADIENTS_DARK : BG_PRESET_GRADIENTS_LIGHT)[
+                  bgPreset as Exclude<BgPresetId, 'none' | 'custom'>
+                ],
                 filter: bgBlur > 0 ? `blur(${effectiveSimplified ? Math.min(4, Math.round(bgBlur * 0.35)) : Math.round(bgBlur * 0.5)}px)` : undefined,
               }}
             />
           )}
           <div
-            className="absolute inset-0 transition-colors duration-300"
+            className="absolute inset-0 transition-colors duration-500"
             style={{
-              backgroundColor: darkMode
-                ? `rgba(5, 7, 15, ${Math.min(0.88, Math.max(0.1, bgDim / 100))})`
-                : `rgba(247, 248, 251, ${Math.min(0.86, Math.max(0.25, bgDim / 100))})`,
+              backgroundColor:
+                bgPreset === 'custom'
+                  ? darkMode
+                    ? `rgba(5, 7, 15, ${Math.min(0.88, Math.max(0.15, bgDim / 100))})`
+                    : `rgba(247, 248, 251, ${Math.min(0.86, Math.max(0.32, bgDim / 100))})`
+                  : darkMode
+                    ? `rgba(5, 7, 15, ${Math.min(0.62, Math.max(0.06, (bgDim / 100) * 0.55))})`
+                    : `rgba(255, 255, 255, ${Math.min(0.45, Math.max(0.08, (bgDim / 100) * 0.35))})`,
             }}
           />
         </div>
+      )}
+
+      {/* Synchronized midpoint obsidian breath when toggling Day <-> Night */}
+      {themeTransitionSeq > 0 && !effectiveSimplified && (
+        <div
+          key={themeTransitionSeq}
+          aria-hidden
+          className="animate-theme-midpoint-veil pointer-events-none absolute inset-0 z-[1] bg-[#06070c]"
+        />
       )}
 
       {/* 60fps Spatial Ambient Particles Engine */}
@@ -2008,11 +2254,11 @@ export function App() {
         darkMode={darkMode}
       />
 
-      {/* Real DOM multi-layer lighting backdrop matching CRYSTAL's violet-indigo logo & active album */}
+      {/* Real DOM multi-layer lighting backdrop matching CLAibum's spatial aura in both Light & Dark */}
       <div
         aria-hidden
         style={{ opacity: Math.max(0, Math.min(1, auraIntensity / 100)) }}
-        className={`pointer-events-none absolute inset-0 overflow-hidden transition-opacity duration-300 ${darkMode && !effectiveSimplified ? '' : 'hidden'}`}
+        className={`pointer-events-none absolute inset-0 overflow-hidden transition-opacity duration-500 ${!effectiveSimplified ? '' : 'hidden'}`}
       >
         <div
           className="absolute -top-44 right-12 h-[540px] w-[760px] rounded-full transition-all duration-700"
@@ -2021,7 +2267,7 @@ export function App() {
               ? `radial-gradient(ellipse at center, ${
                   dynamicAura && themeAccentKey === 'violet' ? currentAlbum.glowRgba : accent.primaryAura
                 } 0%, rgba(93, 69, 219, 0.22) 44%, transparent 72%)`
-              : `radial-gradient(ellipse at center, rgba(139, 92, 246, 0.17) 0%, rgba(56, 189, 248, 0.09) 46%, transparent 78%)`,
+              : `radial-gradient(ellipse at center, rgba(139, 92, 246, 0.16) 0%, rgba(56, 189, 248, 0.10) 46%, transparent 76%)`,
           }}
         />
         <div
@@ -2029,7 +2275,7 @@ export function App() {
           style={{
             background: darkMode
               ? `radial-gradient(ellipse at center, ${accent.secondaryAura} 0%, rgba(52, 29, 132, 0.18) 46%, transparent 72%)`
-              : `radial-gradient(ellipse at center, rgba(99, 102, 241, 0.10) 0%, transparent 74%)`,
+              : `radial-gradient(ellipse at center, rgba(45, 212, 191, 0.14) 0%, rgba(99, 102, 241, 0.08) 48%, transparent 74%)`,
           }}
         />
         <div
@@ -2038,31 +2284,33 @@ export function App() {
             width: 'min(960px, calc(100vw - 24px))',
             background: darkMode
               ? `radial-gradient(ellipse at center, ${accent.horizonAura} 0%, rgba(56, 189, 248, 0.16) 48%, transparent 74%)`
-              : `radial-gradient(ellipse at center, rgba(124, 58, 237, 0.11) 0%, rgba(56, 189, 248, 0.07) 52%, transparent 78%)`,
+              : `radial-gradient(ellipse at center, rgba(124, 58, 237, 0.10) 0%, rgba(56, 189, 248, 0.08) 52%, transparent 78%)`,
           }}
         />
       </div>
 
-      {/* Left Sidebar: Flagship Spatial-Glass Navigation Rail */}
+      {/* Left Sidebar: Unified WebGL2 Liquid Glass Navigation Rail */}
       {!immersive && (
         <aside
           onMouseDown={handleDragRegionMouseDown}
-          className={`relative z-10 flex min-h-0 flex-col justify-between overflow-hidden border-r pt-4 pb-5 backdrop-blur-2xl ${
+          className={`relative z-10 flex min-h-0 flex-col justify-between overflow-hidden border-r pt-4 pb-5 transition-colors duration-500 ${
             isCompact ? 'px-2' : 'px-3.5'
           } ${
             darkMode
-              ? 'border-white/[0.09] bg-[#0a0c18]/72 text-white shadow-[inset_-1px_0_0_rgba(255,255,255,0.04)]'
-              : 'border-black/[0.08] bg-white/70 text-neutral-900 shadow-[inset_-1px_0_0_rgba(255,255,255,0.65)]'
+              ? 'border-white/[0.08] bg-[#0b0d1a]/52 text-white'
+              : 'border-black/[0.06] bg-white/52 text-neutral-900'
           }`}
-          style={
-            adaptive.animateLayout
-              ? { transition: 'padding 280ms cubic-bezier(0.22,1,0.36,1)' }
-              : undefined
-          }
+          style={{
+            backdropFilter: 'blur(var(--claibum-glass-blur)) saturate(var(--claibum-glass-sat))',
+            WebkitBackdropFilter: 'blur(var(--claibum-glass-blur)) saturate(var(--claibum-glass-sat))',
+            ...(adaptive.animateLayout
+              ? { transition: 'padding 280ms cubic-bezier(0.22,1,0.36,1), background-color 500ms ease, border-color 500ms ease' }
+              : {}),
+          }}
         >
           <div>
             {/* Keep exact h-3 mb-5 slot for real macOS traffic lights when hosted in WKWebView */}
-            <div className="mb-5 flex h-3 items-center gap-2 px-2">
+            <div className={`mb-5 flex h-3 items-center gap-2 ${isCompact ? 'justify-center px-0' : 'px-2'}`}>
               {!isNativeHost && (
                 <>
                   <span className="size-3 rounded-full bg-[#ff5f57]" />
@@ -2148,37 +2396,56 @@ export function App() {
               })}
             </nav>
 
-            {/* Compact Now-Playing Equalizer Pill (Expanded Sidebar) */}
-            {!isCompact && (
-              <div
-                onClick={() => setNav('vinyl')}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setNav('vinyl') }}
-                className={`mt-5 flex cursor-pointer items-center gap-2.5 rounded-[14px] border p-2 transition-all hover:scale-[1.01] ${
-                  darkMode
-                    ? 'border-white/[0.08] bg-white/[0.04] hover:border-white/15 hover:bg-white/[0.07]'
-                    : 'border-black/[0.07] bg-black/[0.03] hover:bg-black/[0.05]'
+            {/* Discovery & Insights (relocated cleanly from the Home sandwich bar) */}
+            <div className={`mt-4 flex flex-col gap-1 border-t pt-3.5 ${darkMode ? 'border-white/[0.08]' : 'border-black/[0.06]'}`}>
+              {!isCompact && (
+                <span className="px-4 pb-1 text-[10px] font-semibold tracking-[0.14em] opacity-40">
+                  {t(language, '探索与洞察', 'DISCOVER')}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowMoodRadio(true)}
+                className={`relative flex h-9 w-full cursor-pointer items-center rounded-[13px] text-[13px] font-medium transition-all outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
+                  isCompact ? 'justify-center px-0' : 'gap-3 px-4'
+                } ${
+                  activeMood
+                    ? 'opacity-100'
+                    : 'opacity-65 hover:bg-current/[0.06] hover:opacity-100'
                 }`}
+                style={
+                  activeMood
+                    ? { background: `${accent.hex}22`, color: darkMode ? '#fff' : accent.hex }
+                    : undefined
+                }
+                title={isCompact ? t(language, '情绪电台', 'Mood Radio') : undefined}
+                aria-label={t(language, '情绪电台', 'Mood Radio')}
               >
-                <div className="relative size-8 shrink-0 overflow-hidden rounded-[9px] border border-white/15">
-                  {currentAlbum.artworkUrl ? (
-                    <AlbumArtwork kind={currentAlbum.artworkKind} title={currentAlbum.title} artworkUrl={currentAlbum.artworkUrl} />
-                  ) : (
-                    <img src="./crystal-logo.png" alt="" className="size-full object-cover" />
-                  )}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-[11.5px] font-semibold leading-tight">{currentAlbum.title}</p>
-                  <p className="mt-0.5 truncate text-[10px] opacity-55">{currentAlbum.artist}</p>
-                </div>
-                <div className="flex h-3.5 shrink-0 items-end gap-[2px] pr-0.5" aria-hidden>
-                  <span className={`w-[2.5px] rounded-full ${playing ? 'eq-bar-1' : 'h-1.5 opacity-40'}`} style={{ backgroundColor: accent.hex }} />
-                  <span className={`w-[2.5px] rounded-full ${playing ? 'eq-bar-2' : 'h-2.5 opacity-40'}`} style={{ backgroundColor: accent.hex }} />
-                  <span className={`w-[2.5px] rounded-full ${playing ? 'eq-bar-3' : 'h-1 opacity-40'}`} style={{ backgroundColor: accent.hex }} />
-                </div>
-              </div>
-            )}
+                <svg className="size-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+                  <path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9" />
+                  <path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5" />
+                  <circle cx="12" cy="12" r="2" />
+                  <path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5" />
+                  <path d="M19.1 4.9C23 8.8 23 15.1 19.1 19" />
+                </svg>
+                {!isCompact && <span>{t(language, '情绪电台', 'Mood Radio')}</span>}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowInsights(true)}
+                className={`relative flex h-9 w-full cursor-pointer items-center rounded-[13px] text-[13px] font-medium opacity-65 transition-all hover:bg-current/[0.06] hover:opacity-100 outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
+                  isCompact ? 'justify-center px-0' : 'gap-3 px-4'
+                }`}
+                title={isCompact ? t(language, '听歌报告', 'Insights') : undefined}
+                aria-label={t(language, '听歌报告', 'Insights')}
+              >
+                <svg className="size-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M3 3v18h18" />
+                  <path d="M7 14l4-4 4 3 5-6" />
+                </svg>
+                {!isCompact && <span>{t(language, '听歌报告', 'Insights')}</span>}
+              </button>
+            </div>
           </div>
 
           <div className="flex flex-col gap-1">
@@ -2190,11 +2457,11 @@ export function App() {
                 setNav('settings')
               }}
               className={`relative flex h-10 w-full cursor-pointer items-center rounded-[14px] text-[13px] font-medium transition-all ${
-                isCompact ? 'justify-center px-0' : 'justify-between px-3'
-              } ${
-                darkMode
-                  ? 'bg-gradient-to-r from-fuchsia-500/18 via-violet-500/16 to-cyan-500/14 text-white border border-white/[0.10] hover:border-white/20'
-                  : 'bg-gradient-to-r from-fuchsia-500/12 via-violet-500/12 to-cyan-500/10 text-neutral-900 border border-black/[0.08] hover:border-black/15'
+                isCompact
+                  ? 'justify-center px-0 opacity-80 hover:bg-current/[0.06] hover:opacity-100'
+                  : darkMode
+                    ? 'justify-between px-3 bg-gradient-to-r from-fuchsia-500/16 via-violet-500/14 to-cyan-500/12 text-white border border-white/[0.10] hover:border-white/20'
+                    : 'justify-between px-3 bg-gradient-to-r from-fuchsia-500/10 via-violet-500/10 to-cyan-500/8 text-neutral-900 border border-violet-500/15 hover:border-violet-500/25'
               }`}
               title={isCompact ? t(language, '个性工坊', 'Visual Studio') : undefined}
               aria-label={t(language, '个性工坊', 'Visual Studio')}
@@ -2301,7 +2568,7 @@ export function App() {
       )}
 
       {/* Main Content Area */}
-      <main className={`relative z-10 grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] ${darkMode || bgPreset !== 'none' ? '' : 'bg-[#f7f8fb]'}`}>
+      <main className="relative z-10 grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)_auto]">
         {!immersive && showGrid && !effectiveSimplified && (
           <RefractionGrid className="absolute top-2 left-1/2 -z-10 -translate-x-1/2" />
         )}
@@ -2384,11 +2651,12 @@ export function App() {
                 </GlassButtonGroup>
 
               <div className="flex items-center">
-                <Switch
-                  label=""
-                  size={isMinimum ? 'sm' : 'md'}
-                  color={accent.hex}
+                <LuminousThemeToggle
                   checked={darkMode}
+                  compact={isMinimum}
+                  ariaLabel={darkMode ? t(language, '切换到白天模式', 'Switch to Light Mode') : t(language, '切换到暗夜模式', 'Switch to Dark Mode')}
+                  title={darkMode ? t(language, '切换到白天模式', 'Switch to Light Mode') : t(language, '切换到暗夜模式', 'Switch to Dark Mode')}
+                  onTransitionStart={() => setThemeTransitionSeq((n) => n + 1)}
                   onChange={(v) => {
                     setDarkMode(v)
                     setAppearanceMode(v ? 'dark' : 'light')
@@ -2454,6 +2722,8 @@ export function App() {
                 layoutMode={layoutMode}
                 coverSpacing={coverSpacing}
                 coverTilt={coverTilt}
+                seasonalEdition={effectiveSeasonalEdition}
+                seasonalAccumulation={seasonalAccumulation}
                 gridAlbums={gridIndices.map((i) => albums[i]).filter((item): item is AlbumTrack => Boolean(item))}
                 activeAlbumId={currentAlbum.id}
                 onSelectGrid={(album) => {
@@ -2463,7 +2733,7 @@ export function App() {
               />
             </div>
 
-            <div className={`flex shrink-0 flex-col items-center text-center ${isMinimum ? 'mt-1.5 pb-1' : 'mt-3'}`}>
+            <div className={`flex shrink-0 flex-col items-center text-center ${isMinimum ? 'mt-1 pb-1' : 'mt-2'}`}>
               <h2 className={`${isMinimum ? 'text-[17px]' : isCompact ? 'text-[20px]' : 'text-[22px]'} max-w-full truncate px-2 font-bold tracking-tight`}>
                 {currentAlbum.title}
               </h2>
@@ -2597,6 +2867,7 @@ export function App() {
             services={services}
             onToggleConnection={handleToggleConnection}
             onRefreshService={handleRefreshService}
+            onScanAllServices={handleScanAllServices}
             onToggleAutoSync={handleToggleAutoSync}
             onOpenGuide={() => setNav('guide')}
             accent={accent}
@@ -2674,6 +2945,49 @@ export function App() {
               try { localStorage.setItem('crystal.particleAudioReactive', String(v)) } catch { /* ignore */ }
               if (isNativeHost) postNative({ type: 'setSetting', key: 'particleAudioReactive', value: v })
             }}
+            seasonalEdition={seasonalEdition}
+            seasonalOwnership={seasonalOwnership}
+            seasonalAutoSwitch={seasonalAutoSwitch}
+            seasonalDensity={seasonalDensity}
+            seasonalSpeed={seasonalSpeed}
+            seasonalAccumulation={seasonalAccumulation}
+            seasonalSceneEnabled={seasonalSceneEnabled}
+            seasonalSceneDensity={seasonalSceneDensity}
+            winterSceneElements={winterSceneElements}
+            seasonalPreviewEdition={seasonalPreview?.edition ?? null}
+            seasonalPreviewSeconds={seasonalPreview?.secondsLeft ?? null}
+            onSeasonalEditionChange={handleSelectSeasonalEdition}
+            onPreviewSeasonalEdition={handlePreviewSeasonalEdition}
+            onStopSeasonalPreview={() => setSeasonalPreview(null)}
+            onSeasonalAutoSwitchChange={handleSeasonalAutoSwitchChange}
+            onSeasonalDensityChange={(v) => {
+              setSeasonalDensity(v)
+              persistSeasonalDensity(v)
+            }}
+            onSeasonalSpeedChange={(v) => {
+              setSeasonalSpeed(v)
+              persistSeasonalSpeed(v)
+            }}
+            onSeasonalAccumulationChange={(v) => {
+              setSeasonalAccumulation(v)
+              persistSeasonalAccumulation(v)
+            }}
+            onSeasonalSceneEnabledChange={(v) => {
+              setSeasonalSceneEnabled(v)
+              persistSeasonalSceneEnabled(v)
+            }}
+            onSeasonalSceneDensityChange={(d) => {
+              setSeasonalSceneDensity(d)
+              persistSeasonalSceneDensity(d)
+            }}
+            onToggleWinterElement={(key) => {
+              setWinterSceneElements((prev) => {
+                const next = { ...prev, [key]: !prev[key] }
+                persistWinterElements(next)
+                return next
+              })
+            }}
+            onResetSeasonalSettings={handleResetSeasonalSettings}
             vinyl3DStyle={vinyl3DStyle}
             vinyl3DScale={vinyl3DScale}
             vinyl3DSpinSpeed={vinyl3DSpinSpeed}
@@ -2802,6 +3116,8 @@ export function App() {
               try { localStorage.setItem('crystal.themeAccentKey', k) } catch { /* ignore */ }
               if (isNativeHost) postNative({ type: 'setSetting', key: 'themeAccentKey', value: k })
             }}
+            glassConfig={glassConfig}
+            onGlassConfigChange={updateGlassConfig}
             auraIntensity={auraIntensity}
             onAuraIntensityChange={(pct) => {
               setAuraIntensity(pct)
@@ -3045,13 +3361,14 @@ export function App() {
                   'crystal.autoPauseOnSleep', 'crystal.showMenuBarStatus',
                   'crystal.trackpadSwipeEnabled', 'crystal.swipeSensitivity',
                   'crystal.invertSwipeDirection', 'crystal.pinchToTheater',
-                  'crystal.bgPreset', 'crystal.bgBlur', 'crystal.bgDim',
+                  'crystal.bgPreset', 'crystal.bgBlur', 'crystal.bgDim', 'crystal.glassConfig.v1',
                   'crystal.particleStyle', 'crystal.particleDensity', 'crystal.particleSpeed', 'crystal.particleAudioReactive',
                   'crystal.vinyl3DStyle', 'crystal.vinyl3DScale', 'crystal.vinyl3DSpinSpeed', 'crystal.vinyl3DParticles', 'crystal.vinyl3DShowRings', 'crystal.vinyl3DGlow',
                   'crystal.ignitionMode', 'crystal.ignitionSpeed', 'crystal.ignitionTheme', 'crystal.ignitionSpotlight', 'crystal.ignitionParticles', 'crystal.ignitionVolume',
                 ]) {
                   localStorage.removeItem(key)
                 }
+                setGlassConfig(DEFAULT_GLASS_CONFIG)
               } catch { /* ignore */ }
               if (isNativeHost) {
                 postNative({ type: 'setAppearanceMode', mode: 'system' })
@@ -3065,67 +3382,9 @@ export function App() {
         )}
 
         {/* Bottom Floating Player Dock (Concentric: 30px outer = 18px inner thumb + 12px horizontal padding) */}
-        <footer className={`relative z-10 ${isMinimum ? 'px-4 pt-1 pb-4' : 'px-8 pt-2 pb-[46px]'}`}>
-          {!immersive && (
-            <div className="relative z-20 mx-auto mb-2 flex max-w-[1080px] flex-wrap items-center justify-between gap-2 px-4">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={handleToggleDesktopLyrics}
-                  className={`rounded-full border px-3 py-1 text-[11.5px] font-semibold backdrop-blur-md transition ${
-                    desktopLyricsVisible
-                      ? 'border-transparent text-white shadow-sm'
-                      : darkMode
-                        ? 'border-white/15 bg-white/[0.06] text-white/80 hover:bg-white/12'
-                        : 'border-black/10 bg-white/60 text-zinc-800 hover:bg-white/85'
-                  }`}
-                  style={desktopLyricsVisible ? { background: accent.hex } : undefined}
-                >
-                  {t(language, '桌面歌词', 'Lyrics Bar')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowSoundLab(true)}
-                  className={`rounded-full border px-3 py-1 text-[11.5px] font-semibold backdrop-blur-md transition ${
-                    sleepRemainingSec > 0 || eqPreset !== 'flat'
-                      ? 'border-transparent text-white shadow-sm'
-                      : darkMode
-                        ? 'border-white/15 bg-white/[0.06] text-white/80 hover:bg-white/12'
-                        : 'border-black/10 bg-white/60 text-zinc-800 hover:bg-white/85'
-                  }`}
-                  style={sleepRemainingSec > 0 || eqPreset !== 'flat' ? { background: accent.hex } : undefined}
-                >
-                  {sleepRemainingSec > 0
-                    ? `${t(language, '声学 · ', 'EQ · ')}${Math.floor(sleepRemainingSec / 60)}:${String(sleepRemainingSec % 60).padStart(2, '0')}`
-                    : t(language, '声学 EQ', 'Sound Lab')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowMoodRadio(true)}
-                  className={`rounded-full border px-3 py-1 text-[11.5px] font-semibold backdrop-blur-md transition ${
-                    activeMood
-                      ? 'border-transparent text-white shadow-sm'
-                      : darkMode
-                        ? 'border-white/15 bg-white/[0.06] text-white/80 hover:bg-white/12'
-                        : 'border-black/10 bg-white/60 text-zinc-800 hover:bg-white/85'
-                  }`}
-                  style={activeMood ? { background: accent.hex } : undefined}
-                >
-                  {t(language, '情绪电台', 'Mood Radio')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowInsights(true)}
-                  className={`rounded-full border px-3 py-1 text-[11.5px] font-semibold backdrop-blur-md transition ${
-                    darkMode
-                      ? 'border-white/15 bg-white/[0.06] text-white/80 hover:bg-white/12'
-                      : 'border-black/10 bg-white/60 text-zinc-800 hover:bg-white/85'
-                  }`}
-                >
-                  {t(language, '听歌报告', 'Insights')}
-                </button>
-              </div>
-              {nav === 'home' && (
+        <footer className={`relative z-10 ${isMinimum ? 'px-4 pt-1 pb-4' : 'px-8 pt-2 pb-[42px]'}`}>
+          {!immersive && nav === 'home' && (
+            <div className="relative z-20 mx-auto mb-2 flex max-w-[1080px] items-center justify-end px-4">
               <GlassButtonGroup
                 size="md"
                 material="clear"
@@ -3159,7 +3418,6 @@ export function App() {
                   <span>{t(language, '随机', 'Random')}</span>
                 </GlassButtonGroupItem>
               </GlassButtonGroup>
-              )}
             </div>
           )}
 
@@ -3169,18 +3427,15 @@ export function App() {
 
           <div
             data-tour="tour-player-dock"
-            className={`mx-auto max-w-[1080px] border ${
+            className={`relative mx-auto max-w-[1080px] ${
               isMinimum
                 ? 'flex flex-col gap-1.5 rounded-[22px] px-2.5 py-2'
                 : isCompact
                   ? 'flex items-center justify-between gap-4 rounded-[26px] px-3 py-2'
-                  : 'flex items-center justify-between gap-6 rounded-[30px] px-3.5 py-2.5'
-            } ${
-              darkMode
-                ? 'glass-panel-dark'
-                : 'glass-panel-light'
-            }`}
+                  : 'flex items-center justify-between gap-5 rounded-[30px] px-3.5 py-2.5'
+            } ${darkMode ? 'glass-panel-dark' : 'glass-panel-light'}`}
           >
+            <SeasonalDockCap edition={effectiveSeasonalEdition} accumulation={seasonalAccumulation} />
             {isMinimum ? (
               <>
                 <div className="flex min-w-0 items-center gap-2">
@@ -3206,24 +3461,51 @@ export function App() {
                     />
                   </div>
                 </div>
-                <div className="flex min-w-0 items-center gap-1">
+                <div className="flex min-w-0 items-center gap-1.5">
                   <div className="min-w-0 flex-1">
                     <PlaybackSeekBar baseDurationSec={currentAlbum.durationSec} accentHex={accent.hex} />
                   </div>
-                  <TransportVolumePopover
-                    volume={volume}
-                    accentHex={accent.hex}
-                    onChange={(v) => {
-                      setVolume(v)
-                      if (isNativeHost) postNative({ type: 'setVolume', value: v / 100 })
-                    }}
-                  />
-                  <TransportMoreMenu
-                    onLyrics={() => setImmersive(true)}
-                    onQueue={() => setNav('library')}
-                    onSpatial={() => setNav('vinyl')}
-                    onImmersive={() => setImmersive((v) => !v)}
-                  />
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <GlassButtonGroup size="sm" material="clear" aria-label={t(language, '歌词与声学', 'Lyrics & EQ')}>
+                      <GlassButtonGroupItem
+                        aria-label={t(language, '桌面歌词', 'Lyrics Bar')}
+                        aria-pressed={desktopLyricsVisible}
+                        title={t(language, '桌面歌词', 'Lyrics Bar')}
+                        className={`px-2 text-[11px] font-semibold ${desktopLyricsVisible ? 'text-violet-500 dark:text-violet-300' : ''}`}
+                        onClick={handleToggleDesktopLyrics}
+                      >
+                        {t(language, '词', 'Lyr')}
+                      </GlassButtonGroupItem>
+                      <GlassButtonGroupSeparator />
+                      <GlassButtonGroupItem
+                        aria-label={t(language, '声学 EQ', 'Sound Lab')}
+                        aria-pressed={sleepRemainingSec > 0 || eqPreset !== 'flat'}
+                        title={
+                          sleepRemainingSec > 0
+                            ? `${t(language, '声学 · ', 'EQ · ')}${Math.floor(sleepRemainingSec / 60)}:${String(sleepRemainingSec % 60).padStart(2, '0')}`
+                            : t(language, '声学 EQ', 'Sound Lab')
+                        }
+                        className={`px-2 text-[10.5px] font-semibold ${sleepRemainingSec > 0 || eqPreset !== 'flat' ? 'text-violet-500 dark:text-violet-300' : ''}`}
+                        onClick={() => setShowSoundLab(true)}
+                      >
+                        EQ
+                      </GlassButtonGroupItem>
+                    </GlassButtonGroup>
+                    <TransportVolumePopover
+                      volume={volume}
+                      accentHex={accent.hex}
+                      onChange={(v) => {
+                        setVolume(v)
+                        if (isNativeHost) postNative({ type: 'setVolume', value: v / 100 })
+                      }}
+                    />
+                    <TransportMoreMenu
+                      onLyrics={() => setImmersive(true)}
+                      onQueue={() => setNav('library')}
+                      onSpatial={() => setNav('vinyl')}
+                      onImmersive={() => setImmersive((v) => !v)}
+                    />
+                  </div>
                 </div>
               </>
             ) : (
@@ -3254,7 +3536,7 @@ export function App() {
 
                 <div className={`flex items-center justify-end ${isCompact ? 'shrink-0 gap-2' : 'flex-1 gap-3'}`}>
                   <div
-                    className={`flex items-center ${isCompact ? 'w-24 gap-1.5' : 'w-32 gap-2'}`}
+                    className={`flex items-center ${isCompact ? 'w-24 gap-1.5' : 'w-28 gap-2'}`}
                     onWheel={(e) => {
                       if (Math.abs(e.deltaY) < 1) return
                       e.preventDefault()
@@ -3300,30 +3582,50 @@ export function App() {
                     </div>
                   </div>
 
-                  <GlassButtonGroup size="md" material="clear" aria-label="播放器扩展工具">
+                  <GlassButtonGroup size="md" material="clear" aria-label={t(language, '播放器扩展工具', 'Player Tools')}>
                     <GlassButtonGroupItem
-                      aria-label="歌词与展厅"
-                      className="!size-8 px-0"
-                      onClick={() => setImmersive(true)}
+                      aria-label={t(language, '桌面歌词', 'Lyrics Bar')}
+                      aria-pressed={desktopLyricsVisible}
+                      title={t(language, '桌面歌词', 'Lyrics Bar')}
+                      className={`gap-1 px-2 text-[11.5px] font-semibold ${desktopLyricsVisible ? 'text-violet-500 dark:text-violet-300' : ''}`}
+                      onClick={handleToggleDesktopLyrics}
                     >
-                      <HugeiconsIcon icon={Message01Icon} />
+                      <HugeiconsIcon icon={Message01Icon} className="size-3.5 shrink-0" />
+                      <span>{t(language, '词', 'Lyr')}</span>
                     </GlassButtonGroupItem>
                     <GlassButtonGroupItem
-                      aria-label="播放队列"
+                      aria-label={t(language, '声学 EQ', 'Sound Lab')}
+                      aria-pressed={sleepRemainingSec > 0 || eqPreset !== 'flat'}
+                      title={t(language, '声学 EQ', 'Sound Lab')}
+                      className={`gap-1 px-2 text-[11px] font-semibold ${sleepRemainingSec > 0 || eqPreset !== 'flat' ? 'text-violet-500 dark:text-violet-300' : ''}`}
+                      onClick={() => setShowSoundLab(true)}
+                    >
+                      <span>
+                        {sleepRemainingSec > 0
+                          ? `${Math.floor(sleepRemainingSec / 60)}:${String(sleepRemainingSec % 60).padStart(2, '0')}`
+                          : 'EQ'}
+                      </span>
+                    </GlassButtonGroupItem>
+                    <GlassButtonGroupSeparator />
+                    <GlassButtonGroupItem
+                      aria-label={t(language, '播放队列', 'Queue')}
+                      title={t(language, '播放队列', 'Queue')}
                       className="!size-8 px-0"
                       onClick={() => setNav('library')}
                     >
                       <HugeiconsIcon icon={Queue01Icon} />
                     </GlassButtonGroupItem>
                     <GlassButtonGroupItem
-                      aria-label="空间音效"
+                      aria-label={t(language, '空间音效', 'Vinyl Studio')}
+                      title={t(language, '空间音效', 'Vinyl Studio')}
                       className="!size-8 px-0"
                       onClick={() => setNav('vinyl')}
                     >
                       <HugeiconsIcon icon={HeadphonesIcon} />
                     </GlassButtonGroupItem>
                     <GlassButtonGroupItem
-                      aria-label="沉浸全屏"
+                      aria-label={t(language, '沉浸全屏', 'Immersive Theater')}
+                      title={t(language, '沉浸全屏 (⌘⇧F)', 'Immersive Theater (⌘⇧F)')}
                       className="!size-8 px-0"
                       onClick={() => setImmersive((v) => !v)}
                     >
@@ -3523,6 +3825,20 @@ export function App() {
             toast.success(t(language, '黑胶听歌海报已保存', 'Vinyl poster downloaded'))
           }
         }}
+      />
+
+      {/* Foreground Holiday Limited Overlay (falls over UI & accumulates along bottom edge) */}
+      <SeasonalOverlay
+        edition={effectiveSeasonalEdition}
+        density={seasonalDensity}
+        speed={seasonalSpeed}
+        accumulation={seasonalAccumulation}
+        sceneEnabled={seasonalSceneEnabled}
+        sceneDensity={seasonalSceneDensity}
+        winterElements={winterSceneElements}
+        darkMode={darkMode}
+        previewSecondsLeft={seasonalPreview?.secondsLeft ?? null}
+        lang={language}
       />
 
       <GlassToaster

@@ -232,7 +232,7 @@ final class CrystalDesktopCenter: NSObject {
         }
         if onlineActive, let song = online.current {
             return ("online", song.title, song.artist, song.album, online.playing, online.progress, online.duration,
-                    nil, online.artwork[song.id])
+                    nil, online.artworkURL(for: song.id))
         }
         let track = player?.current
         return ("local", track?.title ?? tr("尚未播放", "Nothing playing"),
@@ -472,9 +472,11 @@ final class CrystalDesktopCenter: NSObject {
     func setSkipInterval(_ seconds: Double) {
         let clamped = max(5, min(60, seconds))
         UserDefaults.standard.set(clamped, forKey: "crystal.skipInterval")
+        // Keep skipForward/skipBackward disabled on MPRemoteCommandCenter so macOS
+        // Control Center / Live Activity always shows Previous / Next Track (not ↻15s).
         let center = MPRemoteCommandCenter.shared()
-        center.skipForwardCommand.preferredIntervals = [NSNumber(value: clamped)]
-        center.skipBackwardCommand.preferredIntervals = [NSNumber(value: clamped)]
+        center.skipForwardCommand.isEnabled = false
+        center.skipBackwardCommand.isEnabled = false
     }
 
     private var cachedMPArtworkKey = ""
@@ -715,28 +717,10 @@ final class CrystalDesktopCenter: NSObject {
             return .success
         }
 
-        let savedSkip = UserDefaults.standard.double(forKey: "crystal.skipInterval")
-        let initialSkip = savedSkip >= 5 ? savedSkip : 15
-
-        center.skipForwardCommand.isEnabled = true
-        center.skipForwardCommand.preferredIntervals = [NSNumber(value: initialSkip)]
-        center.skipForwardCommand.addTarget { @Sendable [weak self] event in
-            let stored = UserDefaults.standard.double(forKey: "crystal.skipInterval")
-            let fallback = stored >= 5 ? stored : 15
-            let interval = (event as? MPSkipIntervalCommandEvent)?.interval ?? fallback
-            DispatchQueue.main.async { self?.skipBy(interval) }
-            return .success
-        }
-
-        center.skipBackwardCommand.isEnabled = true
-        center.skipBackwardCommand.preferredIntervals = [NSNumber(value: initialSkip)]
-        center.skipBackwardCommand.addTarget { @Sendable [weak self] event in
-            let stored = UserDefaults.standard.double(forKey: "crystal.skipInterval")
-            let fallback = stored >= 5 ? stored : 15
-            let interval = (event as? MPSkipIntervalCommandEvent)?.interval ?? fallback
-            DispatchQueue.main.async { self?.skipBy(-interval) }
-            return .success
-        }
+        // Disable podcast-style 15s skip buttons so macOS Live Activity & Control Center
+        // display standard Music Previous / Play-Pause / Next Track controls.
+        center.skipForwardCommand.isEnabled = false
+        center.skipBackwardCommand.isEnabled = false
     }
 
     // MARK: - Trackpad gestures & macOS keyboard shortcuts

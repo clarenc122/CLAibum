@@ -2258,7 +2258,10 @@ final class VinylSceneController: ObservableObject {
         }
     }
 
-    private func schedule(_ delay: TimeInterval, _ action: @escaping () -> Void) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: action)
+    private func schedule(_ delay: TimeInterval, _ action: @escaping @MainActor () -> Void) {
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(max(0, delay) * 1_000_000_000))
+            action()
+        }
     }
 }

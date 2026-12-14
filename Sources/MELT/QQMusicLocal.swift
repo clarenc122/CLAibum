@@ -11,23 +11,15 @@ enum QQMusicLocal {
         return FileManager.default.fileExists(atPath: path) ? URL(fileURLWithPath: path) : nil
     }
 
-    /// Async non-blocking import into the QQ Music account.
+    /// Async non-blocking import into the QQ Music account (works whether signed in via web or local-only).
     @discardableResult
     static func importIntoAsync(accountID: UUID) async -> Bool {
-        guard let target = MusicAccounts.shared.accounts.first(where: { $0.id == accountID && $0.providerID == "qq" && $0.profileURL == nil }),
+        guard let target = MusicAccounts.shared.accounts.first(where: { $0.id == accountID && $0.providerID == "qq" }),
               let db = databaseURL else { return false }
         let data = await Task.detached(priority: .userInitiated) {
             query(db)
         }.value
         guard let data else { return false }
-        return MusicAccounts.shared.matches(target) && parseAndApply(data: data, accountID: accountID)
-    }
-
-    /// Synchronous compatibility wrapper (for legacy SwiftUI Services view).
-    @discardableResult
-    static func importInto(accountID: UUID) -> Bool {
-        guard let target = MusicAccounts.shared.accounts.first(where: { $0.id == accountID && $0.providerID == "qq" && $0.profileURL == nil }),
-              let db = databaseURL, let data = query(db) else { return false }
         return MusicAccounts.shared.matches(target) && parseAndApply(data: data, accountID: accountID)
     }
 
@@ -47,11 +39,6 @@ enum QQMusicLocal {
                   let folderType = row["folderType"] as? Int,
                   let title = row["title"] as? String,
                   let songMid = row["songMid"] as? String, !songMid.isEmpty else { continue }
-
-            // Cap non-personal auto folders (e.g. 最近播放) at 300 entries to keep persistence snappy
-            if folderType == 0, (songs[seq]?.count ?? 0) >= 300 {
-                continue
-            }
 
             if folders[seq] == nil {
                 folders[seq] = Folder(seq: seq, name: name, id: folderID, folderType: folderType)
@@ -116,8 +103,8 @@ enum QQMusicLocal {
             from NEWFOLDERS n
             join NEWFOLDERSONGS f on f.seq = n.seq
             join SONGS s on s.id = f.id
-            where n.foldertype = 1 or (n.foldertype = 0 and n.folderName = '最近播放')
-            order by n.foldertype desc, n.seq, f.addtime desc
+            where n.foldertype = 1 and (n.folderid = 201 or n.folderName = '我喜欢')
+            order by n.seq desc, f.addtime desc
             """
         ]
         let pipe = Pipe()

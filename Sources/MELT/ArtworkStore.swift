@@ -29,7 +29,7 @@ final class ArtworkStore {
 
         let task = Task<NSImage?, Never> { [weak self] in
             guard let image = await Self.load(url, maxPixel: maxPixel) else { return nil }
-            await self?.store(image, for: url)
+            self?.store(image, for: url)
             return image
         }
         inflight[url] = task
@@ -55,11 +55,22 @@ final class ArtworkStore {
     }
 
     /// Download + downsample. Runs off the main actor; the decoded bitmap never
-    /// touches the UI thread.
+    /// touches the UI thread. Sends platform Referer headers so QQ/NetEase CDNs never 403.
     private nonisolated static func load(_ url: URL, maxPixel: CGFloat) async -> NSImage? {
         let data: Data
         do {
-            let (payload, response) = try await URLSession.shared.data(from: url)
+            var request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 10)
+            let host = url.host?.lowercased() ?? ""
+            if host.contains("qq.com") || host.contains("gtimg.cn") || host.contains("qpic.cn") {
+                request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+            } else if host.contains("126.net") || host.contains("163.com") {
+                request.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
+            }
+            request.setValue(
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
+                forHTTPHeaderField: "User-Agent"
+            )
+            let (payload, response) = try await URLSession.shared.data(for: request)
             if let http = response as? HTTPURLResponse, http.statusCode >= 400 { return nil }
             data = payload
         } catch {
@@ -132,5 +143,36 @@ extension MeltAuraCoordinator {
             let nextColors = AlbumAmbientStore.shared.colors(for: img, key: key)
             _ = self?.commitIfCurrent(gen, colors: nextColors)
         }
+    }
+}
+
+/// Shared online album artwork renderer backed by `ArtworkStore` and canonical URL resolution.
+struct OnlineArtwork: View {
+    let song: AccountSong
+    @ObservedObject private var online = OnlinePlayback.shared
+
+    private func radius(_ width: CGFloat) -> CGFloat { max(10, min(22, width * 0.065)) }
+
+    var body: some View {
+        GeometryReader { geo in
+            let shape = RoundedRectangle(cornerRadius: radius(geo.size.width), style: .continuous)
+            ZStack {
+                shape.fill(LinearGradient(colors: [Color(red: 0.20, green: 0.19, blue: 0.24),
+                                                   Color(red: 0.11, green: 0.10, blue: 0.14)],
+                                          startPoint: .topLeading, endPoint: .bottomTrailing))
+                RemoteArtwork(url: online.artworkURL(for: song.id), maxPixel: 560) {
+                    VStack(spacing: 10) {
+                        Image(systemName: "music.note").font(.system(size: geo.size.width * 0.18))
+                        Text(song.album).font(.system(size: max(11, geo.size.width * 0.055), design: .serif))
+                            .lineLimit(2).multilineTextAlignment(.center)
+                    }
+                    .foregroundStyle(.white.opacity(0.55)).padding(20)
+                }
+                .scaledToFill()
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(.white.opacity(0.16), lineWidth: 0.7))
+        }.aspectRatio(1, contentMode: .fit)
     }
 }

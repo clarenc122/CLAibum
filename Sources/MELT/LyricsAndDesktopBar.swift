@@ -273,20 +273,85 @@ private final class DesktopLyricsPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
+private final class DesktopLyricsHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+enum DesktopLyricsScale: String, CaseIterable {
+    case compact
+    case medium
+    case large
+
+    var defaultWidth: CGFloat {
+        switch self {
+        case .compact: return 360
+        case .medium: return 500
+        case .large: return 640
+        }
+    }
+
+    var contentHeight: CGFloat {
+        switch self {
+        case .compact: return 46
+        case .medium: return 64
+        case .large: return 74
+        }
+    }
+
+    var primaryFontSize: CGFloat {
+        switch self {
+        case .compact: return 14
+        case .medium: return 17
+        case .large: return 19
+        }
+    }
+
+    var next: DesktopLyricsScale {
+        switch self {
+        case .compact: return .medium
+        case .medium: return .large
+        case .large: return .compact
+        }
+    }
+}
+
 @MainActor
-final class DesktopLyricsController: ObservableObject {
+final class DesktopLyricsController: NSObject, ObservableObject, NSWindowDelegate {
     static let shared = DesktopLyricsController()
 
     @Published private(set) var isVisible: Bool = false
+    @Published private(set) var scale: DesktopLyricsScale = .medium
 
     var onTogglePlay: (() -> Void)?
     var onPrevious: (() -> Void)?
     var onNext: (() -> Void)?
 
     private var panel: DesktopLyricsPanel?
+    private let shadowPad: CGFloat = 14
+    private let minWidth: CGFloat = 260
+    private let maxWidth: CGFloat = 760
+    private var contentWidth: CGFloat = 500
 
-    private init() {
-        let saved = UserDefaults.standard.bool(forKey: "crystal.desktopLyricsVisible")
+    private let visibleKey = "crystal.desktopLyricsVisible"
+    private let scaleKey = "crystal.desktopLyricsScale.v1"
+    private let widthKey = "crystal.desktopLyricsWidth.v1"
+    private let originXKey = "crystal.desktopLyricsOriginX.v1"
+    private let originYKey = "crystal.desktopLyricsOriginY.v1"
+
+    private override init() {
+        super.init()
+        if let raw = UserDefaults.standard.string(forKey: scaleKey),
+           let restored = DesktopLyricsScale(rawValue: raw) {
+            scale = restored
+        }
+        let savedWidth = UserDefaults.standard.double(forKey: widthKey)
+        if savedWidth >= Double(minWidth), savedWidth <= Double(maxWidth) {
+            contentWidth = CGFloat(savedWidth)
+        } else {
+            contentWidth = scale.defaultWidth
+        }
+
+        let saved = UserDefaults.standard.bool(forKey: visibleKey)
         if saved {
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(600))
@@ -300,7 +365,7 @@ final class DesktopLyricsController: ObservableObject {
     }
 
     func setVisible(_ visible: Bool) {
-        UserDefaults.standard.set(visible, forKey: "crystal.desktopLyricsVisible")
+        UserDefaults.standard.set(visible, forKey: visibleKey)
         isVisible = visible
         if visible {
             ensurePanel()
@@ -310,16 +375,94 @@ final class DesktopLyricsController: ObservableObject {
         }
     }
 
+    func cycleScale() {
+        scale = scale.next
+        contentWidth = scale.defaultWidth
+        UserDefaults.standard.set(scale.rawValue, forKey: scaleKey)
+        UserDefaults.standard.set(Double(contentWidth), forKey: widthKey)
+        applySizeKeepingCenter(animate: true)
+    }
+
+    private var resizeStartMouseX: CGFloat?
+    private var resizeStartFrame: NSRect?
+
+    func beginResize() {
+        resizeStartMouseX = NSEvent.mouseLocation.x
+        resizeStartFrame = panel?.frame
+    }
+
+    func updateResize(fromLeadingEdge: Bool) {
+        guard let panel, let startX = resizeStartMouseX, let startFrame = resizeStartFrame else { return }
+        let dx = NSEvent.mouseLocation.x - startX
+        let startContentW = startFrame.width - shadowPad * 2
+        let proposedW = fromLeadingEdge ? (startContentW - dx) : (startContentW + dx)
+        let clampedW = min(maxWidth, max(minWidth, proposedW))
+        contentWidth = clampedW
+
+        var next = startFrame
+        next.size.width = clampedW + shadowPad * 2
+        if fromLeadingEdge {
+            next.origin.x = startFrame.maxX - next.size.width
+        }
+        panel.setFrame(next, display: true)
+        saveGeometry(next)
+    }
+
+    func endResize() {
+        resizeStartMouseX = nil
+        resizeStartFrame = nil
+    }
+
+    private func applySizeKeepingCenter(animate: Bool) {
+        guard let panel else { return }
+        let newW = contentWidth + shadowPad * 2
+        let newH = scale.contentHeight + shadowPad * 2
+        let old = panel.frame
+        let nextFrame = NSRect(
+            x: (old.midX - newW / 2).rounded(),
+            y: (old.midY - newH / 2).rounded(),
+            width: newW,
+            height: newH
+        )
+        panel.setFrame(nextFrame, display: true, animate: animate)
+        saveGeometry(nextFrame)
+    }
+
+    private func saveGeometry(_ frame: NSRect) {
+        UserDefaults.standard.set(Double(contentWidth), forKey: widthKey)
+        UserDefaults.standard.set(Double(frame.origin.x), forKey: originXKey)
+        UserDefaults.standard.set(Double(frame.origin.y), forKey: originYKey)
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        guard let frame = panel?.frame else { return }
+        saveGeometry(frame)
+    }
+
     private func ensurePanel() {
         if panel != nil { return }
-        let width: CGFloat = 680
-        let height: CGFloat = 88
+        let panelW = contentWidth + shadowPad * 2
+        let panelH = scale.contentHeight + shadowPad * 2
         let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let x = screenFrame.midX - width / 2
-        let y = screenFrame.minY + 44
+
+        var origin = NSPoint(
+            x: (screenFrame.midX - panelW / 2).rounded(),
+            y: (screenFrame.minY + 38).rounded()
+        )
+        if UserDefaults.standard.object(forKey: originXKey) != nil,
+           UserDefaults.standard.object(forKey: originYKey) != nil {
+            let savedOrigin = NSPoint(
+                x: UserDefaults.standard.double(forKey: originXKey),
+                y: UserDefaults.standard.double(forKey: originYKey)
+            )
+            let savedRect = NSRect(origin: savedOrigin, size: NSSize(width: panelW, height: panelH))
+            if NSScreen.screens.contains(where: { $0.visibleFrame.intersects(savedRect) }) {
+                origin = savedOrigin
+            }
+        }
 
         let p = DesktopLyricsPanel(
-            contentRect: NSRect(x: x, y: y, width: width, height: height),
+            contentRect: NSRect(origin: origin, size: NSSize(width: panelW, height: panelH)),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -328,14 +471,20 @@ final class DesktopLyricsController: ObservableObject {
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         p.isOpaque = false
         p.backgroundColor = .clear
-        p.hasShadow = true
+        // Disable AppKit's rectangular window shadow so there is NEVER a dark square box
+        // around the rounded capsule; SwiftUI renders the clean contoured shadow instead.
+        p.hasShadow = false
         p.hidesOnDeactivate = false
         p.isMovableByWindowBackground = true
+        p.delegate = self
 
-        let hosting = NSHostingView(rootView: DesktopLyricsOverlayView(
+        let hosting = DesktopLyricsHostingView(rootView: DesktopLyricsOverlayView(
             lyrics: LyricsEngine.shared,
-            controller: self
+            controller: self,
+            shadowPad: shadowPad
         ))
+        hosting.wantsLayer = true
+        hosting.layer?.backgroundColor = NSColor.clear.cgColor
         p.contentView = hosting
         panel = p
     }
@@ -344,81 +493,144 @@ final class DesktopLyricsController: ObservableObject {
 private struct DesktopLyricsOverlayView: View {
     @ObservedObject var lyrics: LyricsEngine
     @ObservedObject var controller: DesktopLyricsController
+    let shadowPad: CGFloat
     @State private var hovering = false
+    @State private var resizing = false
 
     var body: some View {
+        let isCompact = controller.scale == .compact
+        let corner: CGFloat = isCompact ? 18 : 22
+
         ZStack {
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
+            RoundedRectangle(cornerRadius: corner, style: .continuous)
                 .fill(.ultraThinMaterial)
-                .opacity(hovering ? 0.92 : 0.72)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    RoundedRectangle(cornerRadius: corner, style: .continuous)
+                        .fill(Color.black.opacity(hovering ? 0.42 : 0.28))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: corner, style: .continuous)
                         .strokeBorder(
                             LinearGradient(
-                                colors: [Color.white.opacity(0.45), Color.white.opacity(0.08)],
+                                colors: [Color.white.opacity(0.36), Color.white.opacity(0.08)],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             ),
-                            lineWidth: 1
+                            lineWidth: 0.85
                         )
                 )
-                .shadow(color: Color.black.opacity(0.32), radius: 18, y: 8)
+                .shadow(color: Color.black.opacity(0.28), radius: 10, y: 4)
 
-            HStack(spacing: 14) {
-                VStack(alignment: .center, spacing: 3) {
+            HStack(spacing: isCompact ? 8 : 12) {
+                VStack(alignment: .center, spacing: isCompact ? 0 : 2) {
                     Text(lyrics.currentLineText)
-                        .font(.system(size: 18, weight: .semibold, design: .rounded))
-                        .foregroundStyle(
-                            LinearGradient(
-                                colors: [Color.white, Color.white.opacity(0.86)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .shadow(color: Color.black.opacity(0.45), radius: 4, y: 1)
+                        .font(.system(size: controller.scale.primaryFontSize, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .shadow(color: Color.black.opacity(0.45), radius: 3, y: 1)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .animation(.easeInOut(duration: 0.22), value: lyrics.currentLineText)
+                        .animation(.easeInOut(duration: 0.2), value: lyrics.currentLineText)
 
-                    if !lyrics.nextLineText.isEmpty {
+                    if !isCompact, !lyrics.nextLineText.isEmpty {
                         Text(lyrics.nextLineText)
-                            .font(.system(size: 12, weight: .medium, design: .rounded))
-                            .foregroundColor(.white.opacity(0.55))
+                            .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                            .foregroundColor(.white.opacity(0.62))
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
                 }
                 .frame(maxWidth: .infinity)
 
-                if hovering {
-                    HStack(spacing: 6) {
-                        iconBtn("backward.fill") { controller.onPrevious?() }
-                        iconBtn(lyrics.isPlaying ? "pause.fill" : "play.fill") { controller.onTogglePlay?() }
-                        iconBtn("forward.fill") { controller.onNext?() }
-                        iconBtn("xmark") { controller.setVisible(false) }
+                if hovering || resizing {
+                    HStack(spacing: 4) {
+                        iconBtn("backward.fill", help: tr("上一首", "Previous")) { controller.onPrevious?() }
+                        iconBtn(lyrics.isPlaying ? "pause.fill" : "play.fill", help: lyrics.isPlaying ? tr("暂停", "Pause") : tr("播放", "Play")) {
+                            controller.onTogglePlay?()
+                        }
+                        iconBtn("forward.fill", help: tr("下一首", "Next")) { controller.onNext?() }
+                        iconBtn(
+                            isCompact ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left",
+                            help: tr("切换大 / 中 / 小尺寸", "Cycle Compact / Medium / Large")
+                        ) {
+                            controller.cycleScale()
+                        }
+                        iconBtn("xmark", help: tr("关闭桌面歌词", "Hide Lyrics")) { controller.setVisible(false) }
                     }
                     .transition(.opacity.combined(with: .scale(scale: 0.92)))
                 }
             }
-            .padding(.horizontal, 22)
-            .padding(.vertical, 12)
+            .padding(.horizontal, isCompact ? 14 : 18)
+            .padding(.vertical, isCompact ? 6 : 9)
+
+            // Subtle right-edge horizontal resize drag handle (appears softly on hover)
+            HStack {
+                Color.clear
+                    .frame(width: 10)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 1)
+                            .onChanged { _ in
+                                if !resizing {
+                                    resizing = true
+                                    controller.beginResize()
+                                }
+                                controller.updateResize(fromLeadingEdge: true)
+                            }
+                            .onEnded { _ in
+                                resizing = false
+                                controller.endResize()
+                            }
+                    )
+                    .onHover { inside in
+                        if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                    }
+                Spacer(minLength: 0)
+                ZStack {
+                    Color.clear.frame(width: 12)
+                    if hovering || resizing {
+                        Capsule()
+                            .fill(Color.white.opacity(0.45))
+                            .frame(width: 3, height: isCompact ? 16 : 22)
+                            .padding(.trailing, 3)
+                    }
+                }
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 1)
+                        .onChanged { _ in
+                            if !resizing {
+                                resizing = true
+                                controller.beginResize()
+                            }
+                            controller.updateResize(fromLeadingEdge: false)
+                        }
+                        .onEnded { _ in
+                            resizing = false
+                            controller.endResize()
+                        }
+                )
+                .onHover { inside in
+                    if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                }
+            }
         }
-        .padding(6)
+        .padding(shadowPad)
         .onHover { inside in
-            withAnimation(.easeInOut(duration: 0.18)) {
+            withAnimation(.easeInOut(duration: 0.16)) {
                 hovering = inside
             }
         }
     }
 
-    private func iconBtn(_ systemName: String, action: @escaping () -> Void) -> some View {
+    private func iconBtn(_ systemName: String, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(.white.opacity(0.9))
-                .frame(width: 28, height: 28)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(.white.opacity(0.92))
+                .frame(width: 24, height: 24)
                 .background(Color.white.opacity(0.14), in: Circle())
         }
         .buttonStyle(.plain)
+        .help(help)
     }
 }

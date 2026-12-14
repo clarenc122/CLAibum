@@ -4,6 +4,19 @@ struct AccountPlaylist: Codable, Identifiable, Equatable {
     var id: String { url }
     let title: String
     let url: String
+
+    /// True when this playlist represents the user's primary Favorites / Liked collection.
+    var isFavoriteCollection: Bool {
+        let lower = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return false }
+        let markers = [
+            "我喜欢", "喜欢的音乐", "我最喜欢", "我的收藏", "收藏歌曲",
+            "喜爱歌曲", "最爱", "红心",
+            "favorite songs", "favourite songs", "liked songs", "loved songs",
+            "my favorites", "my favourites", "my likes",
+        ]
+        return markers.contains { lower.contains($0) }
+    }
 }
 struct AccountSong: Codable, Identifiable, Equatable {
     var id: String { url }
@@ -87,13 +100,26 @@ struct MusicAccount: Codable, Identifiable {
         account.nickname = String(nickname.prefix(100))
         account.profileURL = profileURL
         if let avatar { account.avatarURL = avatar }
-        var listIDs = Set(account.playlists.map(\.id))
-        var songIDs = Set(account.songs.map(\.id))
-        account.playlists += playlists.filter { listIDs.insert($0.id).inserted }
-        account.songs += songs.filter { songIDs.insert($0.id).inserted }
+        let favoriteIncoming = playlists.filter(\.isFavoriteCollection)
+        let incoming = favoriteIncoming.isEmpty ? Array(playlists.prefix(1)) : favoriteIncoming
+        if !incoming.isEmpty {
+            // Keep existing local favorite folders (e.g. melt://qq/folder/*) + incoming favorite web playlists; drop random recommended playlists
+            let localFavs = account.playlists.filter { !$0.url.hasPrefix("http") && $0.isFavoriteCollection }
+            var listIDs = Set(localFavs.map(\.id))
+            let dedupWeb = incoming.filter { listIDs.insert($0.id).inserted }
+            account.playlists = localFavs + dedupWeb
+            let validIDs = Set(account.playlists.map(\.id))
+            if let existingMap = account.playlistSongs {
+                account.playlistSongs = existingMap.filter { validIDs.contains($0.key) }
+            }
+        }
+        if !songs.isEmpty {
+            var songIDs = Set<String>()
+            account.songs = songs.filter { songIDs.insert($0.id).inserted }
+        }
         account.counts.merge(counts) { _, new in new }
         account.updated = Date()
-        account.status = tr("已读取个人主页 · 网页会话")
+        account.status = tr("已读取收藏歌单 · 网页会话")
         accounts[index] = account
         save()
     }
@@ -127,17 +153,89 @@ struct MusicAccount: Codable, Identifiable {
     }
     @discardableResult
     func applyLocalQQ(accountID: UUID, playlists: [AccountPlaylist], songsByPlaylist: [String: [AccountSong]], allSongs: [AccountSong]) -> Bool {
-        guard let index = accounts.firstIndex(where: { $0.id == accountID && $0.providerID == "qq" && $0.profileURL == nil }) else { return false }
+        guard let index = accounts.firstIndex(where: { $0.id == accountID && $0.providerID == "qq" }) else { return false }
         var account = accounts[index]
-        account.playlists = playlists + account.playlists.filter { $0.url.hasPrefix("http") }
-        account.playlistSongs = (account.playlistSongs ?? [:]).merging(songsByPlaylist) { _, new in new }
+        let favoriteLocal = playlists.filter(\.isFavoriteCollection)
+        let effectiveLocal = favoriteLocal.isEmpty ? playlists : favoriteLocal
+
+        // Keep only the user's Favorites collection — purge 最近播放 and random scraped web playlists.
+        // If local "我喜欢" is present, avoid duplicating a truncated web "我喜欢" entry in the list.
+        let hasLocalFav = !effectiveLocal.isEmpty
+        let existingWebFavs = hasLocalFav
+            ? []
+            : account.playlists.filter { $0.url.hasPrefix("http") && $0.isFavoriteCollection }
+        account.playlists = effectiveLocal + existingWebFavs
+
+        var mergedPlaylistSongs: [String: [AccountSong]] = [:]
+        for pl in existingWebFavs {
+            if let cached = account.playlistSongs?[pl.id] {
+                mergedPlaylistSongs[pl.id] = cached
+            }
+        }
+        for pl in effectiveLocal {
+            if let localSongs = songsByPlaylist[pl.id] {
+                mergedPlaylistSongs[pl.id] = localSongs
+            }
+        }
+        account.playlistSongs = mergedPlaylistSongs
         account.songs = allSongs
-        account.nickname = tr("QQ 音乐 · 本机")
-        account.counts["歌曲"] = String(allSongs.count)
-        account.counts["歌单"] = String(playlists.count)
+        if account.nickname == nil || account.nickname?.isEmpty == true {
+            account.nickname = tr("QQ 音乐 · 本机")
+        }
+        let totalCount = account.importedSongs.count
+        account.counts["歌曲"] = String(totalCount)
+        account.counts["歌单"] = String(account.playlists.count)
         account.updated = Date()
-        account.status = tr("已从 QQ 音乐读取 \(playlists.count) 个歌单 · \(allSongs.count) 首歌",
-                            "Read \(playlists.count) playlists · \(allSongs.count) songs from QQ Music")
+        account.status = tr("已同步「我喜欢」收藏 · \(totalCount) 首歌",
+                            "Synced Favorites · \(totalCount) songs")
+        accounts[index] = account
+        save()
+        return true
+    }
+
+    /// Merges live QQ Music web Favorites ("我喜欢") on top of local qqmusic.sqlite songs
+    /// so newly liked songs from phone/web appear immediately without losing existing covers or local tracks.
+    @discardableResult
+    func mergeWebQQFavorites(accountID: UUID, nickname: String?, avatar: String?, webSongs: [AccountSong]) -> Bool {
+        guard !webSongs.isEmpty,
+              let index = accounts.firstIndex(where: { $0.id == accountID && $0.providerID == "qq" }) else { return false }
+        var account = accounts[index]
+        if let nickname, !nickname.isEmpty {
+            account.nickname = String(nickname.prefix(100))
+        }
+        if let avatar, !avatar.isEmpty {
+            account.avatarURL = avatar
+        }
+        account.profileURL = "https://y.qq.com/n/ryqq_v2/profile"
+
+        func canonicalID(_ song: AccountSong) -> String {
+            OnlinePlayback.canonicalArtworkKey(for: song.id) ?? song.id
+        }
+
+        var seen = Set<String>()
+        var merged: [AccountSong] = []
+        // Put live web Favorites first so newly liked songs appear at the very front
+        for song in webSongs {
+            if seen.insert(canonicalID(song)).inserted {
+                merged.append(song)
+            }
+        }
+        for existing in account.importedSongs {
+            if seen.insert(canonicalID(existing)).inserted {
+                merged.append(existing)
+            }
+        }
+
+        let favPlaylist = account.playlists.first(where: \.isFavoriteCollection)
+            ?? AccountPlaylist(title: "我喜欢", url: "https://y.qq.com/n/ryqq_v2/profile/like/song")
+        account.playlists = [favPlaylist]
+        account.playlistSongs = [favPlaylist.id: merged]
+        account.songs = merged
+        account.counts["歌曲"] = String(merged.count)
+        account.counts["歌单"] = "1"
+        account.updated = Date()
+        account.status = tr("已同步「我喜欢」收藏 · \(merged.count) 首歌",
+                            "Synced Favorites · \(merged.count) songs")
         accounts[index] = account
         save()
         return true
