@@ -13,7 +13,11 @@ import WebKit
     static let shared = PlatformSessionKeeper()
 
     private static let cookieLifetimeSeconds: TimeInterval = 180 * 24 * 3600 // ~6 months
-    private static let platformDomains = ["qq.com", "163.com", "126.net", "kugou.com", "douyin.com"]
+    private static let platformDomains = ["qq.com", "wx.qq.com", "weixin.qq.com", "163.com", "126.net", "kugou.com", "douyin.com"]
+    private static let authCookieNames: Set<String> = [
+        "qqmusic_key", "qm_keyst", "wxrefresh_token", "wxuin", "uin", "euin", "psrf_qqaccess_token",
+        "MUSIC_U", "__csrf"
+    ]
 
     private var restoredAccounts = Set<UUID>()
     private var keepAliveStarted = Set<UUID>()
@@ -79,6 +83,24 @@ import WebKit
         }
 
         guard !relevant.isEmpty, let url = Self.fileURL(for: accountID) else { return }
+        // Guard: never overwrite an existing backup that has auth cookies with an anonymous snapshot
+        let incomingHasAuth = relevant.contains { dict in
+            if let name = dict[HTTPCookiePropertyKey.name.rawValue] as? String {
+                return Self.authCookieNames.contains(name)
+            }
+            return false
+        }
+        if !incomingHasAuth,
+           let existingData = try? Data(contentsOf: url),
+           let existingList = try? PropertyListSerialization.propertyList(from: existingData, options: [], format: nil) as? [[String: Any]],
+           existingList.contains(where: {
+               if let name = $0[HTTPCookiePropertyKey.name.rawValue] as? String {
+                   return Self.authCookieNames.contains(name)
+               }
+               return false
+           }) {
+            return
+        }
         if let data = try? PropertyListSerialization.data(fromPropertyList: relevant, format: .binary, options: 0) {
             try? data.write(to: url, options: .atomic)
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)

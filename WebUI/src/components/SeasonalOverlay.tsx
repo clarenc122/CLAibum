@@ -42,19 +42,20 @@ function createSnowPuffSprite(darkMode: boolean): HTMLCanvasElement {
   const half = size / 2
 
   if (!darkMode) {
-    // Subtle icy blue-slate contrast halo so crisp snow reads cleanly on bright frosted glass
-    const halo = ctx.createRadialGradient(half, half, 4, half, half, half)
-    halo.addColorStop(0, 'rgba(130, 165, 212, 0.36)')
-    halo.addColorStop(0.55, 'rgba(148, 182, 224, 0.16)')
-    halo.addColorStop(1, 'rgba(148, 182, 224, 0)')
+    // Crisp glacial sky-blue contrast halo + soft shadow so pure white snow reads unmistakably in Day Mode
+    const halo = ctx.createRadialGradient(half, half, 3, half, half, half)
+    halo.addColorStop(0, 'rgba(59, 130, 246, 0.52)')
+    halo.addColorStop(0.45, 'rgba(37, 99, 235, 0.34)')
+    halo.addColorStop(0.76, 'rgba(96, 165, 250, 0.14)')
+    halo.addColorStop(1, 'rgba(96, 165, 250, 0)')
     ctx.fillStyle = halo
     ctx.fillRect(0, 0, size, size)
   }
 
-  const g = ctx.createRadialGradient(half, half, 0, half, half, half * 0.85)
+  const g = ctx.createRadialGradient(half, half, 0, half, half, half * (darkMode ? 0.85 : 0.72))
   g.addColorStop(0, 'rgba(255, 255, 255, 1)')
-  g.addColorStop(0.32, 'rgba(246, 251, 255, 0.92)')
-  g.addColorStop(0.65, darkMode ? 'rgba(219, 234, 254, 0.32)' : 'rgba(226, 238, 252, 0.38)')
+  g.addColorStop(0.42, darkMode ? 'rgba(246, 251, 255, 0.92)' : 'rgba(255, 255, 255, 0.98)')
+  g.addColorStop(0.72, darkMode ? 'rgba(219, 234, 254, 0.32)' : 'rgba(191, 219, 254, 0.58)')
   g.addColorStop(1, 'rgba(219, 234, 254, 0)')
   ctx.fillStyle = g
   ctx.fillRect(0, 0, size, size)
@@ -69,19 +70,19 @@ function createCrystalFlakeSprite(darkMode: boolean): HTMLCanvasElement {
   const ctx = c.getContext('2d')!
   const half = size / 2
 
-  // Soft ambient frost glow
-  const glow = ctx.createRadialGradient(half, half, 2, half, half, half * 0.88)
-  glow.addColorStop(0, darkMode ? 'rgba(232, 244, 255, 0.55)' : 'rgba(147, 197, 253, 0.35)')
-  glow.addColorStop(0.6, darkMode ? 'rgba(191, 219, 254, 0.14)' : 'rgba(147, 197, 253, 0.12)')
+  // Soft ambient frost glow (deeper glacial sapphire halo in Day Mode for crisp crystal silhouette)
+  const glow = ctx.createRadialGradient(half, half, 2, half, half, half * 0.90)
+  glow.addColorStop(0, darkMode ? 'rgba(232, 244, 255, 0.55)' : 'rgba(59, 130, 246, 0.42)')
+  glow.addColorStop(0.55, darkMode ? 'rgba(191, 219, 254, 0.14)' : 'rgba(96, 165, 250, 0.22)')
   glow.addColorStop(1, 'rgba(191, 219, 254, 0)')
   ctx.fillStyle = glow
   ctx.fillRect(0, 0, size, size)
 
   ctx.save()
   ctx.translate(half, half)
-  ctx.strokeStyle = darkMode ? 'rgba(255, 255, 255, 0.95)' : 'rgba(255, 255, 255, 0.98)'
-  ctx.shadowColor = darkMode ? 'rgba(186, 230, 253, 0.7)' : 'rgba(96, 145, 210, 0.55)'
-  ctx.shadowBlur = darkMode ? 5 : 4
+  ctx.strokeStyle = darkMode ? 'rgba(255, 255, 255, 0.95)' : 'rgba(255, 255, 255, 1.0)'
+  ctx.shadowColor = darkMode ? 'rgba(186, 230, 253, 0.7)' : 'rgba(29, 78, 216, 0.72)'
+  ctx.shadowBlur = darkMode ? 5 : 6
   ctx.lineCap = 'round'
 
   const armLen = 30
@@ -291,15 +292,22 @@ export const SeasonalOverlay = memo(function SeasonalOverlay({
     window.addEventListener('mousemove', onMouseMove, { passive: true })
     window.addEventListener('mouseleave', onMouseLeave, { passive: true })
 
-    // Pre-baked optical sprites
+    // Pre-baked optical sprites (richer rose sakura tints in Day Mode so petals pop vividly)
     const snowPuff = createSnowPuffSprite(darkMode)
     const crystalFlake = createCrystalFlakeSprite(darkMode)
-    const springPalettes: RGB[] = [
-      [255, 224, 237],
-      [255, 189, 217],
-      [255, 241, 247],
-      [249, 168, 212],
-    ]
+    const springPalettes: RGB[] = darkMode
+      ? [
+          [255, 224, 237],
+          [255, 189, 217],
+          [255, 241, 247],
+          [249, 168, 212],
+        ]
+      : [
+          [244, 114, 182],
+          [236, 72, 153],
+          [251, 113, 133],
+          [249, 146, 192],
+        ]
     const sharpPetals = springPalettes.map((rgb) => createSpringPetalSprite(rgb, false, darkMode))
     const softPetals = springPalettes.map((rgb) => createSpringPetalSprite(rgb, true, darkMode))
 
@@ -404,8 +412,8 @@ export const SeasonalOverlay = memo(function SeasonalOverlay({
       ctx.lineTo(width, height)
       ctx.closePath()
       const backGrad = ctx.createLinearGradient(0, height - maxH * 1.25, 0, height)
-      backGrad.addColorStop(0, dark ? 'rgba(219, 234, 254, 0.36)' : 'rgba(203, 224, 248, 0.42)')
-      backGrad.addColorStop(1, dark ? 'rgba(186, 214, 248, 0.22)' : 'rgba(191, 216, 244, 0.28)')
+      backGrad.addColorStop(0, dark ? 'rgba(219, 234, 254, 0.36)' : 'rgba(147, 197, 253, 0.56)')
+      backGrad.addColorStop(1, dark ? 'rgba(186, 214, 248, 0.22)' : 'rgba(191, 219, 254, 0.42)')
       ctx.fillStyle = backGrad
       ctx.fill()
 
@@ -421,16 +429,16 @@ export const SeasonalOverlay = memo(function SeasonalOverlay({
       ctx.closePath()
 
       const snowGrad = ctx.createLinearGradient(0, height - maxH * 1.15, 0, height)
-      snowGrad.addColorStop(0, 'rgba(255, 255, 255, 0.97)')
-      snowGrad.addColorStop(0.55, dark ? 'rgba(239, 246, 255, 0.94)' : 'rgba(245, 249, 255, 0.96)')
-      snowGrad.addColorStop(1, dark ? 'rgba(214, 230, 252, 0.92)' : 'rgba(224, 236, 250, 0.95)')
-      ctx.shadowColor = dark ? 'rgba(147, 197, 253, 0.38)' : 'rgba(100, 140, 190, 0.28)'
-      ctx.shadowBlur = 12
-      ctx.shadowOffsetY = -2
+      snowGrad.addColorStop(0, 'rgba(255, 255, 255, 0.98)')
+      snowGrad.addColorStop(0.55, dark ? 'rgba(239, 246, 255, 0.94)' : 'rgba(235, 244, 255, 0.97)')
+      snowGrad.addColorStop(1, dark ? 'rgba(214, 230, 252, 0.92)' : 'rgba(191, 219, 254, 0.96)')
+      ctx.shadowColor = dark ? 'rgba(147, 197, 253, 0.38)' : 'rgba(30, 64, 175, 0.34)'
+      ctx.shadowBlur = dark ? 12 : 14
+      ctx.shadowOffsetY = dark ? -2 : -3
       ctx.fillStyle = snowGrad
       ctx.fill()
 
-      // Crisp specular moonlight ice rim along crest
+      // Crisp specular moonlight ice rim along crest (glacial sky-blue rim in Day Mode)
       ctx.shadowBlur = 0
       ctx.shadowOffsetY = 0
       ctx.beginPath()
@@ -440,8 +448,8 @@ export const SeasonalOverlay = memo(function SeasonalOverlay({
         if (i === 0) ctx.moveTo(x, height - h)
         else ctx.lineTo(x, height - h)
       }
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)'
-      ctx.lineWidth = 1.5
+      ctx.strokeStyle = dark ? 'rgba(255, 255, 255, 0.95)' : 'rgba(59, 130, 246, 0.42)'
+      ctx.lineWidth = dark ? 1.5 : 1.8
       ctx.stroke()
 
       // Subtle diamond ice-crystal glints embedded in the snowbank
@@ -479,9 +487,9 @@ export const SeasonalOverlay = memo(function SeasonalOverlay({
       ctx.lineTo(width, height)
       ctx.closePath()
       const bedGrad = ctx.createLinearGradient(0, height - maxH, 0, height)
-      bedGrad.addColorStop(0, dark ? 'rgba(255, 214, 231, 0.22)' : 'rgba(255, 210, 228, 0.34)')
-      bedGrad.addColorStop(0.6, dark ? 'rgba(249, 168, 212, 0.34)' : 'rgba(253, 226, 238, 0.54)')
-      bedGrad.addColorStop(1, dark ? 'rgba(244, 114, 182, 0.28)' : 'rgba(251, 207, 232, 0.62)')
+      bedGrad.addColorStop(0, dark ? 'rgba(255, 214, 231, 0.22)' : 'rgba(244, 114, 182, 0.28)')
+      bedGrad.addColorStop(0.6, dark ? 'rgba(249, 168, 212, 0.34)' : 'rgba(244, 114, 182, 0.44)')
+      bedGrad.addColorStop(1, dark ? 'rgba(244, 114, 182, 0.28)' : 'rgba(236, 72, 153, 0.50)')
       ctx.fillStyle = bedGrad
       ctx.fill()
 
@@ -894,12 +902,16 @@ export const SeasonalDockCap = memo(function SeasonalDockCap({
           viewBox="0 0 1000 32"
           preserveAspectRatio="none"
           className="absolute inset-x-0 bottom-0 w-full"
-          style={{ height: `${bottomH.toFixed(1)}px`, opacity: 0.82 + 0.14 * strength }}
+          style={{
+            height: `${bottomH.toFixed(1)}px`,
+            opacity: 0.88 + 0.12 * strength,
+            filter: 'drop-shadow(0 -2px 4px rgba(37, 99, 235, 0.24))',
+          }}
         >
           <defs>
             <linearGradient id={dockGradId} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#ffffff" stopOpacity="0.96" />
-              <stop offset="100%" stopColor="#dcebfb" stopOpacity="0.88" />
+              <stop offset="0%" stopColor="#ffffff" stopOpacity="0.98" />
+              <stop offset="100%" stopColor="#bfdbfe" stopOpacity="0.92" />
             </linearGradient>
           </defs>
           <path
@@ -1126,16 +1138,26 @@ export const SeasonalMiniPreview = memo(function SeasonalMiniPreview({
       style={{ background: wallpaperBg }}
     >
       {/* Miniature CLAibum App Window */}
-      <div className="relative mx-auto flex h-full max-w-[440px] flex-col justify-between overflow-hidden rounded-[14px] border border-white/18 bg-[#0b0d17]/92 px-4 pt-2.5 pb-2.5 shadow-[0_14px_34px_rgba(0,0,0,0.42)]">
+      <div
+        className={`relative mx-auto flex h-full max-w-[440px] flex-col justify-between overflow-hidden rounded-[14px] border px-4 pt-2.5 pb-2.5 ${
+          darkMode
+            ? 'border-white/18 bg-[#0b0d17]/92 shadow-[0_14px_34px_rgba(0,0,0,0.42)]'
+            : 'border-slate-900/12 bg-white/88 shadow-[0_12px_28px_rgba(15,23,42,0.16)]'
+        }`}
+      >
         {/* Mini Window Top Bar */}
-        <div className="flex items-center justify-between text-[10px] text-white/70">
+        <div className={`flex items-center justify-between text-[10px] ${darkMode ? 'text-white/70' : 'text-neutral-700'}`}>
           <div className="flex items-center gap-1.5">
             <span className="h-2 w-2 rounded-full bg-[#ff5f57]" />
             <span className="h-2 w-2 rounded-full bg-[#febc2e]" />
             <span className="h-2 w-2 rounded-full bg-[#28c840]" />
-            <span className="ml-1.5 font-medium tracking-wide text-white/85">CLAibum</span>
+            <span className={`ml-1.5 font-semibold tracking-wide ${darkMode ? 'text-white/85' : 'text-neutral-900'}`}>CLAibum</span>
           </div>
-          <span className="rounded-full bg-white/10 px-2 py-0.5 text-[9.5px] font-medium text-white/80">
+          <span
+            className={`rounded-full px-2 py-0.5 text-[9.5px] font-medium ${
+              darkMode ? 'bg-white/10 text-white/80' : 'bg-slate-900/8 text-neutral-800'
+            }`}
+          >
             {edition === 'christmas'
               ? lang === 'en' ? 'Christmas Snow' : '圣诞初雪 · 实时预览'
               : edition === 'spring'
@@ -1146,30 +1168,34 @@ export const SeasonalMiniPreview = memo(function SeasonalMiniPreview({
 
         {/* Mini CoverFlow Trio with real SeasonalCoverCap */}
         <div className="relative flex items-center justify-center gap-2 py-1">
-          <div className="relative h-[54px] w-[54px] -rotate-3 overflow-hidden rounded-[9px] border border-white/15 bg-gradient-to-br from-indigo-500/80 to-slate-900 opacity-70 shadow-md">
+          <div className="relative h-[54px] w-[54px] -rotate-3 overflow-hidden rounded-[9px] border border-white/25 bg-gradient-to-br from-indigo-500/85 to-slate-800 opacity-75 shadow-md">
             <SeasonalCoverCap edition={edition} accumulation={accumulation * 0.7} compact />
           </div>
-          <div className="relative z-10 h-[72px] w-[72px] overflow-hidden rounded-[12px] border border-white/30 bg-gradient-to-br from-sky-400 via-indigo-600 to-purple-900 shadow-[0_10px_22px_rgba(0,0,0,0.45)]">
+          <div className="relative z-10 h-[72px] w-[72px] overflow-hidden rounded-[12px] border border-white/40 bg-gradient-to-br from-sky-400 via-indigo-600 to-purple-900 shadow-[0_10px_22px_rgba(15,23,42,0.28)]">
             <div className="flex h-full w-full flex-col justify-end p-2">
               <div className="h-1.5 w-9 rounded-full bg-white/85" />
-              <div className="mt-1 h-1 w-6 rounded-full bg-white/45" />
+              <div className="mt-1 h-1 w-6 rounded-full bg-white/55" />
             </div>
             <SeasonalCoverCap edition={edition} accumulation={accumulation} compact />
           </div>
-          <div className="relative h-[54px] w-[54px] rotate-3 overflow-hidden rounded-[9px] border border-white/15 bg-gradient-to-br from-pink-400/80 to-indigo-950 opacity-70 shadow-md">
+          <div className="relative h-[54px] w-[54px] rotate-3 overflow-hidden rounded-[9px] border border-white/25 bg-gradient-to-br from-pink-400/85 to-indigo-900 opacity-75 shadow-md">
             <SeasonalCoverCap edition={edition} accumulation={accumulation * 0.7} compact />
           </div>
         </div>
 
         {/* Mini Floating Dock */}
-        <div className="relative mx-auto flex h-[18px] w-[78%] items-center justify-between overflow-hidden rounded-full border border-white/15 bg-white/10 px-3">
-          <div className="h-1.5 w-10 rounded-full bg-white/55" />
+        <div
+          className={`relative mx-auto flex h-[18px] w-[78%] items-center justify-between overflow-hidden rounded-full border px-3 ${
+            darkMode ? 'border-white/15 bg-white/10' : 'border-slate-900/12 bg-slate-900/[0.06]'
+          }`}
+        >
+          <div className={`h-1.5 w-10 rounded-full ${darkMode ? 'bg-white/55' : 'bg-slate-900/35'}`} />
           <div className="flex items-center gap-1.5">
-            <span className="h-1.5 w-1.5 rounded-full bg-white/60" />
-            <span className="h-2.5 w-2.5 rounded-full bg-white/90" />
-            <span className="h-1.5 w-1.5 rounded-full bg-white/60" />
+            <span className={`h-1.5 w-1.5 rounded-full ${darkMode ? 'bg-white/60' : 'bg-slate-900/45'}`} />
+            <span className={`h-2.5 w-2.5 rounded-full ${darkMode ? 'bg-white/90' : 'bg-slate-900/80'}`} />
+            <span className={`h-1.5 w-1.5 rounded-full ${darkMode ? 'bg-white/60' : 'bg-slate-900/45'}`} />
           </div>
-          <div className="h-1 w-10 rounded-full bg-violet-400/80" />
+          <div className={`h-1 w-10 rounded-full ${darkMode ? 'bg-violet-400/80' : 'bg-violet-600/85'}`} />
         </div>
 
         {/* Live mini snowfall / petal overlay canvas */}

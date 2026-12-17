@@ -7,6 +7,31 @@ import AVFoundation
         func check(_ condition: @autoclosure () -> Bool, _ name: String) {
             precondition(condition(), name); checks += 1; print("PASS: \(name)")
         }
+        let legacy = try JSONDecoder().decode(AudioFXConfig.self, from: Data(#"{"surroundMode":"9d"}"#.utf8))
+        check(legacy.surroundMode == "9d" && legacy.infinityPeriod == 7.2, "legacy mixes retain their mode")
+        var pulse = legacy
+        pulse.surroundMode = "infinity"
+        pulse.infinityReturnMode = "9d"
+        pulse.infinityPeriod = 4
+        pulse.autoLoudness = false
+        pulse.clamp()
+        let reloaded = try JSONDecoder().decode(AudioFXConfig.self, from: JSONEncoder().encode(pulse))
+        check(reloaded == pulse && reloaded.needsOnlineNativeDSP, "Infinity settings and previous mode persist")
+        let orbit = renderPulse(pulse, frequency: 1200)
+        check(orbit.right > orbit.left * 6, "Infinity first pass favors the right ear")
+        check(orbit.returnLeft > orbit.returnRight * 6, "Infinity second pass favors the left ear")
+        let bass = renderPulse(pulse, frequency: 55)
+        pulse.infinityPulse = 0
+        let flatBass = renderPulse(pulse, frequency: 55)
+        check(bass.contrast > flatBass.contrast * 1.6, "Infinity pulse adds measurable bass contrast")
+        pulse.infinityPeriod = -1
+        pulse.infinityReturnMode = "infinity"
+        pulse.infinityStrength = .nan
+        pulse.infinityPulse = 5
+        pulse.clamp()
+        check(pulse.infinityPeriod == 4 && pulse.infinityPulse == 1 && pulse.infinityStrength.isFinite
+            && pulse.infinityReturnMode == "off", "invalid Infinity parameters are bounded")
+
         var q = QueueState(ids: ["a", "a", "b"])
         check(q.advance() == "a" && q.index == 1, "duplicate queue occurrence advances")
         check(q.advance() == "b" && q.index == 2, "duplicate queue does not loop")
@@ -249,5 +274,39 @@ import AVFoundation
         check(abs(back.0) + abs(back.1) < 3, "particles spring back home once the pointer leaves")
 
         print("\(checks) regression checks passed")
+    }
+
+    // Send identical tones to both ears in small blocks. Compare equal-duration
+    // windows at each lateral pass and the rear of the orbit.
+    private static func renderPulse(_ fx: AudioFXConfig, frequency: Double)
+        -> (left: Double, right: Double, returnLeft: Double, returnRight: Double, contrast: Double) {
+        let format = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 2)!
+        let n = Int(fx.infinityPeriod * format.sampleRate)
+        let dsp = TapDSPProcessor()
+        dsp.prepare(format: format.streamDescription.pointee)
+        let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n))!
+        pcm.frameLength = pcm.frameCapacity
+        let channels = pcm.floatChannelData!
+        for i in 0..<n {
+            let tone = 0.08 * Float(sin(2 * Double.pi * frequency * Double(i) / format.sampleRate))
+            channels[0][i] = tone
+            channels[1][i] = tone
+        }
+        for i in stride(from: 0, to: n, by: 512) {
+            dsp.processFrames(left: channels[0] + i, right: channels[1] + i, stride: 1,
+                              frameCount: min(512, n - i), config: fx)
+        }
+        func energy(_ channel: Int, _ center: Int) -> Double {
+            var sum = 0.0
+            for i in (center - 1200)..<(center + 1200) {
+                let x = Double(channels[channel][i])
+                sum += x * x
+            }
+            return sum
+        }
+        let left = energy(0, n / 4)
+        let right = energy(1, n / 4)
+        let rear = energy(0, n / 2) + energy(1, n / 2)
+        return (left, right, energy(0, n * 3 / 4), energy(1, n * 3 / 4), (left + right) / rear)
     }
 }

@@ -428,7 +428,11 @@ export const SpotlightTour = memo(function SpotlightTour({
         onClick={completeAndClose}
         className="fixed inset-0 cursor-pointer"
         style={{
-          backgroundColor: targetRect ? 'transparent' : 'rgba(6, 8, 16, 0.58)',
+          backgroundColor: targetRect
+            ? 'transparent'
+            : darkMode
+              ? 'rgba(6, 8, 16, 0.58)'
+              : 'rgba(15, 23, 42, 0.28)',
         }}
       />
 
@@ -444,8 +448,9 @@ export const SpotlightTour = memo(function SpotlightTour({
             height: targetRect.height,
             borderRadius: highlightRadius,
             border: '2px solid #0a84ff',
-            boxShadow:
-              '0 0 0 9999px rgba(6, 8, 16, 0.58), 0 0 0 3px rgba(10, 132, 255, 0.28), 0 0 24px rgba(10, 132, 255, 0.45)',
+            boxShadow: darkMode
+              ? '0 0 0 9999px rgba(6, 8, 16, 0.58), 0 0 0 3px rgba(10, 132, 255, 0.28), 0 0 24px rgba(10, 132, 255, 0.45)'
+              : '0 0 0 9999px rgba(15, 23, 42, 0.28), 0 0 0 3px rgba(10, 132, 255, 0.26), 0 0 24px rgba(10, 132, 255, 0.35)',
           }}
         />
       )}

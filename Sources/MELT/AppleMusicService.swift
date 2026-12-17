@@ -441,6 +441,9 @@ private struct ITLibrarySnapshot: Sendable {
 
         if let localURL = itLocalURLs[song.id] {
             let item = AVPlayerItem(url: localURL)
+            let fx = SoundLabEngine.shared.fxConfig
+            item.audioTimePitchAlgorithm = fx.preservePitch ? .timeDomain : .varispeed
+            SoundLabDSP.shared.attach(to: item)
             if avPlayer == nil { avPlayer = AVPlayer() }
             avPlayer?.volume = Float(volume)
             avPlayer?.replaceCurrentItem(with: item)
@@ -458,7 +461,7 @@ private struct ITLibrarySnapshot: Sendable {
                 }
             }
             avPlayer?.automaticallyWaitsToMinimizeStalling = false
-            avPlayer?.playImmediately(atRate: 1)
+            avPlayer?.playImmediately(atRate: Float(fx.playbackRate))
             playing = true
             startPoller(mode: .avPlayer)
             return
@@ -743,6 +746,17 @@ private struct ITLibrarySnapshot: Sendable {
     func setVolume(_ value: Double) {
         volume = min(1, max(0, value))
         avPlayer?.volume = Float(volume)
+    }
+
+    func applyAudioFX(_ config: AudioFXConfig) {
+        guard let av = avPlayer else { return }
+        av.currentItem?.audioTimePitchAlgorithm = config.preservePitch ? .timeDomain : .varispeed
+        if let item = av.currentItem, item.audioMix == nil {
+            SoundLabDSP.shared.attach(to: item)
+        }
+        if active && playing && !pausedByUser {
+            av.rate = Float(config.playbackRate)
+        }
     }
 
     private enum PollMode { case avPlayer, musicKit, musicApp }

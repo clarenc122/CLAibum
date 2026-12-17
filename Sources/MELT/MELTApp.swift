@@ -25,7 +25,7 @@ final class MELTSingleInstanceDelegate: NSObject, NSApplicationDelegate {
 /// receives this same content box through its viewport, so AppKit constraints
 /// and the responsive layout engine can never disagree about the minimum.
 enum WindowSizePolicy {
-    static let minimumContentSize = NSSize(width: 960, height: 700)
+    static let minimumContentSize = NSSize(width: 960, height: 640)
     static let preferredContentSize = NSSize(width: 1440, height: 900)
 }
 

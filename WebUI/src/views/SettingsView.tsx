@@ -6,7 +6,7 @@ import {
   PlayIcon,
   SparklesIcon,
 } from '@hugeicons/core-free-icons'
-import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 
 import type { ParticleStyle } from '@/components/AmbientParticles'
 import { SeasonalMiniPreview } from '@/components/SeasonalOverlay'
@@ -52,10 +52,14 @@ export type StartupPageKey = 'home' | 'library' | 'vinyl' | 'services'
 export type DefaultHomeViewMode = 'coverflow' | 'grid'
 export type UpdateChannel = 'stable' | 'beta'
 export type BgPresetId = 'none' | 'custom' | 'nebula' | 'aurora' | 'sakura' | 'obsidian' | 'sunset'
-export type Vinyl3DStyleId = 'arcane' | 'cyber' | 'sakura' | 'solar' | 'classic'
-export type IgnitionModeId = 'full' | 'lite' | 'logoOnly' | 'direct'
+export type Vinyl3DStyleId = 'arcane' | 'cyber' | 'sakura' | 'solar' | 'emerald' | 'classic' | 'custom'
+export type Vinyl3DFormId = 'vinyl' | 'armillary' | 'lotus' | 'prism' | 'vortex' | 'chrono'
+export type Vinyl3DParticleFormId = 'stardust' | 'galaxy' | 'flow' | 'cosmos' | 'supernova' | 'vortex' | 'aurora'
+export type Vinyl3DSpectrumStyleId = 'bars' | 'wave' | 'orbs' | 'off'
+export type IgnitionModeId = 'odyssey' | 'full' | 'lite' | 'logoOnly' | 'direct'
 export type IgnitionSpeedId = 'fast' | 'standard' | 'cinematic'
 export type IgnitionThemeId = 'orbital' | 'amethyst' | 'sakura' | 'solar' | 'emerald'
+export type IgnitionStyleId = 'grandOdyssey' | 'orbital' | 'liquidGlass' | 'acousticWave' | 'eclipseHalo'
 export type LegacyPerfMode = 'auto' | 'simplified' | 'full'
 
 export type SettingsCategoryId =
@@ -339,7 +343,7 @@ function AppleGroup({
       {(title || action) && (
         <div className="mb-1.5 flex items-center justify-between gap-3 px-3">
           {title ? (
-            <h3 className="text-[12px] font-semibold tracking-wide opacity-55">{title}</h3>
+            <h3 className={`text-[12px] font-semibold tracking-wide ${darkMode ? 'opacity-55' : 'text-neutral-700'}`}>{title}</h3>
           ) : (
             <span />
           )}
@@ -350,14 +354,14 @@ function AppleGroup({
         className={`rounded-[16px] border px-4 py-1 ${
           darkMode
             ? 'border-white/[0.09] bg-white/[0.04]'
-            : 'border-black/[0.07] bg-white/85 shadow-[0_1px_3px_rgba(15,23,42,0.05)]'
+            : 'border-slate-900/[0.08] bg-white/90 shadow-[0_1px_4px_rgba(15,23,42,0.06)]'
         }`}
       >
-        <div className={`divide-y ${darkMode ? 'divide-white/[0.065]' : 'divide-black/[0.06]'}`}>
+        <div className={`divide-y ${darkMode ? 'divide-white/[0.065]' : 'divide-slate-900/[0.07]'}`}>
           {children}
         </div>
       </div>
-      {footer && <p className="mt-1.5 px-3 text-[11.5px] leading-relaxed opacity-48">{footer}</p>}
+      {footer && <p className={`mt-1.5 px-3 text-[11.5px] leading-relaxed ${darkMode ? 'opacity-48' : 'text-neutral-600'}`}>{footer}</p>}
     </div>
   )
 }
@@ -376,7 +380,7 @@ function AppleRow({
       <div className="min-w-0 flex-1">
         <p className="text-[13.5px] font-medium leading-snug">{title}</p>
         {description && (
-          <p className="mt-0.5 text-[11.5px] leading-snug opacity-52">{description}</p>
+          <p className="mt-0.5 text-[11.5px] leading-snug opacity-72 dark:opacity-55">{description}</p>
         )}
       </div>
       <div className="shrink-0">{children}</div>
@@ -632,12 +636,28 @@ export type SettingsViewProps = {
   onToggleWinterElement: (key: keyof WinterSceneElements) => void
   onResetSeasonalSettings: () => void
   vinyl3DStyle: Vinyl3DStyleId
+  vinyl3DForm: Vinyl3DFormId
+  vinyl3DParticleForm: Vinyl3DParticleFormId
+  vinyl3DSpectrumStyle: Vinyl3DSpectrumStyleId
+  vinyl3DRingCount: number
+  vinyl3DShardCount: number
+  vinyl3DCustomPrimary: string
+  vinyl3DCustomSecondary: string
+  vinyl3DCustomAccent: string
   vinyl3DScale: number
   vinyl3DSpinSpeed: number
   vinyl3DParticles: boolean
   vinyl3DShowRings: boolean
   vinyl3DGlow: number
   onVinyl3DStyleChange: (style: Vinyl3DStyleId) => void
+  onVinyl3DFormChange: (form: Vinyl3DFormId) => void
+  onVinyl3DParticleFormChange: (form: Vinyl3DParticleFormId) => void
+  onVinyl3DSpectrumStyleChange: (spec: Vinyl3DSpectrumStyleId) => void
+  onVinyl3DRingCountChange: (count: number) => void
+  onVinyl3DShardCountChange: (count: number) => void
+  onVinyl3DCustomPrimaryChange: (hex: string) => void
+  onVinyl3DCustomSecondaryChange: (hex: string) => void
+  onVinyl3DCustomAccentChange: (hex: string) => void
   onVinyl3DScaleChange: (scale: number) => void
   onVinyl3DSpinSpeedChange: (spd: number) => void
   onVinyl3DParticlesChange: (v: boolean) => void
@@ -647,12 +667,14 @@ export type SettingsViewProps = {
   ignitionMode: IgnitionModeId
   ignitionSpeed: IgnitionSpeedId
   ignitionTheme: IgnitionThemeId
+  ignitionStyle: IgnitionStyleId
   ignitionSpotlight: number
   ignitionParticles: number
   ignitionVolume: number
   onIgnitionModeChange: (mode: IgnitionModeId) => void
   onIgnitionSpeedChange: (spd: IgnitionSpeedId) => void
   onIgnitionThemeChange: (theme: IgnitionThemeId) => void
+  onIgnitionStyleChange: (style: IgnitionStyleId) => void
   onIgnitionSpotlightChange: (pct: number) => void
   onIgnitionParticlesChange: (pct: number) => void
   onIgnitionVolumeChange: (pct: number) => void
@@ -784,12 +806,28 @@ export const SettingsView = memo(function SettingsView({
   onToggleWinterElement,
   onResetSeasonalSettings,
   vinyl3DStyle,
+  vinyl3DForm,
+  vinyl3DParticleForm,
+  vinyl3DSpectrumStyle,
+  vinyl3DRingCount,
+  vinyl3DShardCount,
+  vinyl3DCustomPrimary,
+  vinyl3DCustomSecondary,
+  vinyl3DCustomAccent,
   vinyl3DScale,
   vinyl3DSpinSpeed,
   vinyl3DParticles,
   vinyl3DShowRings,
   vinyl3DGlow,
   onVinyl3DStyleChange,
+  onVinyl3DFormChange,
+  onVinyl3DParticleFormChange,
+  onVinyl3DSpectrumStyleChange,
+  onVinyl3DRingCountChange,
+  onVinyl3DShardCountChange,
+  onVinyl3DCustomPrimaryChange,
+  onVinyl3DCustomSecondaryChange,
+  onVinyl3DCustomAccentChange,
   onVinyl3DScaleChange,
   onVinyl3DSpinSpeedChange,
   onVinyl3DParticlesChange,
@@ -799,12 +837,14 @@ export const SettingsView = memo(function SettingsView({
   ignitionMode,
   ignitionSpeed,
   ignitionTheme,
+  ignitionStyle,
   ignitionSpotlight,
   ignitionParticles,
   ignitionVolume,
   onIgnitionModeChange,
   onIgnitionSpeedChange,
   onIgnitionThemeChange,
+  onIgnitionStyleChange,
   onIgnitionSpotlightChange,
   onIgnitionParticlesChange,
   onIgnitionVolumeChange,
@@ -975,6 +1015,182 @@ export const SettingsView = memo(function SettingsView({
 
   const isNarrow = adaptive.mode === 'minimum'
 
+  const catNavRef = useRef<HTMLElement | null>(null)
+  const [canScrollTabsLeft, setCanScrollTabsLeft] = useState(false)
+  const [canScrollTabsRight, setCanScrollTabsRight] = useState(false)
+  const [isDraggingTabs, setIsDraggingTabs] = useState(false)
+  const tabDragRef = useRef({
+    active: false,
+    dragged: false,
+    pointerId: -1,
+    startX: 0,
+    startScrollLeft: 0,
+    lastX: 0,
+    lastAt: 0,
+    velocity: 0,
+    suppressClickUntil: 0,
+    inertiaRaf: 0,
+  })
+
+  const updateTabScrollEdges = useCallback(() => {
+    const el = catNavRef.current
+    if (!el || !isNarrow) {
+      setCanScrollTabsLeft(false)
+      setCanScrollTabsRight(false)
+      return
+    }
+    setCanScrollTabsLeft(el.scrollLeft > 2)
+    setCanScrollTabsRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 2)
+  }, [isNarrow])
+
+  useEffect(() => {
+    const el = catNavRef.current
+    if (!isNarrow || !el) {
+      setCanScrollTabsLeft(false)
+      setCanScrollTabsRight(false)
+      setIsDraggingTabs(false)
+      postNative({ type: 'setHScrollHover', active: false })
+      return
+    }
+
+    updateTabScrollEdges()
+    const onScroll = () => updateTabScrollEdges()
+    const onWheel = (e: WheelEvent) => {
+      if (tabDragRef.current.inertiaRaf) {
+        cancelAnimationFrame(tabDragRef.current.inertiaRaf)
+        tabDragRef.current.inertiaRaf = 0
+      }
+      if (el.scrollWidth <= el.clientWidth + 1) return
+      // Two-finger horizontal trackpad scroll: let native macOS inertia scroll smoothly.
+      if (Math.abs(e.deltaX) > 0.5) {
+        e.stopPropagation()
+        return
+      }
+      // Single-axis vertical mouse wheel / vertical two-finger swipe over the bar: pan horizontally.
+      if (Math.abs(e.deltaY) > 0.5) {
+        el.scrollLeft += e.deltaY
+        e.preventDefault()
+        e.stopPropagation()
+      }
+    }
+
+    el.addEventListener('scroll', onScroll, { passive: true })
+    el.addEventListener('wheel', onWheel, { passive: false })
+
+    let ro: ResizeObserver | null = null
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => updateTabScrollEdges())
+      ro.observe(el)
+    }
+
+    return () => {
+      el.removeEventListener('scroll', onScroll)
+      el.removeEventListener('wheel', onWheel)
+      ro?.disconnect()
+      if (tabDragRef.current.inertiaRaf) {
+        cancelAnimationFrame(tabDragRef.current.inertiaRaf)
+        tabDragRef.current.inertiaRaf = 0
+      }
+      postNative({ type: 'setHScrollHover', active: false })
+    }
+  }, [isNarrow, filteredCategories.length, lang, updateTabScrollEdges])
+
+  const handleTabsPointerDown = useCallback(
+    (e: ReactPointerEvent<HTMLElement>) => {
+      if (!isNarrow || e.button !== 0) return
+      const el = catNavRef.current
+      if (!el || el.scrollWidth <= el.clientWidth + 1) return
+      const d = tabDragRef.current
+      if (d.inertiaRaf) {
+        cancelAnimationFrame(d.inertiaRaf)
+        d.inertiaRaf = 0
+      }
+      d.active = true
+      d.dragged = false
+      d.pointerId = e.pointerId
+      d.startX = e.clientX
+      d.startScrollLeft = el.scrollLeft
+      d.lastX = e.clientX
+      d.lastAt = performance.now()
+      d.velocity = 0
+    },
+    [isNarrow],
+  )
+
+  const handleTabsPointerMove = useCallback(
+    (e: ReactPointerEvent<HTMLElement>) => {
+      const d = tabDragRef.current
+      if (!isNarrow || !d.active || d.pointerId !== e.pointerId) return
+      const el = catNavRef.current
+      if (!el) return
+      const dx = e.clientX - d.startX
+      if (!d.dragged && Math.abs(dx) >= 5) {
+        d.dragged = true
+        setIsDraggingTabs(true)
+        try {
+          el.setPointerCapture(e.pointerId)
+        } catch {
+          // ignore if capture is unavailable
+        }
+      }
+      if (d.dragged) {
+        el.scrollLeft = d.startScrollLeft - dx
+        const now = performance.now()
+        const dt = Math.max(4, now - d.lastAt)
+        const instVel = (d.lastX - e.clientX) / dt
+        d.velocity = d.velocity * 0.55 + instVel * 0.45
+        d.lastX = e.clientX
+        d.lastAt = now
+        e.preventDefault()
+      }
+    },
+    [isNarrow],
+  )
+
+  const handleTabsPointerUp = useCallback(
+    (e: ReactPointerEvent<HTMLElement>) => {
+      const d = tabDragRef.current
+      if (!d.active || d.pointerId !== e.pointerId) return
+      const el = catNavRef.current
+      const wasDragged = d.dragged
+      d.active = false
+      d.dragged = false
+      d.pointerId = -1
+      if (wasDragged) {
+        d.suppressClickUntil = performance.now() + 260
+        setIsDraggingTabs(false)
+        if (el) {
+          try {
+            if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId)
+          } catch {
+            // ignore
+          }
+          let v = d.velocity
+          if (Math.abs(v) > 0.08) {
+            const step = () => {
+              const prev = el.scrollLeft
+              el.scrollLeft += v * 16
+              v *= 0.92
+              if (Math.abs(v) > 0.03 && Math.abs(el.scrollLeft - prev) > 0.1) {
+                d.inertiaRaf = requestAnimationFrame(step)
+              } else {
+                d.inertiaRaf = 0
+              }
+            }
+            d.inertiaRaf = requestAnimationFrame(step)
+          }
+        }
+      }
+    },
+    [],
+  )
+
+  const scrollTabsBy = useCallback((delta: number) => {
+    const el = catNavRef.current
+    if (!el) return
+    el.scrollBy({ left: delta, behavior: 'smooth' })
+  }, [])
+
   const shortcutsList = useMemo(
     () => [
       { keys: 'Space', label: t(lang, '播放 / 暂停当前曲目', 'Play / Pause') },
@@ -1000,15 +1216,15 @@ export const SettingsView = memo(function SettingsView({
         } ${
           darkMode
             ? 'border-white/[0.11] bg-[#0b0d1a]/78 shadow-[0_24px_64px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.08)]'
-            : 'border-black/[0.08] bg-white/70 shadow-[0_20px_50px_rgba(15,23,42,0.10),inset_0_1px_0_rgba(255,255,255,0.85)]'
+            : 'border-slate-900/10 bg-white/84 text-neutral-950 shadow-[0_20px_50px_rgba(15,23,42,0.10),inset_0_1px_0_rgba(255,255,255,0.92)]'
         }`}
       >
         {/* Left Apple Settings Sidebar */}
         <aside
-          className={`flex shrink-0 flex-col gap-2.5 overflow-y-auto p-3 ${
+          className={`flex min-w-0 shrink-0 flex-col gap-2.5 p-3 ${
             isNarrow
-              ? `border-b ${darkMode ? 'border-white/[0.07]' : 'border-black/[0.06]'}`
-              : `w-[238px] border-r ${darkMode ? 'border-white/[0.07] bg-white/[0.02]' : 'border-black/[0.06] bg-black/[0.02]'}`
+              ? `overflow-hidden border-b ${darkMode ? 'border-white/[0.07]' : 'border-black/[0.06]'}`
+              : `w-[238px] overflow-y-auto border-r ${darkMode ? 'border-white/[0.07] bg-white/[0.02]' : 'border-black/[0.06] bg-black/[0.02]'}`
           }`}
         >
           {/* Apple-style Sidebar Search Field */}
@@ -1070,56 +1286,136 @@ export const SettingsView = memo(function SettingsView({
           )}
 
           {/* Category List */}
-          <nav
-            aria-label={t(lang, '设置分类', 'Settings Categories')}
-            className={isNarrow ? 'flex gap-1.5 overflow-x-auto pb-0.5' : 'flex flex-col gap-0.5'}
-          >
-            {filteredCategories.map((cat, idx) => {
-              const prevGroup = idx > 0 ? filteredCategories[idx - 1].group : cat.group
-              const showDivider = !isNarrow && idx > 0 && cat.group !== prevGroup
-              const selected = activeCategory === cat.id
-              return (
-                <div key={cat.id} className={isNarrow ? 'shrink-0' : undefined}>
-                  {showDivider && (
-                    <div
-                      className={`my-1.5 mx-2 h-px ${darkMode ? 'bg-white/[0.07]' : 'bg-black/[0.07]'}`}
-                    />
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setActiveCategory(cat.id)}
-                    style={
-                      selected
-                        ? {
-                            backgroundColor: darkMode ? `${accent.hex}36` : `${accent.hex}22`,
-                          }
-                        : undefined
-                    }
-                    className={`flex w-full cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-1.5 text-[13px] font-medium transition-colors outline-none ${
-                      selected
-                        ? darkMode
-                          ? 'text-white'
-                          : 'text-neutral-950'
-                        : darkMode
-                          ? 'text-white/75 hover:bg-white/[0.055] hover:text-white'
-                          : 'text-neutral-700 hover:bg-black/[0.045] hover:text-neutral-950'
-                    }`}
-                  >
-                    <AppleBadgeIcon category={cat.id} size="sm" />
-                    <span className="truncate">{cat.label}</span>
-                    {cat.id === 'updates' && updateState.status === 'available' && (
-                      <span className="ml-auto inline-flex size-2 shrink-0 rounded-full bg-rose-500" />
-                    )}
-                  </button>
-                </div>
-              )
-            })}
-            {filteredCategories.length === 0 && (
-              <p className="px-2 py-4 text-center text-[12px] opacity-45">
-                {t(lang, '未找到匹配设置项', 'No matching settings')}
-              </p>
+          <div className={isNarrow ? 'relative flex min-w-0 items-center' : 'flex flex-col'}>
+            {isNarrow && canScrollTabsLeft && (
+              <div
+                className={`pointer-events-none absolute inset-y-0 left-0 z-10 flex items-center pr-4 pl-0.5 ${
+                  darkMode
+                    ? 'bg-gradient-to-r from-[#0b0d1a] via-[#0b0d1a]/88 to-transparent'
+                    : 'bg-gradient-to-r from-white via-white/90 to-transparent'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => scrollTabsBy(-180)}
+                  aria-label={t(lang, '向左滚动分类', 'Scroll categories left')}
+                  className={`pointer-events-auto flex size-6 cursor-pointer items-center justify-center rounded-full border backdrop-blur-md transition-all active:scale-90 ${
+                    darkMode
+                      ? 'border-white/15 bg-white/10 text-white/85 hover:bg-white/20 hover:text-white'
+                      : 'border-black/10 bg-black/[0.06] text-neutral-800 hover:bg-black/12'
+                  }`}
+                >
+                  <svg viewBox="0 0 16 16" fill="none" className="size-3.5" aria-hidden>
+                    <path d="M10 3.5 5.5 8l4.5 4.5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </button>
+              </div>
             )}
-          </nav>
+            <nav
+              ref={catNavRef}
+              data-hscroll={isNarrow ? 'true' : undefined}
+              aria-label={t(lang, '设置分类', 'Settings Categories')}
+              onPointerEnter={isNarrow ? () => postNative({ type: 'setHScrollHover', active: true }) : undefined}
+              onPointerLeave={isNarrow ? () => postNative({ type: 'setHScrollHover', active: false }) : undefined}
+              onPointerDown={handleTabsPointerDown}
+              onPointerMove={handleTabsPointerMove}
+              onPointerUp={handleTabsPointerUp}
+              onPointerCancel={handleTabsPointerUp}
+              className={
+                isNarrow
+                  ? `flex w-full min-w-0 select-none gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
+                      isDraggingTabs ? 'cursor-grabbing' : 'cursor-grab'
+                    }`
+                  : 'flex flex-col gap-0.5'
+              }
+            >
+              {filteredCategories.map((cat, idx) => {
+                const prevGroup = idx > 0 ? filteredCategories[idx - 1].group : cat.group
+                const showDivider = !isNarrow && idx > 0 && cat.group !== prevGroup
+                const selected = activeCategory === cat.id
+                return (
+                  <div key={cat.id} className={isNarrow ? 'shrink-0' : undefined}>
+                    {showDivider && (
+                      <div
+                        className={`my-1.5 mx-2 h-px ${darkMode ? 'bg-white/[0.07]' : 'bg-black/[0.07]'}`}
+                      />
+                    )}
+                    <button
+                      type="button"
+                      draggable={false}
+                      onClick={(e) => {
+                        if (performance.now() < tabDragRef.current.suppressClickUntil) {
+                          e.preventDefault()
+                          return
+                        }
+                        setActiveCategory(cat.id)
+                        if (isNarrow) {
+                          e.currentTarget.scrollIntoView({
+                            behavior: 'smooth',
+                            block: 'nearest',
+                            inline: 'nearest',
+                          })
+                        }
+                      }}
+                      style={
+                        selected
+                          ? {
+                              backgroundColor: darkMode ? `${accent.hex}36` : `${accent.hex}22`,
+                            }
+                          : undefined
+                      }
+                      className={`flex w-full items-center gap-2.5 rounded-[9px] px-2.5 py-1.5 text-[13px] font-medium transition-colors outline-none ${
+                        isDraggingTabs ? 'cursor-grabbing' : 'cursor-pointer'
+                      } ${
+                        selected
+                          ? darkMode
+                            ? 'text-white'
+                            : 'text-neutral-950'
+                          : darkMode
+                            ? 'text-white/75 hover:bg-white/[0.055] hover:text-white'
+                            : 'text-neutral-700 hover:bg-black/[0.045] hover:text-neutral-950'
+                      }`}
+                    >
+                      <AppleBadgeIcon category={cat.id} size="sm" />
+                      <span className="truncate">{cat.label}</span>
+                      {cat.id === 'updates' && updateState.status === 'available' && (
+                        <span className="ml-auto inline-flex size-2 shrink-0 rounded-full bg-rose-500" />
+                      )}
+                    </button>
+                  </div>
+                )
+              })}
+              {filteredCategories.length === 0 && (
+                <p className="px-2 py-4 text-center text-[12px] opacity-45">
+                  {t(lang, '未找到匹配设置项', 'No matching settings')}
+                </p>
+              )}
+            </nav>
+            {isNarrow && canScrollTabsRight && (
+              <div
+                className={`pointer-events-none absolute inset-y-0 right-0 z-10 flex items-center pr-0.5 pl-4 ${
+                  darkMode
+                    ? 'bg-gradient-to-l from-[#0b0d1a] via-[#0b0d1a]/88 to-transparent'
+                    : 'bg-gradient-to-l from-white via-white/90 to-transparent'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => scrollTabsBy(180)}
+                  aria-label={t(lang, '向右滚动分类', 'Scroll categories right')}
+                  className={`pointer-events-auto flex size-6 cursor-pointer items-center justify-center rounded-full border backdrop-blur-md transition-all active:scale-90 ${
+                    darkMode
+                      ? 'border-white/15 bg-white/10 text-white/85 hover:bg-white/20 hover:text-white'
+                      : 'border-black/10 bg-black/[0.06] text-neutral-800 hover:bg-black/12'
+                  }`}
+                >
+                  <svg viewBox="0 0 16 16" fill="none" className="size-3.5" aria-hidden>
+                    <path d="M6 3.5 10.5 8 6 12.5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </button>
+              </div>
+            )}
+          </div>
         </aside>
 
         {/* Right Detail Pane */}
@@ -1321,8 +1617,14 @@ export const SettingsView = memo(function SettingsView({
                       })}
                     </div>
                     {hasCustomBg && (
-                      <div className="mt-2.5 flex items-center justify-between rounded-[11px] border border-emerald-400/25 bg-emerald-500/10 px-3 py-2 text-[12px]">
-                        <span className="font-medium text-emerald-300">
+                      <div
+                        className={`mt-2.5 flex items-center justify-between rounded-[11px] border px-3 py-2 text-[12px] ${
+                          darkMode
+                            ? 'border-emerald-400/25 bg-emerald-500/10'
+                            : 'border-emerald-600/25 bg-emerald-500/10'
+                        }`}
+                      >
+                        <span className={`font-medium ${darkMode ? 'text-emerald-300' : 'text-emerald-800'}`}>
                           {t(lang, '已加载本地自定义壁纸', 'Custom local wallpaper active')}
                         </span>
                         <button
@@ -1817,11 +2119,11 @@ export const SettingsView = memo(function SettingsView({
                 {/* Spatial Particle FX */}
                 <AppleGroup
                   darkMode={darkMode}
-                  title={t(lang, '动态空间粒子特效', 'Ambient Particle Effects')}
+                  title={t(lang, '动态空间天幕与粒子宇宙', 'Monumental Spatial Worlds & GPU Particles')}
                   footer={t(
                     lang,
-                    'Retina 60fps 景深光学流体粒子引擎：支持三层空间景深视差、卷曲流场飘动、鼠标微风交互与音乐律动光辉。',
-                    'Retina 60fps optical depth-of-field fluid particle engine with 3-plane parallax, curl flow, cursor breeze, and audio-reactive bloom.',
+                    'WebGL2 双通道 GPU 体积光影引擎：全屏光线步进星云/极光/圣光天幕 + 4,500 颗 3D 透视 GPU 粒子云，支持广角镜头鼠标视差与音乐深空律动。',
+                    'Dual-pass WebGL2 GPU volumetric world shader + 4,500 3D perspective GPU particles with panoramic cursor parallax and audio-reactive resonance.',
                   )}
                 >
                   <div className="py-3">
@@ -1843,8 +2145,8 @@ export const SettingsView = memo(function SettingsView({
                         },
                         {
                           id: 'starlight',
-                          zh: '星尘流光',
-                          en: 'Starlight',
+                          zh: '苍穹星海',
+                          en: 'Cosmos',
                           grad: darkMode
                             ? 'radial-gradient(circle at 50% 35%, rgba(167,139,250,0.34), rgba(56,189,248,0.12) 55%, transparent 78%)'
                             : 'radial-gradient(circle at 50% 35%, rgba(124,58,237,0.22), rgba(56,189,248,0.10) 55%, transparent 78%)',
@@ -1858,8 +2160,8 @@ export const SettingsView = memo(function SettingsView({
                         },
                         {
                           id: 'sakura',
-                          zh: '飘落樱瓣',
-                          en: 'Sakura',
+                          zh: '浮世樱谷',
+                          en: 'Sakura Valley',
                           grad: darkMode
                             ? 'radial-gradient(circle at 50% 35%, rgba(251,182,206,0.34), rgba(244,114,182,0.12) 58%, transparent 78%)'
                             : 'radial-gradient(circle at 50% 35%, rgba(244,114,182,0.24), rgba(251,182,206,0.12) 58%, transparent 78%)',
@@ -1876,8 +2178,8 @@ export const SettingsView = memo(function SettingsView({
                         },
                         {
                           id: 'prism',
-                          zh: '浮空棱晶',
-                          en: 'Prism',
+                          zh: '圣殿棱晶',
+                          en: 'Prism Vault',
                           grad: darkMode
                             ? 'radial-gradient(circle at 50% 35%, rgba(96,165,250,0.32), rgba(192,132,252,0.14) 58%, transparent 78%)'
                             : 'radial-gradient(circle at 50% 35%, rgba(59,130,246,0.22), rgba(168,85,247,0.12) 58%, transparent 78%)',
@@ -1890,8 +2192,8 @@ export const SettingsView = memo(function SettingsView({
                         },
                         {
                           id: 'aurora',
-                          zh: '极光雾霭',
-                          en: 'Aurora',
+                          zh: '冰穹极光',
+                          en: 'Polar Aurora',
                           grad: darkMode
                             ? 'radial-gradient(circle at 50% 35%, rgba(52,211,153,0.34), rgba(56,189,248,0.16) 58%, transparent 78%)'
                             : 'radial-gradient(circle at 50% 35%, rgba(16,185,129,0.24), rgba(14,165,233,0.14) 58%, transparent 78%)',
@@ -1904,8 +2206,8 @@ export const SettingsView = memo(function SettingsView({
                         },
                         {
                           id: 'sparks',
-                          zh: '音律火花',
-                          en: 'Sparks',
+                          zh: '熔星火穹',
+                          en: 'Solar Corona',
                           grad: darkMode
                             ? 'radial-gradient(circle at 50% 35%, rgba(251,146,60,0.36), rgba(244,63,94,0.14) 58%, transparent 78%)'
                             : 'radial-gradient(circle at 50% 35%, rgba(249,115,22,0.24), rgba(244,63,94,0.12) 58%, transparent 78%)',
@@ -2020,14 +2322,195 @@ export const SettingsView = memo(function SettingsView({
                     'Changes sync live to the native SceneKit 3D Vinyl Room and can also be tweaked inside the room.',
                   )}
                 >
+                  {/* 1. 3D Resonator Morphology (6 Distinct 3D Sculptural Forms) */}
                   <div className="py-3">
-                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="text-[13px] font-medium">{t(lang, '3D 唱片形态', '3D Resonator Form')}</span>
+                      <span className="text-[11.5px] opacity-65">{t(lang, '6 种立体几何形态', '6 Sculptural Forms')}</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                      {([
+                        { id: 'vinyl', zh: '星阵唱盘', en: 'Arcane Disc', subZh: '经典双层魔法星阵', subEn: 'Classic rune platter' },
+                        { id: 'armillary', zh: '天体浑天仪', en: 'Armillary', subZh: '四轴立体星象环笼', subEn: '4-axis celestial cage' },
+                        { id: 'lotus', zh: '晶莲光瓣', en: 'Crystal Lotus', subZh: '24 瓣律动折射晶莲', subEn: '24-petal prism bloom' },
+                        { id: 'prism', zh: '棱镜浮岛', en: 'Prism Crown', subZh: '18 座悬浮晶石方尖碑', subEn: '18 levitating obelisks' },
+                        { id: 'vortex', zh: '黑洞吸积盘', en: 'Event Horizon', subZh: '引力透镜与极轴光束', subEn: 'Warped accretion halo' },
+                        { id: 'chrono', zh: '时空星轮', en: 'Chrono Wheel', subZh: '三层陀飞轮机械星齿', subEn: '3-tier tourbillon gears' },
+                      ] as const).map((form) => {
+                        const selected = vinyl3DForm === form.id
+                        return (
+                          <button
+                            key={form.id}
+                            type="button"
+                            onClick={() => onVinyl3DFormChange(form.id)}
+                            style={
+                              selected
+                                ? {
+                                    borderColor: `${accent.hex}b3`,
+                                    backgroundColor: darkMode ? `${accent.hex}22` : `${accent.hex}14`,
+                                    boxShadow: `0 0 0 1px ${accent.hex}66`,
+                                  }
+                                : undefined
+                            }
+                            className={`flex cursor-pointer items-center gap-2.5 rounded-[13px] border px-3 py-2.5 text-left transition-all hover:scale-[1.015] ${
+                              selected
+                                ? ''
+                                : darkMode
+                                  ? 'border-white/10 bg-white/[0.03] hover:bg-white/[0.06]'
+                                  : 'border-slate-900/10 bg-slate-900/[0.03] hover:bg-slate-900/[0.06]'
+                            }`}
+                          >
+                            <span
+                              className={`flex size-8 shrink-0 items-center justify-center rounded-[10px] border ${
+                                selected
+                                  ? 'border-transparent text-white'
+                                  : darkMode
+                                    ? 'border-white/12 bg-white/[0.06] text-white/80'
+                                    : 'border-slate-900/10 bg-white text-neutral-800'
+                              }`}
+                              style={selected ? { backgroundColor: accent.hex } : undefined}
+                            >
+                              {form.id === 'vinyl' && (
+                                <svg viewBox="0 0 24 24" className="size-4.5" fill="none" stroke="currentColor" strokeWidth="1.8">
+                                  <circle cx="12" cy="12" r="9" />
+                                  <circle cx="12" cy="12" r="5.2" strokeDasharray="2.5 2" />
+                                  <circle cx="12" cy="12" r="2" fill="currentColor" />
+                                </svg>
+                              )}
+                              {form.id === 'armillary' && (
+                                <svg viewBox="0 0 24 24" className="size-4.5" fill="none" stroke="currentColor" strokeWidth="1.7">
+                                  <circle cx="12" cy="12" r="8.5" />
+                                  <ellipse cx="12" cy="12" rx="8.5" ry="3.6" transform="rotate(-28 12 12)" />
+                                  <ellipse cx="12" cy="12" rx="8.5" ry="3.6" transform="rotate(38 12 12)" />
+                                  <circle cx="12" cy="12" r="1.8" fill="currentColor" />
+                                </svg>
+                              )}
+                              {form.id === 'lotus' && (
+                                <svg viewBox="0 0 24 24" className="size-4.5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round">
+                                  <path d="M12 3L15.2 9.5L21 12L15.2 14.5L12 21L8.8 14.5L3 12L8.8 9.5Z" />
+                                  <circle cx="12" cy="12" r="2.2" />
+                                </svg>
+                              )}
+                              {form.id === 'prism' && (
+                                <svg viewBox="0 0 24 24" className="size-4.5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round">
+                                  <polygon points="12,2.5 16,8 12,21.5 8,8" />
+                                  <path d="M4.5 9.5L6.5 6.5L8.2 10.5M19.5 9.5L17.5 6.5L15.8 10.5" />
+                                </svg>
+                              )}
+                              {form.id === 'vortex' && (
+                                <svg viewBox="0 0 24 24" className="size-4.5" fill="none" stroke="currentColor" strokeWidth="1.7">
+                                  <circle cx="12" cy="12" r="3.6" />
+                                  <ellipse cx="12" cy="12" rx="9.5" ry="3.3" transform="rotate(-16 12 12)" />
+                                  <path d="M12 2.5v4.5M12 17v4.5" strokeLinecap="round" />
+                                </svg>
+                              )}
+                              {form.id === 'chrono' && (
+                                <svg viewBox="0 0 24 24" className="size-4.5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round">
+                                  <circle cx="12" cy="12" r="7.5" strokeDasharray="2.2 2.2" />
+                                  <circle cx="12" cy="12" r="4.5" />
+                                  <path d="M12 12V7.8M12 12l3.4 2" />
+                                </svg>
+                              )}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-[12px] font-semibold">{lang === 'en' ? form.en : form.zh}</div>
+                              <div className="truncate text-[10.5px] opacity-65">{lang === 'en' ? form.subEn : form.subZh}</div>
+                            </div>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+
+                  {/* 2. 40K Metal GPU Particle Forms (7 Morphologies) */}
+                  <div className="py-3">
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="text-[13px] font-medium">{t(lang, '4 万级 GPU 粒子背景形态', '40K GPU Particle Form')}</span>
+                      <span className="text-[11.5px] opacity-65">{t(lang, 'Metal 实时变形', 'Live Metal Morph')}</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                      {([
+                        { id: 'stardust', zh: '专辑星尘', en: 'Stardust' },
+                        { id: 'galaxy', zh: '星系旋臂', en: 'Galaxy' },
+                        { id: 'flow', zh: '流光星瀑', en: 'Starflow' },
+                        { id: 'cosmos', zh: '深空星穹', en: 'Cosmos' },
+                        { id: 'supernova', zh: '超新星环', en: 'Supernova' },
+                        { id: 'vortex', zh: '虫洞漩涡', en: 'Vortex' },
+                        { id: 'aurora', zh: '极光天幕', en: 'Aurora' },
+                      ] as const).map((pf) => {
+                        const active = vinyl3DParticleForm === pf.id
+                        return (
+                          <button
+                            key={pf.id}
+                            type="button"
+                            onClick={() => onVinyl3DParticleFormChange(pf.id)}
+                            style={
+                              active
+                                ? { backgroundColor: accent.hex, borderColor: 'transparent', color: '#ffffff' }
+                                : undefined
+                            }
+                            className={`cursor-pointer rounded-[10px] border px-2.5 py-1.5 text-[11.5px] font-medium transition ${
+                              active
+                                ? 'shadow-sm'
+                                : darkMode
+                                  ? 'border-white/10 bg-white/[0.04] hover:bg-white/[0.08]'
+                                  : 'border-slate-900/10 bg-slate-900/[0.04] hover:bg-slate-900/[0.08]'
+                            }`}
+                          >
+                            {lang === 'en' ? pf.en : pf.zh}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+
+                  {/* 3. Theme Palette + Custom Studio Mode */}
+                  <div className="py-3">
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="text-[13px] font-medium">{t(lang, '主题配色与自定义', 'Theme & Custom Palette')}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const presets: [string, string, string][] = [
+                            ['#38bdf8', '#818cf8', '#f472b6'],
+                            ['#34d399', '#06b6d4', '#fde047'],
+                            ['#fb7185', '#c084fc', '#60a5fa'],
+                            ['#f59e0b', '#ef4444', '#fef08a'],
+                            ['#a78bfa', '#2dd4bf', '#f9a8d4'],
+                          ]
+                          const forms: Vinyl3DFormId[] = ['vinyl', 'armillary', 'lotus', 'prism', 'vortex', 'chrono']
+                          const pForms: Vinyl3DParticleFormId[] = ['stardust', 'galaxy', 'flow', 'cosmos', 'supernova', 'vortex', 'aurora']
+                          const pick = presets[Math.floor(Math.random() * presets.length)]
+                          onVinyl3DStyleChange('custom')
+                          onVinyl3DCustomPrimaryChange(pick[0])
+                          onVinyl3DCustomSecondaryChange(pick[1])
+                          onVinyl3DCustomAccentChange(pick[2])
+                          onVinyl3DFormChange(forms[Math.floor(Math.random() * forms.length)])
+                          onVinyl3DParticleFormChange(pForms[Math.floor(Math.random() * pForms.length)])
+                        }}
+                        className={`cursor-pointer rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                          darkMode
+                            ? 'border-white/15 bg-white/[0.06] text-white/85 hover:bg-white/[0.12]'
+                            : 'border-slate-900/12 bg-slate-900/[0.05] text-neutral-800 hover:bg-slate-900/[0.10]'
+                        }`}
+                      >
+                        {t(lang, '随机灵感组合', 'Randomize')}
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                       {([
                         { id: 'arcane', zh: '星穹魔法阵', en: 'Arcane', grad: 'linear-gradient(135deg,#7c3aed,#ec4899,#38bdf8)' },
                         { id: 'cyber', zh: '赛博霓虹', en: 'Cyber', grad: 'linear-gradient(135deg,#06b6d4,#6366f1,#d946ef)' },
                         { id: 'sakura', zh: '樱花幻梦', en: 'Sakura', grad: 'linear-gradient(135deg,#fb7185,#f472b6,#fde68a)' },
                         { id: 'solar', zh: '曜金圣环', en: 'Solar', grad: 'linear-gradient(135deg,#f59e0b,#ef4444,#fef08a)' },
+                        { id: 'emerald', zh: '翡翠极境', en: 'Emerald', grad: 'linear-gradient(135deg,#10b981,#0ea5e9,#d9f99d)' },
                         { id: 'classic', zh: '典藏黑胶', en: 'Classic', grad: 'linear-gradient(135deg,#18181b,#52525b,#a855f7)' },
+                        {
+                          id: 'custom',
+                          zh: '自定义配色',
+                          en: 'Custom',
+                          grad: `linear-gradient(135deg,${vinyl3DCustomPrimary},${vinyl3DCustomSecondary},${vinyl3DCustomAccent})`,
+                        },
                       ] as const).map((st) => {
                         const selected = vinyl3DStyle === st.id
                         return (
@@ -2037,7 +2520,7 @@ export const SettingsView = memo(function SettingsView({
                             onClick={() => onVinyl3DStyleChange(st.id)}
                             style={selected ? { boxShadow: `0 0 0 2px ${accent.hex}` } : undefined}
                             className={`flex cursor-pointer flex-col overflow-hidden rounded-[12px] border text-left transition-transform hover:scale-[1.03] ${
-                              darkMode ? 'border-white/12 bg-white/[0.03]' : 'border-black/10 bg-black/[0.02]'
+                              darkMode ? 'border-white/12 bg-white/[0.03]' : 'border-slate-900/10 bg-slate-900/[0.025]'
                             }`}
                           >
                             <div className="h-8 w-full" style={{ background: st.grad }} />
@@ -2048,12 +2531,96 @@ export const SettingsView = memo(function SettingsView({
                         )
                       })}
                     </div>
+
+                    {/* Inline Custom RGB Studio when 'custom' is selected */}
+                    {vinyl3DStyle === 'custom' && (
+                      <div
+                        className={`mt-3 rounded-[14px] border p-3 ${
+                          darkMode
+                            ? 'border-white/12 bg-white/[0.04]'
+                            : 'border-slate-900/10 bg-slate-900/[0.035]'
+                        }`}
+                      >
+                        <div className="mb-2 flex items-center justify-between text-[11.5px] font-semibold">
+                          <span>{t(lang, '自定义三色光场调色台', 'Custom Tri-Color Studio')}</span>
+                          <span className="font-mono text-[10.5px] opacity-65">
+                            {vinyl3DCustomPrimary} · {vinyl3DCustomSecondary} · {vinyl3DCustomAccent}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                          {([
+                            { label: t(lang, '主光色', 'Primary'), value: vinyl3DCustomPrimary, onChange: onVinyl3DCustomPrimaryChange },
+                            { label: t(lang, '副光色', 'Secondary'), value: vinyl3DCustomSecondary, onChange: onVinyl3DCustomSecondaryChange },
+                            { label: t(lang, '星光点缀', 'Accent'), value: vinyl3DCustomAccent, onChange: onVinyl3DCustomAccentChange },
+                          ] as const).map((channel) => (
+                            <label
+                              key={channel.label}
+                              className={`flex cursor-pointer items-center justify-between gap-2 rounded-[10px] border px-2.5 py-1.5 text-[12px] ${
+                                darkMode
+                                  ? 'border-white/10 bg-black/25'
+                                  : 'border-slate-900/10 bg-white'
+                              }`}
+                            >
+                              <span className="font-medium">{channel.label}</span>
+                              <span className="flex items-center gap-1.5">
+                                <span className="font-mono text-[10.5px] opacity-65">{channel.value.toUpperCase()}</span>
+                                <input
+                                  type="color"
+                                  value={channel.value}
+                                  onChange={(e) => channel.onChange(e.target.value)}
+                                  className="size-5 cursor-pointer rounded border-0 bg-transparent p-0"
+                                />
+                              </span>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 4. Acoustic Spectrum Style */}
+                  <div className="py-3">
+                    <div className="mb-2 flex items-center justify-between text-[13px]">
+                      <span className="font-medium">{t(lang, '声波频谱形态', 'Acoustic Spectrum Style')}</span>
+                      <span className="text-[11.5px] opacity-65">{t(lang, '实时音频律动', 'Audio Reactive')}</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                      {([
+                        { id: 'bars', zh: '棱柱音柱', en: 'Prism Bars' },
+                        { id: 'wave', zh: '液态光波', en: 'Liquid Wave' },
+                        { id: 'orbs', zh: '浮空光球', en: 'Energy Orbs' },
+                        { id: 'off', zh: '纯净关闭', en: 'Off' },
+                      ] as const).map((sp) => {
+                        const active = vinyl3DSpectrumStyle === sp.id
+                        return (
+                          <button
+                            key={sp.id}
+                            type="button"
+                            onClick={() => onVinyl3DSpectrumStyleChange(sp.id)}
+                            style={
+                              active
+                                ? { backgroundColor: accent.hex, borderColor: 'transparent', color: '#ffffff' }
+                                : undefined
+                            }
+                            className={`cursor-pointer rounded-[10px] border px-2.5 py-1.5 text-[11.5px] font-medium transition ${
+                              active
+                                ? 'shadow-sm'
+                                : darkMode
+                                  ? 'border-white/10 bg-white/[0.04] hover:bg-white/[0.08]'
+                                  : 'border-slate-900/10 bg-slate-900/[0.04] hover:bg-slate-900/[0.08]'
+                            }`}
+                          >
+                            {lang === 'en' ? sp.en : sp.zh}
+                          </button>
+                        )
+                      })}
+                    </div>
                   </div>
 
                   <div className="py-3">
                     <div className="mb-2 flex items-center justify-between text-[13px]">
                       <span className="font-medium">{t(lang, '唱片模型尺寸', 'Vinyl Scale')}</span>
-                      <span className="text-[12px] font-medium tabular-nums opacity-55">{Math.round(vinyl3DScale * 100)}%</span>
+                      <span className="text-[12px] font-medium tabular-nums opacity-65">{Math.round(vinyl3DScale * 100)}%</span>
                     </div>
                     <RangeSlider
                       label=""
@@ -2071,7 +2638,7 @@ export const SettingsView = memo(function SettingsView({
                   <div className="py-3">
                     <div className="mb-2 flex items-center justify-between text-[13px]">
                       <span className="font-medium">{t(lang, '旋转转速倍率', 'Spin Speed')}</span>
-                      <span className="text-[12px] font-medium tabular-nums opacity-55">{vinyl3DSpinSpeed.toFixed(1)}×</span>
+                      <span className="text-[12px] font-medium tabular-nums opacity-65">{vinyl3DSpinSpeed.toFixed(1)}×</span>
                     </div>
                     <RangeSlider
                       label=""
@@ -2089,7 +2656,7 @@ export const SettingsView = memo(function SettingsView({
                   <div className="py-3">
                     <div className="mb-2 flex items-center justify-between text-[13px]">
                       <span className="font-medium">{t(lang, '辉光与魔法光晕强度', 'Glow Intensity')}</span>
-                      <span className="text-[12px] font-medium tabular-nums opacity-55">{Math.round(vinyl3DGlow * 100)}%</span>
+                      <span className="text-[12px] font-medium tabular-nums opacity-65">{Math.round(vinyl3DGlow * 100)}%</span>
                     </div>
                     <RangeSlider
                       label=""
@@ -2104,9 +2671,49 @@ export const SettingsView = memo(function SettingsView({
                     />
                   </div>
 
+                  <div className="py-3">
+                    <div className="mb-2 flex items-center justify-between text-[13px]">
+                      <span className="font-medium">{t(lang, '立体轨道星环层数', 'Orbital Halo Rings')}</span>
+                      <span className="text-[12px] font-medium tabular-nums opacity-65">
+                        {vinyl3DRingCount === 0 ? t(lang, '关闭', 'Off') : `${vinyl3DRingCount} ${t(lang, '层', 'rings')}`}
+                      </span>
+                    </div>
+                    <RangeSlider
+                      label=""
+                      showValue={false}
+                      value={vinyl3DRingCount}
+                      onChange={(v) => onVinyl3DRingCountChange(Math.round(v))}
+                      min={0}
+                      max={4}
+                      step={1}
+                      size="sm"
+                      color={accent.hex}
+                    />
+                  </div>
+
+                  <div className="py-3">
+                    <div className="mb-2 flex items-center justify-between text-[13px]">
+                      <span className="font-medium">{t(lang, '3D 悬浮晶屑数量', '3D Crystal Shard Count')}</span>
+                      <span className="text-[12px] font-medium tabular-nums opacity-65">
+                        {vinyl3DShardCount} {t(lang, '枚', 'shards')}
+                      </span>
+                    </div>
+                    <RangeSlider
+                      label=""
+                      showValue={false}
+                      value={vinyl3DShardCount}
+                      onChange={(v) => onVinyl3DShardCountChange(Math.round(v))}
+                      min={0}
+                      max={24}
+                      step={2}
+                      size="sm"
+                      color={accent.hex}
+                    />
+                  </div>
+
                   <AppleRow
-                    title={t(lang, '3D 双轨魔法光环', '3D Orbital Halos')}
-                    description={t(lang, '在唱片外圈渲染双轴旋转的科幻星环与符文刻度', 'Render dual tilted sci-fi orbital rings around the vinyl')}
+                    title={t(lang, '3D 立体轨道星环', '3D Orbital Halos')}
+                    description={t(lang, '在唱片外圈渲染多轴进动旋转的立体星环光晕', 'Render multi-axis gyroscopic orbital rings around the vinyl')}
                   >
                     <Switch
                       label=""
@@ -2119,7 +2726,7 @@ export const SettingsView = memo(function SettingsView({
 
                   <AppleRow
                     title={t(lang, '3D 空间星尘粒子', '3D Floating Crystal Particles')}
-                    description={t(lang, '在 3D 场景中环绕唱片飘浮发光晶尘与魔法光点', 'Emit glowing 3D crystal stardust inside the SceneKit stage')}
+                    description={t(lang, '在 3D 场景中环绕唱片飘浮发光晶屑与魔法光点', 'Emit glowing 3D crystal stardust inside the SceneKit stage')}
                   >
                     <Switch
                       label=""
@@ -2162,7 +2769,7 @@ export const SettingsView = memo(function SettingsView({
 
                   <AppleRow
                     title={t(lang, '动画编排模式', 'Splash Mode')}
-                    description={t(lang, '选择完整星穹大片、轻盈快速或极简标志入场', 'Choose Full Cinematic, Lite, Logo Only, or Direct')}
+                    description={t(lang, '支持 18s+ 史诗长片、完整版、轻盈或仅显示 Logo', 'Choose Grand Odyssey (18s+), Full, Lite, Logo Only, or Direct')}
                   >
                     <GlassTabs<IgnitionModeId>
                       aria-label={t(lang, '动画编排模式', 'Splash Mode')}
@@ -2170,6 +2777,7 @@ export const SettingsView = memo(function SettingsView({
                       value={ignitionMode}
                       onValueChange={onIgnitionModeChange}
                       options={[
+                        { value: 'odyssey', label: t(lang, '史诗长片', 'Odyssey') },
                         { value: 'full', label: t(lang, '完整', 'Full') },
                         { value: 'lite', label: t(lang, '轻盈', 'Lite') },
                         { value: 'logoOnly', label: t(lang, '极简', 'Logo') },
@@ -2177,6 +2785,128 @@ export const SettingsView = memo(function SettingsView({
                       ]}
                     />
                   </AppleRow>
+
+                  {/* 5 Distinct Opening Film Styles (All ending with official CLAibum Logo) */}
+                  <div className="py-3">
+                    <div className="mb-2 flex items-center justify-between">
+                      <p className="text-[13px] font-medium">
+                        {t(lang, '开屏影片风格（均由 CLAibum 徽标收尾）', 'Opening Film Style (All End with CLAibum Logo)')}
+                      </p>
+                      <span className="text-[11px] opacity-48">
+                        {t(lang, '随时可按 ESC 跳过', 'Press ESC anytime to skip')}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                      {([
+                        {
+                          id: 'grandOdyssey',
+                          zh: '寒芒·五幕长卷',
+                          en: 'First Gleam',
+                          subZh: '人未到寒芒先到·长片',
+                          subEn: '18s Blade Odyssey',
+                          grad: 'radial-gradient(circle at 50% 35%, rgba(226,232,240,0.22), rgba(56,189,248,0.10) 58%, transparent 82%)',
+                          icon: (
+                            <svg viewBox="0 0 24 24" className="h-[18px] w-[18px]" fill="none" stroke="currentColor" strokeWidth="1.45">
+                              <circle cx="12" cy="12" r="8.2" opacity="0.42" />
+                              <path d="M3 16.5L21 7.5" strokeLinecap="round" opacity="0.95" />
+                              <path d="M12 7.5V16.5" strokeLinecap="round" opacity="0.45" />
+                              <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
+                            </svg>
+                          ),
+                        },
+                        {
+                          id: 'orbital',
+                          zh: '星穹·破晓日出',
+                          en: 'Orbital Dawn',
+                          subZh: '深空地球弧缘晨光',
+                          subEn: 'IMAX Earth Sunrise',
+                          grad: 'radial-gradient(circle at 50% 35%, rgba(56,189,248,0.26), rgba(99,102,241,0.10) 58%, transparent 82%)',
+                          icon: (
+                            <svg viewBox="0 0 24 24" className="h-[18px] w-[18px]" fill="none" stroke="currentColor" strokeWidth="1.45">
+                              <path d="M3.5 16.8C6.6 13.8 9.2 12.6 12 12.6C14.8 12.6 17.4 13.8 20.5 16.8" strokeLinecap="round" />
+                              <circle cx="12" cy="9.2" r="2.6" fill="currentColor" fillOpacity="0.22" />
+                              <path d="M12 4.2V5.4M7.2 6.8L8.1 7.6M16.8 6.8L15.9 7.6" strokeLinecap="round" opacity="0.72" />
+                            </svg>
+                          ),
+                        },
+                        {
+                          id: 'liquidGlass',
+                          zh: '无限流·维度回廊',
+                          en: 'Infinite Flow',
+                          subZh: '24 重深空递归方框',
+                          subEn: 'Recursive Portal Dive',
+                          grad: 'radial-gradient(circle at 50% 35%, rgba(168,85,247,0.26), rgba(56,189,248,0.12) 58%, transparent 82%)',
+                          icon: (
+                            <svg viewBox="0 0 24 24" className="h-[18px] w-[18px]" fill="none" stroke="currentColor" strokeWidth="1.35">
+                              <rect x="3" y="3" width="18" height="18" rx="4.5" opacity="0.45" />
+                              <rect x="6" y="6" width="12" height="12" rx="3" transform="rotate(8 12 12)" opacity="0.76" />
+                              <rect x="9" y="9" width="6" height="6" rx="1.6" transform="rotate(16 12 12)" opacity="0.96" />
+                            </svg>
+                          ),
+                        },
+                        {
+                          id: 'acousticWave',
+                          zh: '声雕·克拉尼音场',
+                          en: 'Chladni Field',
+                          subZh: '极坐标声学驻波雕塑',
+                          subEn: 'Cymatic Resonance',
+                          grad: 'radial-gradient(circle at 50% 35%, rgba(52,211,153,0.24), rgba(56,189,248,0.10) 58%, transparent 82%)',
+                          icon: (
+                            <svg viewBox="0 0 24 24" className="h-[18px] w-[18px]" fill="none" stroke="currentColor" strokeWidth="1.35">
+                              <circle cx="12" cy="12" r="8.2" opacity="0.38" />
+                              <path d="M12 4.2C14.8 7.5 16.5 9.2 19.8 12C16.5 14.8 14.8 16.5 12 19.8C9.2 16.5 7.5 14.8 4.2 12C7.5 9.2 9.2 7.5 12 4.2Z" opacity="0.92" />
+                              <circle cx="12" cy="12" r="2.2" fill="currentColor" fillOpacity="0.32" />
+                            </svg>
+                          ),
+                        },
+                        {
+                          id: 'eclipseHalo',
+                          zh: '黑曜·蚀日钻戒',
+                          en: 'Obsidian Eclipse',
+                          subZh: '月影合璧与香槟钻戒',
+                          subEn: 'Totality Diamond Ring',
+                          grad: 'radial-gradient(circle at 50% 35%, rgba(251,191,36,0.24), rgba(244,114,182,0.10) 58%, transparent 82%)',
+                          icon: (
+                            <svg viewBox="0 0 24 24" className="h-[18px] w-[18px]" fill="none" stroke="currentColor" strokeWidth="1.45">
+                              <circle cx="12" cy="12" r="6.4" fill="currentColor" fillOpacity="0.16" />
+                              <path d="M16.4 7.6L19.6 4.4M17.4 6.6L19.4 8.6" strokeLinecap="round" opacity="0.85" />
+                              <circle cx="16.4" cy="7.6" r="1.35" fill="currentColor" stroke="none" />
+                            </svg>
+                          ),
+                        },
+                      ] as const).map((st) => {
+                        const selected = ignitionStyle === st.id
+                        return (
+                          <button
+                            key={st.id}
+                            type="button"
+                            onClick={() => onIgnitionStyleChange(st.id)}
+                            style={{
+                              backgroundImage: st.grad,
+                              ...(selected
+                                ? {
+                                    borderColor: accent.hex,
+                                    backgroundColor: `${accent.hex}22`,
+                                    boxShadow: `0 0 0 1px ${accent.hex}44 inset`,
+                                  }
+                                : undefined),
+                            }}
+                            className={`flex cursor-pointer flex-col items-center gap-1 rounded-[12px] border px-2 py-2.5 text-center transition-all hover:scale-[1.02] ${
+                              darkMode ? 'border-white/10 bg-white/[0.03]' : 'border-black/10 bg-black/[0.02]'
+                            }`}
+                          >
+                            <span className="flex h-5 w-5 items-center justify-center opacity-90">{st.icon}</span>
+                            <span className="text-[11.5px] font-semibold leading-tight">
+                              {lang === 'en' ? st.en : st.zh}
+                            </span>
+                            <span className="text-[10px] leading-tight opacity-52">
+                              {lang === 'en' ? st.subEn : st.subZh}
+                            </span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
 
                   <AppleRow
                     title={t(lang, '播放节奏速度', 'Animation Speed')}
@@ -2966,8 +3696,12 @@ export const SettingsView = memo(function SettingsView({
                     <span
                       className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
                         legacyPerfActive
-                          ? 'border-amber-400/35 bg-amber-500/15 text-amber-300'
-                          : 'border-emerald-400/35 bg-emerald-500/15 text-emerald-300'
+                          ? darkMode
+                            ? 'border-amber-400/35 bg-amber-500/15 text-amber-300'
+                            : 'border-amber-600/30 bg-amber-500/15 text-amber-800'
+                          : darkMode
+                            ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-300'
+                            : 'border-emerald-600/30 bg-emerald-500/15 text-emerald-800'
                       }`}
                     >
                       <span
@@ -3432,7 +4166,13 @@ export const SettingsView = memo(function SettingsView({
                           <GlassDialogDescription>
                             {doc.summary} · {t(lang, '更新日期', 'Updated')} {doc.updatedAt}
                           </GlassDialogDescription>
-                          <div className="mt-2 max-h-[300px] space-y-2.5 overflow-y-auto rounded-2xl border border-white/10 bg-black/25 p-4 text-[12.5px] leading-relaxed">
+                          <div
+                            className={`mt-2 max-h-[300px] space-y-2.5 overflow-y-auto rounded-2xl border p-4 text-[12.5px] leading-relaxed ${
+                              darkMode
+                                ? 'border-white/10 bg-black/25 text-white'
+                                : 'border-slate-900/10 bg-slate-900/[0.04] text-neutral-900'
+                            }`}
+                          >
                             {doc.paragraphs.map((p, i) => (
                               <p key={i} className="opacity-85">
                                 {p}

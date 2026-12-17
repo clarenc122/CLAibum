@@ -68,7 +68,9 @@ enum Vinyl3DStyle: String, CaseIterable, Identifiable {
     case cyber
     case sakura
     case solar
+    case emerald
     case classic
+    case custom
 
     var id: String { rawValue }
 
@@ -78,7 +80,9 @@ enum Vinyl3DStyle: String, CaseIterable, Identifiable {
         case .cyber: return tr("赛博棱镜", "Cyber Prism")
         case .sakura: return tr("樱吹星轨", "Sakura Orbit")
         case .solar: return tr("鎏金星环", "Solar Halo")
+        case .emerald: return tr("翡翠极境", "Emerald Sanctum")
         case .classic: return tr("曜石黑胶", "Obsidian LP")
+        case .custom: return tr("自定义配色", "Custom Palette")
         }
     }
 
@@ -88,8 +92,28 @@ enum Vinyl3DStyle: String, CaseIterable, Identifiable {
         case .cyber: return "hexagon.fill"
         case .sakura: return "camera.macro"
         case .solar: return "sun.max.fill"
+        case .emerald: return "leaf.fill"
         case .classic: return "opticaldisc.fill"
+        case .custom: return "paintpalette.fill"
         }
+    }
+
+    static func color(fromHex raw: String?, fallback: NSColor) -> NSColor {
+        guard let raw else { return fallback }
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "#", with: "")
+        guard cleaned.count == 6, let value = UInt64(cleaned, radix: 16) else { return fallback }
+        let r = CGFloat((value >> 16) & 0xFF) / 255.0
+        let g = CGFloat((value >> 8) & 0xFF) / 255.0
+        let b = CGFloat(value & 0xFF) / 255.0
+        return NSColor(calibratedRed: r, green: g, blue: b, alpha: 1.0)
+    }
+
+    var paletteCacheKey: String {
+        guard self == .custom else { return rawValue }
+        let p = UserDefaults.standard.string(forKey: "vinyl3DCustomPrimary") ?? "#60a5fa"
+        let s = UserDefaults.standard.string(forKey: "vinyl3DCustomSecondary") ?? "#a855f7"
+        let a = UserDefaults.standard.string(forKey: "vinyl3DCustomAccent") ?? "#f472b6"
+        return "custom:\(p):\(s):\(a)"
     }
 
     var palette: (primary: NSColor, secondary: NSColor, accent: NSColor, backdrop: NSColor) {
@@ -122,6 +146,13 @@ enum Vinyl3DStyle: String, CaseIterable, Identifiable {
                 NSColor(calibratedRed: 0.98, green: 0.94, blue: 0.72, alpha: 1.0),
                 NSColor(calibratedRed: 0.060, green: 0.035, blue: 0.020, alpha: 0.48)
             )
+        case .emerald:
+            return (
+                NSColor(calibratedRed: 0.20, green: 0.94, blue: 0.68, alpha: 1.0),
+                NSColor(calibratedRed: 0.18, green: 0.72, blue: 0.98, alpha: 1.0),
+                NSColor(calibratedRed: 0.84, green: 0.98, blue: 0.64, alpha: 1.0),
+                NSColor(calibratedRed: 0.016, green: 0.052, blue: 0.048, alpha: 0.48)
+            )
         case .classic:
             return (
                 NSColor(calibratedRed: 0.78, green: 0.84, blue: 0.96, alpha: 1.0),
@@ -129,6 +160,79 @@ enum Vinyl3DStyle: String, CaseIterable, Identifiable {
                 NSColor(calibratedRed: 0.36, green: 0.82, blue: 1.0, alpha: 1.0),
                 NSColor(calibratedRed: 0.020, green: 0.022, blue: 0.032, alpha: 0.85)
             )
+        case .custom:
+            let primary = Self.color(
+                fromHex: UserDefaults.standard.string(forKey: "vinyl3DCustomPrimary"),
+                fallback: NSColor(calibratedRed: 0.38, green: 0.65, blue: 0.98, alpha: 1.0)
+            )
+            let secondary = Self.color(
+                fromHex: UserDefaults.standard.string(forKey: "vinyl3DCustomSecondary"),
+                fallback: NSColor(calibratedRed: 0.66, green: 0.33, blue: 0.97, alpha: 1.0)
+            )
+            let accent = Self.color(
+                fromHex: UserDefaults.standard.string(forKey: "vinyl3DCustomAccent"),
+                fallback: NSColor(calibratedRed: 0.96, green: 0.45, blue: 0.71, alpha: 1.0)
+            )
+            let pRgb = primary.usingColorSpace(.deviceRGB) ?? primary
+            let sRgb = secondary.usingColorSpace(.deviceRGB) ?? secondary
+            let bg = NSColor(
+                calibratedRed: max(0.015, (pRgb.redComponent + sRgb.redComponent) * 0.035),
+                green: max(0.015, (pRgb.greenComponent + sRgb.greenComponent) * 0.035),
+                blue: max(0.025, (pRgb.blueComponent + sRgb.blueComponent) * 0.045),
+                alpha: 0.48
+            )
+            return (primary, secondary, accent, bg)
+        }
+    }
+}
+
+enum Vinyl3DForm: String, CaseIterable, Identifiable {
+    case vinyl
+    case armillary
+    case lotus
+    case prism
+    case vortex
+    case chrono
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .vinyl: return tr("星阵唱盘", "Arcane Disc")
+        case .armillary: return tr("天体浑天仪", "Armillary")
+        case .lotus: return tr("晶莲光瓣", "Crystal Lotus")
+        case .prism: return tr("棱镜浮岛", "Prism Crown")
+        case .vortex: return tr("黑洞吸积盘", "Event Horizon")
+        case .chrono: return tr("时空星轮", "Chrono Wheel")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .vinyl: return "opticaldisc"
+        case .armillary: return "globe.americas.fill"
+        case .lotus: return "aqi.medium"
+        case .prism: return "rhombus.fill"
+        case .vortex: return "hurricane"
+        case .chrono: return "clock.arrow.2.circlepath"
+        }
+    }
+}
+
+enum Vinyl3DSpectrumStyle: String, CaseIterable, Identifiable {
+    case bars
+    case wave
+    case orbs
+    case off
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .bars: return tr("棱柱音柱", "Prism Bars")
+        case .wave: return tr("液态光波", "Liquid Wave")
+        case .orbs: return tr("浮空光球", "Energy Orbs")
+        case .off: return tr("纯净关闭", "Off")
         }
     }
 }
@@ -276,14 +380,18 @@ final class VinylSceneController: ObservableObject {
     private var glowNode: SCNNode?
     private var visualizerBars: [SCNNode] = []
     private var visualizerRingNode: SCNNode?
+    private var activeSpectrumStyle: Vinyl3DSpectrumStyle = .bars
+    private var activeForm: Vinyl3DForm = .vinyl
     private var magicOuterRing: SCNNode?
     private var magicStarCrest: SCNNode?
     private var orbitalRingOuter: SCNNode?
     private var orbitalRingInner: SCNNode?
+    private var orbitalRings: [(node: SCNNode, speedZ: Double, baseTiltX: Double, baseTiltY: Double, phase: Double)] = []
+    private var formAnimatedNodes: [(node: SCNNode, kind: String, index: Int, baseRadius: CGFloat, baseAngle: CGFloat, baseZ: CGFloat)] = []
     private var glassPulseCore: SCNNode?
     private var manaShards: [(node: SCNNode, angle: CGFloat, radius: CGFloat, baseZ: CGFloat, speed: CGFloat, phase: Double)] = []
     private var visualTime: Double = 0
-    private var smoothedBands: [Double] = Array(repeating: 0.12, count: 36)
+    private var smoothedBands: [Double] = Array(repeating: 0.12, count: 48)
     private var keyLight = SCNLight()
     private var accentLight = SCNLight()
     private var cameraNode = SCNNode()
@@ -481,16 +589,73 @@ final class VinylSceneController: ObservableObject {
                 vizRing.eulerAngles.z = -angle * 0.18
             }
 
-            // 3D gyroscopic holographic orbital halos
+            // 3D gyroscopic holographic orbital halos (1..4 rings)
             let ringSpeed = activePlayback ? 1.0 : 0.30
-            if let outer = orbitalRingOuter {
-                outer.eulerAngles.z -= CGFloat(0.010 * ringSpeed)
-                let tiltX = Double.pi / 2.0 + 0.36 + sin(visualTime * 0.65) * 0.07
-                outer.eulerAngles.x = CGFloat(tiltX)
+            if !orbitalRings.isEmpty {
+                for entry in orbitalRings {
+                    entry.node.eulerAngles.z += CGFloat(entry.speedZ * ringSpeed)
+                    entry.node.eulerAngles.x = CGFloat(entry.baseTiltX + sin(visualTime * 0.65 + entry.phase) * 0.08)
+                    entry.node.eulerAngles.y = CGFloat(entry.baseTiltY + cos(visualTime * 0.80 + entry.phase) * 0.09)
+                }
+            } else {
+                if let outer = orbitalRingOuter {
+                    outer.eulerAngles.z -= CGFloat(0.010 * ringSpeed)
+                    let tiltX = Double.pi / 2.0 + 0.36 + sin(visualTime * 0.65) * 0.07
+                    outer.eulerAngles.x = CGFloat(tiltX)
+                }
+                if let inner = orbitalRingInner {
+                    inner.eulerAngles.z += CGFloat(0.014 * ringSpeed)
+                    inner.eulerAngles.y = CGFloat(-0.24 + cos(visualTime * 0.85) * 0.09)
+                }
             }
-            if let inner = orbitalRingInner {
-                inner.eulerAngles.z += CGFloat(0.014 * ringSpeed)
-                inner.eulerAngles.y = CGFloat(-0.24 + cos(visualTime * 0.85) * 0.09)
+
+            // Morphology-specific 3D kinetic animations (Armillary, Lotus, Prism, Vortex, Chrono)
+            let formEnergy = smoothedBands.isEmpty ? 0.16 : smoothedBands.reduce(0, +) / Double(smoothedBands.count)
+            if !formAnimatedNodes.isEmpty {
+                let formRate = activePlayback ? 1.0 : 0.32
+                for item in formAnimatedNodes {
+                    switch item.kind {
+                    case "gimbal":
+                        let dir = item.index % 2 == 0 ? 1.0 : -1.0
+                        let rate = (0.28 + Double(item.index) * 0.14) * formRate * Double(speedMult)
+                        item.node.eulerAngles.x = CGFloat(Double(item.baseAngle) + visualTime * rate * 0.55 * dir)
+                        item.node.eulerAngles.y = CGFloat(Double(item.baseZ) + visualTime * rate * 0.72 * -dir)
+                        item.node.eulerAngles.z = CGFloat(visualTime * rate * 0.35 * dir)
+                    case "petalOuter", "petalInner":
+                        let isOuter = item.kind == "petalOuter"
+                        let breath = CGFloat(sin(visualTime * 1.9 + Double(item.index) * 0.52) * 0.045 + formEnergy * (isOuter ? 0.14 : 0.09))
+                        let r = item.baseRadius + breath
+                        let spinA = item.baseAngle + (isOuter ? -angle * 0.34 : angle * 0.48)
+                        item.node.position = SCNVector3(cos(spinA) * r, sin(spinA) * r, item.baseZ + breath * 0.35)
+                        let tilt = (isOuter ? 0.44 : 0.24) + Double(breath) * 1.4
+                        item.node.eulerAngles = SCNVector3(CGFloat(sin(Double(spinA)) * tilt), CGFloat(-cos(Double(spinA)) * tilt), spinA - .pi / 2.0)
+                    case "monolith":
+                        let bandIdx = item.index % max(1, smoothedBands.count)
+                        let amp = bandIdx < smoothedBands.count ? smoothedBands[bandIdx] : formEnergy
+                        let orbitA = item.baseAngle - angle * (item.index % 2 == 0 ? 0.28 : 0.20)
+                        let rad = item.baseRadius + CGFloat(amp * 0.12)
+                        let zLift = item.baseZ + CGFloat(sin(visualTime * 2.2 + Double(item.index) * 0.65) * 0.06 + amp * 0.18)
+                        item.node.position = SCNVector3(cos(orbitA) * rad, sin(orbitA) * rad, zLift)
+                        item.node.eulerAngles = SCNVector3(CGFloat(0.28 + amp * 0.24), CGFloat(visualTime * 0.8 + Double(item.index)), orbitA - .pi / 2.0)
+                        let sc = CGFloat(0.85 + amp * 0.58)
+                        item.node.scale = SCNVector3(1.0, sc, 1.0)
+                    case "vortexDisc":
+                        let dir: CGFloat = item.index % 2 == 0 ? -1.0 : 1.0
+                        item.node.eulerAngles.z = angle * (0.95 + CGFloat(item.index) * 0.35) * dir
+                        item.node.eulerAngles.x = CGFloat(0.62 + sin(visualTime * 0.85 + Double(item.index)) * 0.08)
+                    case "vortexArc":
+                        item.node.eulerAngles.y = CGFloat(visualTime * 0.45 * formRate * (item.index == 0 ? 1.0 : -1.0))
+                        item.node.eulerAngles.z = CGFloat(sin(visualTime * 0.7 + Double(item.index)) * 0.16)
+                    case "chronoGear":
+                        let ratio: CGFloat = item.index == 0 ? -0.45 : (item.index == 1 ? 0.85 : -1.35)
+                        item.node.eulerAngles.z = angle * ratio
+                    case "chronoHand":
+                        let mult: CGFloat = item.index == 0 ? -0.35 : -1.85
+                        item.node.eulerAngles.z = angle * mult
+                    default:
+                        break
+                    }
+                }
             }
 
             // Floating 3D mana crystal shards orbiting with gentle bobbing & twinkle
@@ -511,7 +676,7 @@ final class VinylSceneController: ObservableObject {
                 }
             }
 
-            // 36-bar 3D circular liquid-glass audio visualizer
+            // 3D circular liquid-glass audio visualizer (Prism Bars / Liquid Wave / Energy Orbs)
             if !visualizerBars.isEmpty {
                 let spectra = MeltSpectraAnalyzer.shared
                 let useLiveFFT = activePlayback && spectra.isAvailable && spectra.energy > 0.015
@@ -530,7 +695,6 @@ final class VinylSceneController: ObservableObject {
                         let shimmer = 0.08 * sin(visualTime * 5.4 + t * .pi * 6.0)
                         targetAmp = min(1.0, max(0.14, raw * 1.15 + shimmer))
                     } else if activePlayback {
-                        // Smooth multi-harmonic liquid acoustic wave for online/Apple streams
                         let a = sin(visualTime * 3.8 + t * .pi * 4.0) * 0.30
                         let b = cos(visualTime * 6.2 - t * .pi * 8.0) * 0.22
                         let c = sin(visualTime * 9.5 + t * .pi * 12.0) * 0.14
@@ -547,16 +711,40 @@ final class VinylSceneController: ObservableObject {
                     totalAmp += amp
 
                     let bar = visualizerBars[i]
-                    let lengthScale = Float(0.32 + amp * 2.45)
-                    bar.scale = SCNVector3(1.0, lengthScale, 1.0)
-                    bar.opacity = CGFloat(0.46 + amp * 0.50)
+                    let theta = CGFloat(t) * .pi * 2.0
+                    switch activeSpectrumStyle {
+                    case .bars:
+                        let lengthScale = CGFloat(0.32 + amp * 2.45)
+                        bar.scale = SCNVector3(1.0, lengthScale, 1.0)
+                        bar.opacity = CGFloat(0.46 + amp * 0.50)
+                    case .wave:
+                        let r = CGFloat(0.54 + amp * 0.22 + sin(visualTime * 3.2 + t * .pi * 6.0) * 0.025)
+                        let zOff = CGFloat(0.03 + sin(visualTime * 2.8 + t * .pi * 4.0) * 0.045 * amp)
+                        bar.position = SCNVector3(cos(theta) * r, sin(theta) * r, zOff)
+                        let s = CGFloat(0.75 + amp * 1.15)
+                        bar.scale = SCNVector3(s, s, s)
+                        bar.opacity = CGFloat(0.55 + amp * 0.45)
+                    case .orbs:
+                        let r = CGFloat(0.56 + amp * 0.28)
+                        let zOff = CGFloat(0.035 + cos(visualTime * 2.4 + t * .pi * 6.0) * 0.075)
+                        bar.position = SCNVector3(cos(theta) * r, sin(theta) * r, zOff)
+                        let s = CGFloat(0.65 + amp * 1.65)
+                        bar.scale = SCNVector3(s, s, s)
+                        bar.opacity = CGFloat(0.52 + amp * 0.48)
+                    case .off:
+                        break
+                    }
                 }
 
                 if let core = glassPulseCore {
                     let avg = totalAmp / Double(max(1, visualizerBars.count))
-                    let s = Float(1.0 + avg * (activePlayback ? 0.065 : 0.015))
+                    let s = CGFloat(1.0 + avg * (activePlayback ? 0.065 : 0.015))
                     core.scale = SCNVector3(s, s, s)
                 }
+            } else if let core = glassPulseCore {
+                let pulse = activePlayback ? (1.0 + 0.024 * sin(visualTime * 3.2)) : 1.0
+                let s = CGFloat(pulse)
+                core.scale = SCNVector3(s, s, s)
             }
         }
 
@@ -731,6 +919,8 @@ final class VinylSceneController: ObservableObject {
         magicStarCrest = nil
         orbitalRingOuter = nil
         orbitalRingInner = nil
+        orbitalRings.removeAll()
+        formAnimatedNodes.removeAll()
         glassPulseCore = nil
         manaShards.removeAll()
         sleeveNode = nil
@@ -1459,6 +1649,16 @@ final class VinylSceneController: ObservableObject {
         return Vinyl3DStyle(rawValue: raw) ?? .arcane
     }
 
+    private func currentVinylForm() -> Vinyl3DForm {
+        let raw = UserDefaults.standard.string(forKey: "vinyl3DForm") ?? Vinyl3DForm.vinyl.rawValue
+        return Vinyl3DForm(rawValue: raw) ?? .vinyl
+    }
+
+    private func currentSpectrumStyle() -> Vinyl3DSpectrumStyle {
+        let raw = UserDefaults.standard.string(forKey: "vinyl3DSpectrumStyle") ?? Vinyl3DSpectrumStyle.bars.rawValue
+        return Vinyl3DSpectrumStyle(rawValue: raw) ?? .bars
+    }
+
     /// Rebuilds the active 3D vinyl resonator in place when customization settings change.
     func refreshVinylStyle() {
         guard phase.isPlaybackStage, let album = selected else { return }
@@ -1474,127 +1674,410 @@ final class VinylSceneController: ObservableObject {
         vinylPivot = fresh
     }
 
-    /// Customizable 3D Resonator / Vinyl Platter supporting 5 themes:
-    /// Arcane Seal, Cyber Prism, Sakura Orbit, Solar Halo, and Obsidian LP.
+    /// Customizable 3D Resonator supporting 6 sculptural 3D forms, 7 themes (including Custom RGB),
+    /// 4 acoustic spectrum styles, 0..4 gyroscopic orbital rings, and 0..24 floating crystal shards.
     private func makeVinylNode(album: VinylAlbum) -> SCNNode {
         visualizerBars.removeAll()
-        smoothedBands = Array(repeating: 0.12, count: 36)
+        smoothedBands = Array(repeating: 0.12, count: 48)
         visualizerRingNode = nil
         magicOuterRing = nil
         magicStarCrest = nil
         orbitalRingOuter = nil
         orbitalRingInner = nil
+        orbitalRings.removeAll()
+        formAnimatedNodes.removeAll()
         glassPulseCore = nil
         manaShards.removeAll()
 
         let style = currentVinylStyle()
+        let form = currentVinylForm()
+        let spectrumStyle = currentSpectrumStyle()
+        activeForm = form
+        activeSpectrumStyle = spectrumStyle
+
         let pal = style.palette
         let simplified = LegacyMacPerf.isSimplifiedActive
         let showRings = !simplified && (UserDefaults.standard.object(forKey: "vinyl3DShowRings") as? Bool ?? true)
+        let ringCountPref = UserDefaults.standard.object(forKey: "vinyl3DRingCount") as? Int ?? 2
+        let ringCount = showRings ? min(4, max(0, ringCountPref)) : 0
         let showParticles = !simplified && (UserDefaults.standard.object(forKey: "vinyl3DParticles") as? Bool ?? true)
+        let shardCountPref = UserDefaults.standard.object(forKey: "vinyl3DShardCount") as? Int ?? 12
+        let shardCount = showParticles ? min(24, max(0, shardCountPref)) : 0
         let glow = CGFloat(min(1.5, max(0.4, UserDefaults.standard.object(forKey: "vinyl3DGlow") as? Double ?? 1.0)))
 
         let pivot = SCNNode()
         pivot.name = "vinyl"
 
-        if style == .classic {
-            let lpDisc = SCNCylinder(radius: 1.04, height: 0.018)
-            lpDisc.radialSegmentCount = 120
-            let grooveMat = SCNMaterial()
-            grooveMat.lightingModel = .physicallyBased
-            grooveMat.diffuse.contents = grooveTexture()
-            grooveMat.normal.contents = grooveNormalTexture()
-            grooveMat.roughness.contents = NSNumber(value: 0.24)
-            grooveMat.metalness.contents = NSNumber(value: 0.35)
-            let edgeMat = SCNMaterial()
-            edgeMat.lightingModel = .constant
-            edgeMat.diffuse.contents = pal.primary.withAlphaComponent(0.65 * min(1.0, glow))
-            lpDisc.materials = [edgeMat, grooveMat, grooveMat]
-            let lpNode = SCNNode(geometry: lpDisc)
-            lpNode.eulerAngles.x = .pi / 2
-            lpNode.position = SCNVector3(0, 0, -0.02)
-            pivot.addChildNode(lpNode)
-            magicOuterRing = lpNode
-        } else {
-            let backingDisc = SCNCylinder(radius: 1.06, height: 0.008)
-            backingDisc.radialSegmentCount = 120
-            let backingMat = SCNMaterial()
-            backingMat.lightingModel = .constant
-            backingMat.diffuse.contents = pal.backdrop
-            backingMat.isDoubleSided = true
-            backingMat.writesToDepthBuffer = false
-            backingDisc.materials = [backingMat, backingMat, backingMat]
-            let backingNode = SCNNode(geometry: backingDisc)
-            backingNode.eulerAngles.x = .pi / 2
-            backingNode.position = SCNVector3(0, 0, -0.045)
-            pivot.addChildNode(backingNode)
-
-            let outerPlane = SCNPlane(width: 2.08, height: 2.08)
-            let outerMat = SCNMaterial()
-            outerMat.lightingModel = .constant
-            outerMat.diffuse.contents = magicOuterSealTexture(for: style)
-            outerMat.blendMode = .add
-            outerMat.isDoubleSided = true
-            outerMat.writesToDepthBuffer = false
-            outerPlane.firstMaterial = outerMat
-            let outerSealNode = SCNNode(geometry: outerPlane)
-            outerSealNode.position = SCNVector3(0, 0, -0.022)
-            outerSealNode.opacity = min(1.0, 0.82 * glow)
-            pivot.addChildNode(outerSealNode)
-            magicOuterRing = outerSealNode
-
-            let crestPlane = SCNPlane(width: 1.88, height: 1.88)
-            let crestMat = SCNMaterial()
-            crestMat.lightingModel = .constant
-            crestMat.diffuse.contents = magicStarCrestTexture(for: style)
-            crestMat.blendMode = .add
-            crestMat.isDoubleSided = true
-            crestMat.writesToDepthBuffer = false
-            crestPlane.firstMaterial = crestMat
-            let crestNode = SCNNode(geometry: crestPlane)
-            crestNode.position = SCNVector3(0, 0, 0.004)
-            crestNode.opacity = min(1.0, 0.84 * glow)
-            pivot.addChildNode(crestNode)
-            magicStarCrest = crestNode
+        func additiveMat(_ color: NSColor, alpha: CGFloat) -> SCNMaterial {
+            let m = SCNMaterial()
+            m.lightingModel = .constant
+            m.diffuse.contents = color.withAlphaComponent(min(1.0, alpha * glow))
+            m.blendMode = .add
+            m.isDoubleSided = true
+            m.writesToDepthBuffer = false
+            return m
         }
 
-        // 3. 36-bar 3D Holographic Prism Spectrum Ring
-        let visualizerRing = SCNNode()
-        let barCount = 36
-        let baseRadius: CGFloat = 0.56
-        let p1 = pal.primary.usingColorSpace(.deviceRGB) ?? pal.primary
-        let p2 = pal.secondary.usingColorSpace(.deviceRGB) ?? pal.secondary
-        let p3 = pal.accent.usingColorSpace(.deviceRGB) ?? pal.accent
-        for i in 0..<barCount {
-            let fraction = CGFloat(i) / CGFloat(barCount)
-            let theta = fraction * .pi * 2.0
+        let proEnabled = (UserDefaults.standard.object(forKey: "crystal.proEnabled") as? Bool) ?? true
+        let proDiscMat = proEnabled ? (UserDefaults.standard.string(forKey: "crystal.ultraDiscMaterial") ?? "holoPrism") : "standard"
 
-            let capsule = SCNCapsule(capRadius: 0.0085, height: 0.11)
-            capsule.radialSegmentCount = 10
-            let barMat = SCNMaterial()
-            barMat.lightingModel = .constant
-            let wave = CGFloat(0.5 + 0.5 * sin(Double(theta) * 2.0))
-            let tri = CGFloat(0.5 + 0.5 * cos(Double(theta) * 3.0))
-            let r = p1.redComponent * (1.0 - wave) + (p2.redComponent * (1.0 - tri * 0.45) + p3.redComponent * tri * 0.45) * wave
-            let g = p1.greenComponent * (1.0 - wave) + (p2.greenComponent * (1.0 - tri * 0.45) + p3.greenComponent * tri * 0.45) * wave
-            let b = p1.blueComponent * (1.0 - wave) + (p2.blueComponent * (1.0 - tri * 0.45) + p3.blueComponent * tri * 0.45) * wave
-            barMat.diffuse.contents = NSColor(calibratedRed: r, green: g, blue: b, alpha: min(1.0, 0.86 * glow))
-            barMat.blendMode = .add
-            barMat.writesToDepthBuffer = false
-            capsule.firstMaterial = barMat
+        // 1 & 2. Build Selected 3D Morphology
+        switch form {
+        case .vinyl:
+            if style == .classic || proDiscMat != "standard" {
+                let lpDisc = SCNCylinder(radius: 1.04, height: 0.020)
+                lpDisc.radialSegmentCount = 120
+                let grooveMat = SCNMaterial()
+                grooveMat.lightingModel = .physicallyBased
+                grooveMat.diffuse.contents = grooveTexture()
+                grooveMat.normal.contents = grooveNormalTexture()
+                let edgeMat = SCNMaterial()
+                edgeMat.lightingModel = .physicallyBased
+                switch proDiscMat {
+                case "holoPrism":
+                    grooveMat.multiply.contents = NSColor(calibratedRed: 0.72, green: 0.86, blue: 1.0, alpha: 1.0)
+                    grooveMat.roughness.contents = NSNumber(value: 0.12)
+                    grooveMat.metalness.contents = NSNumber(value: 0.82)
+                    edgeMat.diffuse.contents = NSColor(calibratedRed: 0.35, green: 0.88, blue: 1.0, alpha: 1.0)
+                    edgeMat.emission.contents = NSColor(calibratedRed: 0.66, green: 0.36, blue: 0.98, alpha: 0.48 * min(1.0, glow))
+                    edgeMat.metalness.contents = NSNumber(value: 0.90)
+                    edgeMat.roughness.contents = NSNumber(value: 0.10)
+                case "crystalGlass":
+                    grooveMat.diffuse.contents = NSColor(calibratedRed: 0.78, green: 0.92, blue: 1.0, alpha: 0.55)
+                    grooveMat.roughness.contents = NSNumber(value: 0.06)
+                    grooveMat.metalness.contents = NSNumber(value: 0.18)
+                    grooveMat.transparency = 0.44
+                    grooveMat.fresnelExponent = 2.4
+                    edgeMat.diffuse.contents = NSColor(calibratedRed: 0.88, green: 0.96, blue: 1.0, alpha: 0.92)
+                    edgeMat.emission.contents = NSColor(calibratedRed: 0.55, green: 0.85, blue: 1.0, alpha: 0.44 * min(1.0, glow))
+                    edgeMat.roughness.contents = NSNumber(value: 0.08)
+                case "neonObsidian":
+                    grooveMat.diffuse.contents = NSColor(calibratedRed: 0.22, green: 0.18, blue: 0.36, alpha: 1.0)
+                    grooveMat.roughness.contents = NSNumber(value: 0.08)
+                    grooveMat.metalness.contents = NSNumber(value: 0.94)
+                    edgeMat.diffuse.contents = NSColor(calibratedRed: 0.95, green: 0.32, blue: 0.72, alpha: 1.0)
+                    edgeMat.emission.contents = NSColor(calibratedRed: 0.92, green: 0.24, blue: 0.72, alpha: 0.46 * min(1.0, glow))
+                    edgeMat.metalness.contents = NSNumber(value: 0.96)
+                    edgeMat.roughness.contents = NSNumber(value: 0.08)
+                default:
+                    grooveMat.roughness.contents = NSNumber(value: 0.24)
+                    grooveMat.metalness.contents = NSNumber(value: 0.35)
+                    edgeMat.lightingModel = .constant
+                    edgeMat.diffuse.contents = pal.primary.withAlphaComponent(0.65 * min(1.0, glow))
+                }
+                lpDisc.materials = [edgeMat, grooveMat, grooveMat]
+                let lpNode = SCNNode(geometry: lpDisc)
+                lpNode.eulerAngles.x = .pi / 2
+                lpNode.position = SCNVector3(0, 0, -0.02)
+                pivot.addChildNode(lpNode)
+                magicOuterRing = lpNode
+            } else {
+                let backingDisc = SCNCylinder(radius: 1.06, height: 0.008)
+                backingDisc.radialSegmentCount = 120
+                let backingMat = SCNMaterial()
+                backingMat.lightingModel = .constant
+                backingMat.diffuse.contents = pal.backdrop
+                backingMat.isDoubleSided = true
+                backingMat.writesToDepthBuffer = false
+                backingDisc.materials = [backingMat, backingMat, backingMat]
+                let backingNode = SCNNode(geometry: backingDisc)
+                backingNode.eulerAngles.x = .pi / 2
+                backingNode.position = SCNVector3(0, 0, -0.045)
+                pivot.addChildNode(backingNode)
 
-            let barNode = SCNNode(geometry: capsule)
-            barNode.position = SCNVector3(cos(theta) * baseRadius, sin(theta) * baseRadius, 0.026)
-            barNode.eulerAngles = SCNVector3(0, 0, Float(theta - .pi / 2.0))
-            visualizerRing.addChildNode(barNode)
-            visualizerBars.append(barNode)
+                let outerPlane = SCNPlane(width: 2.08, height: 2.08)
+                let outerMat = SCNMaterial()
+                outerMat.lightingModel = .constant
+                outerMat.diffuse.contents = magicOuterSealTexture(for: style)
+                outerMat.blendMode = .add
+                outerMat.isDoubleSided = true
+                outerMat.writesToDepthBuffer = false
+                outerPlane.firstMaterial = outerMat
+                let outerSealNode = SCNNode(geometry: outerPlane)
+                outerSealNode.position = SCNVector3(0, 0, -0.022)
+                outerSealNode.opacity = min(1.0, 0.82 * glow)
+                pivot.addChildNode(outerSealNode)
+                magicOuterRing = outerSealNode
+
+                let crestPlane = SCNPlane(width: 1.88, height: 1.88)
+                let crestMat = SCNMaterial()
+                crestMat.lightingModel = .constant
+                crestMat.diffuse.contents = magicStarCrestTexture(for: style)
+                crestMat.blendMode = .add
+                crestMat.isDoubleSided = true
+                crestMat.writesToDepthBuffer = false
+                crestPlane.firstMaterial = crestMat
+                let crestNode = SCNNode(geometry: crestPlane)
+                crestNode.position = SCNVector3(0, 0, 0.004)
+                crestNode.opacity = min(1.0, 0.84 * glow)
+                pivot.addChildNode(crestNode)
+                magicStarCrest = crestNode
+            }
+
+        case .armillary:
+            // Monumental 4-axis interlocking Celestial Armillary Sphere
+            let gimbalSpecs: [(r: CGFloat, pipe: CGFloat, col: NSColor, ax: CGFloat, ay: CGFloat)] = [
+                (0.76, 0.014, pal.primary, 0.35, 0.25),
+                (0.90, 0.012, pal.secondary, -0.58, 0.42),
+                (1.04, 0.011, pal.accent, 0.82, -0.35),
+                (1.16, 0.0085, pal.primary, -0.22, -0.78),
+            ]
+            for (idx, spec) in gimbalSpecs.enumerated() {
+                let gimbalGroup = SCNNode()
+                let torus = SCNTorus(ringRadius: spec.r, pipeRadius: spec.pipe)
+                torus.ringSegmentCount = 120
+                torus.firstMaterial = additiveMat(spec.col, alpha: 0.84)
+                let ringNode = SCNNode(geometry: torus)
+                ringNode.eulerAngles.x = .pi / 2
+                gimbalGroup.addChildNode(ringNode)
+
+                // Add 8 precision degree pips around each armillary gimbal
+                for p in 0..<8 {
+                    let a = CGFloat(p) * (.pi / 4.0)
+                    let pip = SCNSphere(radius: p % 2 == 0 ? 0.022 : 0.013)
+                    pip.firstMaterial = additiveMat(p % 2 == 0 ? pal.accent : spec.col, alpha: 0.94)
+                    let pipNode = SCNNode(geometry: pip)
+                    pipNode.position = SCNVector3(cos(a) * spec.r, sin(a) * spec.r, 0)
+                    gimbalGroup.addChildNode(pipNode)
+                }
+                gimbalGroup.eulerAngles = SCNVector3(spec.ax, spec.ay, 0)
+                pivot.addChildNode(gimbalGroup)
+                formAnimatedNodes.append((node: gimbalGroup, kind: "gimbal", index: idx, baseRadius: spec.r, baseAngle: spec.ax, baseZ: spec.ay))
+            }
+            // Subtle engraved equatorial backplate
+            let eqPlane = SCNPlane(width: 1.72, height: 1.72)
+            let eqMat = SCNMaterial()
+            eqMat.lightingModel = .constant
+            eqMat.diffuse.contents = magicOuterSealTexture(for: style)
+            eqMat.blendMode = .add
+            eqMat.isDoubleSided = true
+            eqMat.writesToDepthBuffer = false
+            eqPlane.firstMaterial = eqMat
+            let eqNode = SCNNode(geometry: eqPlane)
+            eqNode.position = SCNVector3(0, 0, -0.06)
+            eqNode.opacity = min(1.0, 0.42 * glow)
+            pivot.addChildNode(eqNode)
+            magicOuterRing = eqNode
+
+        case .lotus:
+            // Sculptural dual-tier 24-petal 3D Faceted Crystal Lotus
+            let tiers: [(count: Int, radius: CGFloat, w: CGFloat, h: CGFloat, z: CGFloat, kind: String, col: NSColor)] = [
+                (12, 0.84, 0.24, 0.46, -0.04, "petalOuter", pal.secondary),
+                (12, 0.62, 0.16, 0.30, 0.01, "petalInner", pal.primary),
+            ]
+            for tier in tiers {
+                for i in 0..<tier.count {
+                    let a = CGFloat(i) / CGFloat(tier.count) * .pi * 2.0 + (tier.kind == "petalInner" ? .pi / 12.0 : 0)
+                    let petal = SCNNode()
+                    let upper = SCNPyramid(width: tier.w, height: tier.h * 0.72, length: 0.045)
+                    upper.firstMaterial = additiveMat(i % 2 == 0 ? tier.col : pal.accent, alpha: 0.62)
+                    let upperNode = SCNNode(geometry: upper)
+                    upperNode.position = SCNVector3(0, tier.h * 0.12, 0)
+                    petal.addChildNode(upperNode)
+
+                    let lower = SCNPyramid(width: tier.w, height: tier.h * 0.34, length: 0.045)
+                    lower.firstMaterial = additiveMat(pal.primary, alpha: 0.48)
+                    let lowerNode = SCNNode(geometry: lower)
+                    lowerNode.eulerAngles.x = .pi
+                    lowerNode.position = SCNVector3(0, tier.h * 0.12, 0)
+                    petal.addChildNode(lowerNode)
+
+                    let spine = SCNCapsule(capRadius: 0.006, height: tier.h * 0.85)
+                    spine.firstMaterial = additiveMat(pal.accent, alpha: 0.92)
+                    let spineNode = SCNNode(geometry: spine)
+                    spineNode.position = SCNVector3(0, tier.h * 0.25, 0.025)
+                    petal.addChildNode(spineNode)
+
+                    petal.position = SCNVector3(cos(a) * tier.radius, sin(a) * tier.radius, tier.z)
+                    petal.eulerAngles = SCNVector3(0, 0, a - .pi / 2.0)
+                    pivot.addChildNode(petal)
+                    formAnimatedNodes.append((node: petal, kind: tier.kind, index: i, baseRadius: tier.radius, baseAngle: a, baseZ: tier.z))
+                }
+            }
+
+        case .prism:
+            // 18 Levitating 3D Crystalline Obelisk Spires in a radial amphitheater crown
+            let count = 18
+            for i in 0..<count {
+                let a = CGFloat(i) / CGFloat(count) * .pi * 2.0
+                let outerTier = i % 2 == 0
+                let radius: CGFloat = outerTier ? 0.94 : 0.72
+                let baseZ: CGFloat = outerTier ? -0.05 : 0.04
+                let spireH: CGFloat = outerTier ? 0.42 : 0.28
+                let spireW: CGFloat = outerTier ? 0.095 : 0.072
+
+                let monolith = SCNNode()
+                let col = i % 3 == 0 ? pal.primary : (i % 3 == 1 ? pal.secondary : pal.accent)
+
+                let body = SCNBox(width: spireW, height: spireH, length: spireW * 0.72, chamferRadius: 0.012)
+                body.firstMaterial = additiveMat(col, alpha: 0.56)
+                monolith.addChildNode(SCNNode(geometry: body))
+
+                let tip = SCNPyramid(width: spireW, height: spireH * 0.45, length: spireW * 0.72)
+                tip.firstMaterial = additiveMat(pal.accent, alpha: 0.88)
+                let tipNode = SCNNode(geometry: tip)
+                tipNode.position = SCNVector3(0, spireH * 0.5, 0)
+                monolith.addChildNode(tipNode)
+
+                let tail = SCNPyramid(width: spireW, height: spireH * 0.35, length: spireW * 0.72)
+                tail.firstMaterial = additiveMat(pal.primary, alpha: 0.65)
+                let tailNode = SCNNode(geometry: tail)
+                tailNode.eulerAngles.x = .pi
+                tailNode.position = SCNVector3(0, -spireH * 0.5, 0)
+                monolith.addChildNode(tailNode)
+
+                monolith.position = SCNVector3(cos(a) * radius, sin(a) * radius, baseZ)
+                monolith.eulerAngles = SCNVector3(0.28, 0, a - .pi / 2.0)
+                pivot.addChildNode(monolith)
+                formAnimatedNodes.append((node: monolith, kind: "monolith", index: i, baseRadius: radius, baseAngle: a, baseZ: baseZ))
+            }
+
+        case .vortex:
+            // Interstellar Event Horizon: warped accretion rings + lensing halo + polar jets
+            let discRadii: [(r: CGFloat, pipe: CGFloat, col: NSColor, alpha: CGFloat)] = [
+                (0.56, 0.014, pal.accent, 0.92),
+                (0.70, 0.018, pal.primary, 0.78),
+                (0.86, 0.016, pal.secondary, 0.68),
+                (1.02, 0.012, pal.primary, 0.55),
+                (1.16, 0.008, pal.accent, 0.45),
+            ]
+            for (idx, d) in discRadii.enumerated() {
+                let ring = SCNTorus(ringRadius: d.r, pipeRadius: d.pipe)
+                ring.ringSegmentCount = 140
+                ring.firstMaterial = additiveMat(d.col, alpha: d.alpha)
+                let node = SCNNode(geometry: ring)
+                node.eulerAngles = SCNVector3(0.62, 0, 0)
+                node.scale = SCNVector3(1.06, 0.94, 0.65)
+                pivot.addChildNode(node)
+                formAnimatedNodes.append((node: node, kind: "vortexDisc", index: idx, baseRadius: d.r, baseAngle: 0, baseZ: 0))
+            }
+            // Perpendicular gravitational lensing halo arches
+            for idx in 0..<2 {
+                let arch = SCNTorus(ringRadius: idx == 0 ? 0.92 : 1.06, pipeRadius: 0.009)
+                arch.ringSegmentCount = 120
+                arch.firstMaterial = additiveMat(idx == 0 ? pal.primary : pal.secondary, alpha: 0.72)
+                let archNode = SCNNode(geometry: arch)
+                archNode.eulerAngles = SCNVector3(0.15, idx == 0 ? 0.25 : -0.25, 0)
+                pivot.addChildNode(archNode)
+                formAnimatedNodes.append((node: archNode, kind: "vortexArc", index: idx, baseRadius: 0.92, baseAngle: 0, baseZ: 0))
+            }
+            // Relativistic polar energy needles
+            let jet = SCNCone(topRadius: 0.002, bottomRadius: 0.032, height: 1.95)
+            jet.firstMaterial = additiveMat(pal.primary, alpha: 0.48)
+            let topJet = SCNNode(geometry: jet)
+            topJet.position = SCNVector3(0, 0.95, -0.05)
+            pivot.addChildNode(topJet)
+            let botJet = SCNNode(geometry: jet)
+            botJet.eulerAngles.x = .pi
+            botJet.position = SCNVector3(0, -0.95, -0.05)
+            pivot.addChildNode(botJet)
+
+        case .chrono:
+            // Horological 3D Tourbillon Chrono Astrolabe
+            let gearConfigs: [(r: CGFloat, teeth: Int, pipe: CGFloat, col: NSColor, z: CGFloat)] = [
+                (0.98, 24, 0.015, pal.primary, -0.04),
+                (0.78, 16, 0.012, pal.secondary, -0.015),
+                (0.60, 12, 0.010, pal.accent, 0.005),
+            ]
+            for (idx, cfg) in gearConfigs.enumerated() {
+                let gearGroup = SCNNode()
+                let rim = SCNTorus(ringRadius: cfg.r, pipeRadius: cfg.pipe)
+                rim.ringSegmentCount = 120
+                rim.firstMaterial = additiveMat(cfg.col, alpha: 0.86)
+                let rimNode = SCNNode(geometry: rim)
+                rimNode.eulerAngles.x = .pi / 2
+                gearGroup.addChildNode(rimNode)
+
+                for t in 0..<cfg.teeth {
+                    let a = CGFloat(t) / CGFloat(cfg.teeth) * .pi * 2.0
+                    let tooth = SCNBox(width: 0.026, height: 0.068, length: 0.018, chamferRadius: 0.005)
+                    tooth.firstMaterial = additiveMat(t % 3 == 0 ? pal.accent : cfg.col, alpha: 0.82)
+                    let toothNode = SCNNode(geometry: tooth)
+                    toothNode.position = SCNVector3(cos(a) * (cfg.r + 0.038), sin(a) * (cfg.r + 0.038), 0)
+                    toothNode.eulerAngles.z = a - .pi / 2.0
+                    gearGroup.addChildNode(toothNode)
+                }
+                gearGroup.position = SCNVector3(0, 0, cfg.z)
+                pivot.addChildNode(gearGroup)
+                formAnimatedNodes.append((node: gearGroup, kind: "chronoGear", index: idx, baseRadius: cfg.r, baseAngle: 0, baseZ: cfg.z))
+            }
+            // 12 Floating Sapphire Hour Monoliths
+            for h in 0..<12 {
+                let a = CGFloat(h) / 12.0 * .pi * 2.0
+                let isCardinal = h % 3 == 0
+                let marker = SCNBox(width: isCardinal ? 0.028 : 0.016, height: isCardinal ? 0.14 : 0.085, length: 0.018, chamferRadius: 0.004)
+                marker.firstMaterial = additiveMat(isCardinal ? pal.accent : pal.primary, alpha: 0.94)
+                let mNode = SCNNode(geometry: marker)
+                mNode.position = SCNVector3(cos(a) * 1.10, sin(a) * 1.10, 0.01)
+                mNode.eulerAngles.z = a - .pi / 2.0
+                pivot.addChildNode(mNode)
+            }
+            // Dual luminous celestial clock hands orbiting behind core
+            for idx in 0..<2 {
+                let handGroup = SCNNode()
+                let len: CGFloat = idx == 0 ? 0.82 : 1.04
+                let needle = SCNCapsule(capRadius: idx == 0 ? 0.011 : 0.007, height: len)
+                needle.firstMaterial = additiveMat(idx == 0 ? pal.accent : pal.primary, alpha: 0.92)
+                let needleNode = SCNNode(geometry: needle)
+                needleNode.position = SCNVector3(0, len * 0.5, 0.022)
+                handGroup.addChildNode(needleNode)
+                pivot.addChildNode(handGroup)
+                formAnimatedNodes.append((node: handGroup, kind: "chronoHand", index: idx, baseRadius: len, baseAngle: 0, baseZ: 0.022))
+            }
         }
-        pivot.addChildNode(visualizerRing)
-        visualizerRingNode = visualizerRing
+
+        // 3. 3D Acoustic Spectrum Ring (Prism Bars / Liquid Wave / Floating Orbs / Off)
+        if spectrumStyle != .off {
+            let visualizerRing = SCNNode()
+            let barCount = spectrumStyle == .orbs ? 32 : 48
+            let baseRadius: CGFloat = 0.55
+            let p1 = pal.primary.usingColorSpace(.deviceRGB) ?? pal.primary
+            let p2 = pal.secondary.usingColorSpace(.deviceRGB) ?? pal.secondary
+            let p3 = pal.accent.usingColorSpace(.deviceRGB) ?? pal.accent
+            for i in 0..<barCount {
+                let fraction = CGFloat(i) / CGFloat(barCount)
+                let theta = fraction * .pi * 2.0
+                let wave = CGFloat(0.5 + 0.5 * sin(Double(theta) * 2.0))
+                let tri = CGFloat(0.5 + 0.5 * cos(Double(theta) * 3.0))
+                let r = p1.redComponent * (1.0 - wave) + (p2.redComponent * (1.0 - tri * 0.45) + p3.redComponent * tri * 0.45) * wave
+                let g = p1.greenComponent * (1.0 - wave) + (p2.greenComponent * (1.0 - tri * 0.45) + p3.greenComponent * tri * 0.45) * wave
+                let b = p1.blueComponent * (1.0 - wave) + (p2.blueComponent * (1.0 - tri * 0.45) + p3.blueComponent * tri * 0.45) * wave
+                let barMat = SCNMaterial()
+                barMat.lightingModel = .constant
+                barMat.diffuse.contents = NSColor(calibratedRed: r, green: g, blue: b, alpha: min(1.0, 0.88 * glow))
+                barMat.blendMode = .add
+                barMat.writesToDepthBuffer = false
+
+                let geom: SCNGeometry
+                switch spectrumStyle {
+                case .bars:
+                    let capsule = SCNCapsule(capRadius: 0.0078, height: 0.105)
+                    capsule.radialSegmentCount = 10
+                    geom = capsule
+                case .wave:
+                    let bead = SCNBox(width: 0.044, height: 0.018, length: 0.018, chamferRadius: 0.008)
+                    geom = bead
+                case .orbs:
+                    let orb = SCNSphere(radius: 0.018)
+                    orb.segmentCount = 14
+                    geom = orb
+                case .off:
+                    continue
+                }
+                geom.firstMaterial = barMat
+                let barNode = SCNNode(geometry: geom)
+                barNode.position = SCNVector3(cos(theta) * baseRadius, sin(theta) * baseRadius, 0.028)
+                barNode.eulerAngles = SCNVector3(0, 0, Float(theta - .pi / 2.0))
+                visualizerRing.addChildNode(barNode)
+                visualizerBars.append(barNode)
+            }
+            pivot.addChildNode(visualizerRing)
+            visualizerRingNode = visualizerRing
+        }
 
         // 4. Upright Razor-Sharp Crystal Album Core Medallion
         let coreGroup = SCNNode()
-        coreGroup.position = SCNVector3(0, 0, 0.046)
+        coreGroup.position = SCNVector3(0, 0, 0.052)
         let artPlane = SCNPlane(width: 0.78, height: 0.78)
         let artMat = SCNMaterial()
         artMat.lightingModel = .constant
@@ -1603,11 +2086,11 @@ final class VinylSceneController: ObservableObject {
         artPlane.firstMaterial = artMat
         coreGroup.addChildNode(SCNNode(geometry: artPlane))
 
-        let coreBezel = SCNTorus(ringRadius: 0.394, pipeRadius: 0.0085)
+        let coreBezel = SCNTorus(ringRadius: 0.394, pipeRadius: 0.009)
         coreBezel.ringSegmentCount = 110
         let bezelMat = SCNMaterial()
         bezelMat.lightingModel = .constant
-        bezelMat.diffuse.contents = pal.primary.withAlphaComponent(min(1.0, 0.90 * glow))
+        bezelMat.diffuse.contents = pal.primary.withAlphaComponent(min(1.0, 0.92 * glow))
         bezelMat.blendMode = .add
         coreBezel.firstMaterial = bezelMat
         let bezelNode = SCNNode(geometry: coreBezel)
@@ -1617,47 +2100,39 @@ final class VinylSceneController: ObservableObject {
         pivot.addChildNode(coreGroup)
         glassPulseCore = coreGroup
 
-        // 5. Twin Laser-Thin 3D Gyroscopic Orbital Halos
-        if showRings {
-            let outerOrbit = SCNTorus(ringRadius: 1.24, pipeRadius: 0.0045)
-            outerOrbit.ringSegmentCount = 140
-            let orbitMat1 = SCNMaterial()
-            orbitMat1.lightingModel = .constant
-            orbitMat1.diffuse.contents = pal.primary.withAlphaComponent(min(1.0, 0.72 * glow))
-            orbitMat1.blendMode = .add
-            orbitMat1.writesToDepthBuffer = false
-            outerOrbit.firstMaterial = orbitMat1
-            let outerOrbitNode = SCNNode(geometry: outerOrbit)
-            outerOrbitNode.eulerAngles = SCNVector3(Float.pi / 2 + 0.36, 0.22, 0)
-            pivot.addChildNode(outerOrbitNode)
-            orbitalRingOuter = outerOrbitNode
-
-            let innerOrbit = SCNTorus(ringRadius: 1.13, pipeRadius: 0.0038)
-            innerOrbit.ringSegmentCount = 120
-            let orbitMat2 = SCNMaterial()
-            orbitMat2.lightingModel = .constant
-            orbitMat2.diffuse.contents = pal.accent.withAlphaComponent(min(1.0, 0.68 * glow))
-            orbitMat2.blendMode = .add
-            orbitMat2.writesToDepthBuffer = false
-            innerOrbit.firstMaterial = orbitMat2
-            let innerOrbitNode = SCNNode(geometry: innerOrbit)
-            innerOrbitNode.eulerAngles = SCNVector3(Float.pi / 2 - 0.30, -0.24, 0.16)
-            pivot.addChildNode(innerOrbitNode)
-            orbitalRingInner = innerOrbitNode
+        // 5. Configurable Multi-Axis 3D Gyroscopic Orbital Halos (0..4 rings)
+        if ringCount > 0 {
+            let specs: [(r: CGFloat, pipe: CGFloat, col: NSColor, tiltX: Double, tiltY: Double, speedZ: Double, alpha: CGFloat)] = [
+                (1.13, 0.0040, pal.accent, Double.pi / 2 - 0.30, -0.24, 0.014, 0.70),
+                (1.25, 0.0048, pal.primary, Double.pi / 2 + 0.36, 0.22, -0.010, 0.74),
+                (1.37, 0.0036, pal.secondary, Double.pi / 2 - 0.56, 0.42, 0.0085, 0.62),
+                (1.49, 0.0032, pal.accent, Double.pi / 2 + 0.62, -0.44, -0.007, 0.54),
+            ]
+            for idx in 0..<ringCount {
+                let s = specs[idx]
+                let orbit = SCNTorus(ringRadius: s.r, pipeRadius: s.pipe)
+                orbit.ringSegmentCount = 136
+                orbit.firstMaterial = additiveMat(s.col, alpha: s.alpha)
+                let orbitNode = SCNNode(geometry: orbit)
+                orbitNode.eulerAngles = SCNVector3(CGFloat(s.tiltX), CGFloat(s.tiltY), CGFloat(idx) * 0.22)
+                pivot.addChildNode(orbitNode)
+                orbitalRings.append((node: orbitNode, speedZ: s.speedZ, baseTiltX: s.tiltX, baseTiltY: s.tiltY, phase: Double(idx) * 1.35))
+                if idx == 0 { orbitalRingInner = orbitNode }
+                if idx == 1 { orbitalRingOuter = orbitNode }
+            }
         }
 
-        // 6. Floating 3D Octahedral Mana Crystal Shards
-        if showParticles {
+        // 6. Configurable Floating 3D Octahedral Mana Crystal Shards (0..24)
+        if shardCount > 0 {
             let shardColors: [NSColor] = [
                 pal.primary.withAlphaComponent(min(1.0, 0.92 * glow)),
                 pal.secondary.withAlphaComponent(min(1.0, 0.92 * glow)),
                 pal.accent.withAlphaComponent(min(1.0, 0.92 * glow)),
             ]
-            let shardCount = 12
             for i in 0..<shardCount {
                 let shard = SCNNode()
-                let size: CGFloat = (i % 2 == 0) ? 0.036 : 0.026
-                let h: CGFloat = size * 1.45
+                let size: CGFloat = (i % 2 == 0) ? 0.036 : 0.025
+                let h: CGFloat = size * 1.48
                 let mat = SCNMaterial()
                 mat.lightingModel = .constant
                 mat.diffuse.contents = shardColors[i % shardColors.count]
@@ -1666,8 +2141,7 @@ final class VinylSceneController: ObservableObject {
 
                 let topPyr = SCNPyramid(width: size, height: h, length: size)
                 topPyr.firstMaterial = mat
-                let topNode = SCNNode(geometry: topPyr)
-                shard.addChildNode(topNode)
+                shard.addChildNode(SCNNode(geometry: topPyr))
 
                 let botPyr = SCNPyramid(width: size, height: h, length: size)
                 botPyr.firstMaterial = mat
@@ -1676,8 +2150,8 @@ final class VinylSceneController: ObservableObject {
                 shard.addChildNode(botNode)
 
                 let startAngle = CGFloat(i) / CGFloat(shardCount) * .pi * 2.0
-                let radius: CGFloat = 1.02 + CGFloat((i * 37) % 10) * 0.034
-                let baseZ: CGFloat = CGFloat(((i % 5) - 2)) * 0.09
+                let radius: CGFloat = 1.04 + CGFloat((i * 37) % 12) * 0.038
+                let baseZ: CGFloat = CGFloat(((i % 5) - 2)) * 0.10
                 let speed: CGFloat = (i % 2 == 0 ? 1.0 : -0.82) * (0.28 + CGFloat(i % 3) * 0.09)
                 let phase = Double(i) * 0.73
                 shard.position = SCNVector3(cos(startAngle) * radius, sin(startAngle) * radius, baseZ)
@@ -1691,7 +2165,8 @@ final class VinylSceneController: ObservableObject {
 
     /// High-resolution 1024×1024 transparent outer arcane rune & star-orbit seal texture.
     private func magicOuterSealTexture(for style: Vinyl3DStyle) -> NSImage {
-        if let cached = Self.cachedMagicOuterSeals[style.rawValue] { return cached }
+        let cacheKey = style.paletteCacheKey
+        if let cached = Self.cachedMagicOuterSeals[cacheKey] { return cached }
         let size = 1024
         let s = CGFloat(size)
         let cx = s * 0.5
@@ -1813,13 +2288,15 @@ final class VinylSceneController: ObservableObject {
 
         let img = ctx.makeImage().map { NSImage(cgImage: $0, size: NSSize(width: size, height: size)) }
             ?? NSImage(size: NSSize(width: size, height: size))
-        Self.cachedMagicOuterSeals[style.rawValue] = img
+        if Self.cachedMagicOuterSeals.count > 16 { Self.cachedMagicOuterSeals.removeAll() }
+        Self.cachedMagicOuterSeals[cacheKey] = img
         return img
     }
 
     /// High-resolution 1024×1024 transparent counter-rotating octagram/hexagram magic crest texture.
     private func magicStarCrestTexture(for style: Vinyl3DStyle) -> NSImage {
-        if let cached = Self.cachedMagicStarCrests[style.rawValue] { return cached }
+        let cacheKey = style.paletteCacheKey
+        if let cached = Self.cachedMagicStarCrests[cacheKey] { return cached }
         let size = 1024
         let s = CGFloat(size)
         let cx = s * 0.5
@@ -1907,7 +2384,8 @@ final class VinylSceneController: ObservableObject {
 
         let img = ctx.makeImage().map { NSImage(cgImage: $0, size: NSSize(width: size, height: size)) }
             ?? NSImage(size: NSSize(width: size, height: size))
-        Self.cachedMagicStarCrests[style.rawValue] = img
+        if Self.cachedMagicStarCrests.count > 16 { Self.cachedMagicStarCrests.removeAll() }
+        Self.cachedMagicStarCrests[cacheKey] = img
         return img
     }
 

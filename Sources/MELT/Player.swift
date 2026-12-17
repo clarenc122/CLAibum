@@ -14,6 +14,9 @@ import UniformTypeIdentifiers
     var volume: Double = 0.8 { didSet { fadeTask?.cancel(); audio.volume = Float(volume) } }
     var outputDeviceUID: String? { didSet { audio.audioOutputDeviceUniqueID = outputDeviceUID } }
     var crossfadeSeconds: Double = UserDefaults.standard.double(forKey: "crossfadeSeconds")
+    var playbackRate: Double = 1.0
+    var preservePitch: Bool = true
+    var configureAudioMix: ((AVPlayerItem) -> Void)?
     var shuffle = false { didSet { if shuffle != oldValue { reorderRemaining() } } }
     private var fadeTask: Task<Void, Never>?
     private var orderedQueue: [Track] = []
@@ -58,7 +61,7 @@ import UniformTypeIdentifiers
                 self.recover(item)
             }
         }
-        observer = audio.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] _ in
+        observer = audio.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.10, preferredTimescale: 600), queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 // A periodic callback queued by the old item may run after a skip.
                 guard let self else { return }
@@ -67,7 +70,8 @@ import UniformTypeIdentifiers
                 let seconds = item.currentTime().seconds
                 guard seconds.isFinite else { return }
                 if abs(seconds - self.progress) > 0.01 {
-                    if Date() >= self.seekLockUntil || abs(seconds - self.seekTarget) <= 1.2 {
+                    if Date() >= self.seekLockUntil || abs(seconds - self.seekTarget) <= 0.8 {
+                        if Date() < self.seekLockUntil { self.seekLockUntil = .distantPast }
                         self.progress = seconds
                     }
                 }
@@ -123,10 +127,15 @@ import UniformTypeIdentifiers
         let url = URL(fileURLWithPath: track.path)
         if let prepared = audio.items().dropFirst().first,
            (prepared.asset as? AVURLAsset)?.url == url, prepared.status != .failed {
+            prepared.audioTimePitchAlgorithm = preservePitch ? .timeDomain : .varispeed
+            if prepared.audioMix == nil { configureAudioMix?(prepared) }
             audio.advanceToNextItem()
         } else {
             audio.removeAllItems()
-            audio.insert(AVPlayerItem(url: url), after: nil)
+            let item = AVPlayerItem(url: url)
+            item.audioTimePitchAlgorithm = preservePitch ? .timeDomain : .varispeed
+            configureAudioMix?(item)
+            audio.insert(item, after: nil)
         }
         observedItem = audio.currentItem
         markCurrent(track, at: index)
@@ -148,7 +157,8 @@ import UniformTypeIdentifiers
             audio.volume = Float(volume)
         }
         wantsPlayback = true
-        audio.playImmediately(atRate: 1.0)
+        playing = true
+        audio.playImmediately(atRate: Float(playbackRate))
         prepareNextItem()
     }
 
@@ -190,7 +200,10 @@ import UniformTypeIdentifiers
         markCurrent(queue[next], at: next)
         fadeTask?.cancel()
         audio.volume = Float(volume)
+        item.audioTimePitchAlgorithm = preservePitch ? .timeDomain : .varispeed
+        if item.audioMix == nil { configureAudioMix?(item) }
         playing = wantsPlayback
+        if wantsPlayback { audio.rate = Float(playbackRate) }
         prepareNextItem()
         publish(force: true)
     }
@@ -234,9 +247,25 @@ import UniformTypeIdentifiers
         }
         guard let target, FileManager.default.fileExists(atPath: target) else { return }
         let item = AVPlayerItem(url: URL(fileURLWithPath: target))
+        item.audioTimePitchAlgorithm = preservePitch ? .timeDomain : .varispeed
+        configureAudioMix?(item)
         if audio.canInsert(item, after: currentItem) {
             audio.insert(item, after: currentItem)
             preparedItem = item
+        }
+    }
+    func applyPlaybackSettings(rate: Double, preservePitch: Bool) {
+        let clamped = max(0.65, min(1.35, rate.isFinite ? rate : 1.0))
+        self.playbackRate = clamped
+        self.preservePitch = preservePitch
+        let algo: AVAudioTimePitchAlgorithm = preservePitch ? .timeDomain : .varispeed
+        audio.currentItem?.audioTimePitchAlgorithm = algo
+        preparedItem?.audioTimePitchAlgorithm = algo
+        if let currentItem = audio.currentItem, currentItem.audioMix == nil {
+            configureAudioMix?(currentItem)
+        }
+        if wantsPlayback && (playing || audio.timeControlStatus == .playing) {
+            audio.rate = Float(clamped)
         }
     }
     func resume() {
@@ -250,7 +279,9 @@ import UniformTypeIdentifiers
         if duration > 0 && progress >= duration { seek(0) }
         wantsPlayback = true
         playing = true
-        audio.playImmediately(atRate: 1.0)
+        audio.currentItem?.audioTimePitchAlgorithm = preservePitch ? .timeDomain : .varispeed
+        if let item = audio.currentItem, item.audioMix == nil { configureAudioMix?(item) }
+        audio.playImmediately(atRate: Float(playbackRate))
         publish()
     }
     func pause() { retryTask?.cancel(); retryTask = nil; wantsPlayback = false; audio.pause(); playing = false; publish() }
@@ -259,9 +290,10 @@ import UniformTypeIdentifiers
         guard current != nil, value.isFinite else { return }
         let target = max(0, min(duration, value))
         seekTarget = target
-        seekLockUntil = Date().addingTimeInterval(0.8)
+        seekLockUntil = Date().addingTimeInterval(0.5)
         progress = target
         audio.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        publish(force: true)
     }
     func next(automatic: Bool = false) {
         if automatic, shouldStopOnAutomaticTrackEnd?() == true {

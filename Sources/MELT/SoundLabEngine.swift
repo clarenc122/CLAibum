@@ -19,7 +19,19 @@ final class SoundLabEngine: ObservableObject {
         didSet { UserDefaults.standard.set(eqPreset, forKey: "crystal.eqPreset") }
     }
     @Published var eqBands: [Double] {
-        didSet { UserDefaults.standard.set(eqBands, forKey: "crystal.eqBands") }
+        didSet {
+            UserDefaults.standard.set(eqBands, forKey: "crystal.eqBands")
+            if fxConfig.eqBands != eqBands {
+                fxConfig.eqBands = eqBands
+            }
+        }
+    }
+    @Published var fxConfig: AudioFXConfig {
+        didSet {
+            persistFXConfig()
+            SoundLabDSP.shared.updateConfig(fxConfig)
+            onFXChanged?(fxConfig)
+        }
     }
     @Published private(set) var sleepRemainingSec: Int = 0
 
@@ -27,16 +39,35 @@ final class SoundLabEngine: ObservableObject {
     var onSetVolume: ((Double) -> Void)?
     var onGetVolume: (() -> Double)?
     var onTickNotify: (() -> Void)?
+    var onFXChanged: ((AudioFXConfig) -> Void)?
 
     private var sleepTimerTask: Task<Void, Never>?
 
     private init() {
         let savedPreset = UserDefaults.standard.string(forKey: "crystal.eqPreset") ?? "flat"
         self.eqPreset = savedPreset
+        let loadedBands: [Double]
         if let saved = UserDefaults.standard.array(forKey: "crystal.eqBands") as? [Double], saved.count == 10 {
-            self.eqBands = saved
+            loadedBands = saved
         } else {
-            self.eqBands = Self.presets[savedPreset] ?? Self.presets["flat"]!
+            loadedBands = Self.presets[savedPreset] ?? Self.presets["flat"]!
+        }
+        self.eqBands = loadedBands
+
+        var loadedFX = AudioFXConfig()
+        if let data = UserDefaults.standard.data(forKey: "crystal.soundLabFX"),
+           let decoded = try? JSONDecoder().decode(AudioFXConfig.self, from: data) {
+            loadedFX = decoded
+        }
+        loadedFX.eqBands = loadedBands
+        loadedFX.clamp()
+        self.fxConfig = loadedFX
+        SoundLabDSP.shared.updateConfig(loadedFX)
+    }
+
+    private func persistFXConfig() {
+        if let data = try? JSONEncoder().encode(fxConfig) {
+            UserDefaults.standard.set(data, forKey: "crystal.soundLabFX")
         }
     }
 
@@ -50,6 +81,48 @@ final class SoundLabEngine: ObservableObject {
         guard bands.count == 10 else { return }
         eqBands = bands.map { max(-12, min(12, $0)) }
         eqPreset = "custom"
+    }
+
+    func applyAtmospherePreset(_ id: String) {
+        var next = AudioFXConfig.atmospherePresetConfig(id, base: fxConfig)
+        next.eqBands = eqBands
+        fxConfig = next
+    }
+
+    func updateFX(from dict: [String: Any]) {
+        var next = fxConfig
+        func num(_ key: String) -> Double? { (dict[key] as? NSNumber)?.doubleValue }
+        if let v = dict["atmospherePreset"] as? String { next.atmospherePreset = v }
+        if let v = dict["surroundMode"] as? String { next.surroundMode = v }
+        if let v = num("infinityStrength") { next.infinityStrength = v }
+        if let v = num("infinityPulse") { next.infinityPulse = v }
+        if let v = num("infinityPeriod") { next.infinityPeriod = v }
+        if let v = dict["infinityReturnMode"] as? String { next.infinityReturnMode = v }
+        if let v = num("orbitSpeed") { next.orbitSpeed = v }
+        if let v = num("orbitRadius") { next.orbitRadius = v }
+        if let v = num("elevationDepth") { next.elevationDepth = v }
+        if let v = num("manualAngleDeg") { next.manualAngleDeg = v }
+        if let v = num("manualElevation") { next.manualElevation = v }
+        if let v = num("playbackRate") { next.playbackRate = v }
+        if let v = dict["preservePitch"] as? Bool { next.preservePitch = v }
+        if let v = num("reverbMix") { next.reverbMix = v }
+        if let v = dict["reverbRoom"] as? String { next.reverbRoom = v }
+        if let v = num("vinylCrackle") { next.vinylCrackle = v }
+        if let v = num("bassPunch") { next.bassPunch = v }
+        if let v = num("stereoWidth") { next.stereoWidth = v }
+        if let v = dict["harmanTone"] as? Bool { next.harmanTone = v }
+        if let v = dict["autoLoudness"] as? Bool { next.autoLoudness = v }
+        if let v = num("spatialDistance") { next.spatialDistance = v }
+        if let v = num("roomSize") { next.roomSize = v }
+        if let v = num("wallReflection") { next.wallReflection = v }
+        if let v = num("earlyReflection") { next.earlyReflection = v }
+        next.eqBands = eqBands
+        next.clamp()
+        fxConfig = next
+    }
+
+    var fxDictionary: [String: Any] {
+        fxConfig.toDictionary()
     }
 
     func setSleepTimer(minutes: Int) {

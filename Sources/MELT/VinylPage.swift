@@ -55,6 +55,13 @@ struct VinylPage: View {
     @State private var mouseMonitor: Any?
 
     @AppStorage("vinyl3DStyle") private var vinyl3DStyle = "arcane"
+    @AppStorage("vinyl3DForm") private var vinyl3DForm = Vinyl3DForm.vinyl.rawValue
+    @AppStorage("vinyl3DSpectrumStyle") private var vinyl3DSpectrumStyle = Vinyl3DSpectrumStyle.bars.rawValue
+    @AppStorage("vinyl3DRingCount") private var vinyl3DRingCount = 2
+    @AppStorage("vinyl3DShardCount") private var vinyl3DShardCount = 12
+    @AppStorage("vinyl3DCustomPrimary") private var vinyl3DCustomPrimary = "#60a5fa"
+    @AppStorage("vinyl3DCustomSecondary") private var vinyl3DCustomSecondary = "#a855f7"
+    @AppStorage("vinyl3DCustomAccent") private var vinyl3DCustomAccent = "#f472b6"
     @AppStorage("vinyl3DParticleForm") private var vinyl3DParticleForm = VinylParticleForm.stardust.rawValue
     @AppStorage("vinyl3DParticleLyrics") private var vinyl3DParticleLyrics = true
     @AppStorage("vinyl3DAutoHideHUD") private var vinyl3DAutoHideHUD = true
@@ -308,6 +315,9 @@ struct VinylPage: View {
             if ProcessInfo.processInfo.environment["MELT_VINYL_STEP"] != nil {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) { controller.stepCarousel(1) }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("CLAibumVinylStyleDidChange"))) { _ in
+            controller.refreshVinylStyle()
         }
         .onChange(of: player.volume) { _, newVol in
             let v = Double(newVol)
@@ -1560,18 +1570,133 @@ struct VinylPage: View {
         .buttonStyle(LiquidPressButtonStyle())
     }
 
+    private func hexString(from color: Color) -> String {
+        let ns = NSColor(color).usingColorSpace(.sRGB) ?? NSColor.systemBlue
+        let r = Int(round(min(1, max(0, ns.redComponent)) * 255))
+        let g = Int(round(min(1, max(0, ns.greenComponent)) * 255))
+        let b = Int(round(min(1, max(0, ns.blueComponent)) * 255))
+        return String(format: "#%02x%02x%02x", r, g, b)
+    }
+
+    private func colorBinding(for hexStorage: Binding<String>, fallback: NSColor) -> Binding<Color> {
+        Binding<Color>(
+            get: { Color(nsColor: Vinyl3DStyle.color(fromHex: hexStorage.wrappedValue, fallback: fallback)) },
+            set: { newColor in
+                hexStorage.wrappedValue = hexString(from: newColor)
+                controller.refreshVinylStyle()
+            }
+        )
+    }
+
+    private func vinylFormChip(_ form: Vinyl3DForm) -> some View {
+        let active = vinyl3DForm == form.rawValue
+        let tintColor = Color(red: 0.78, green: 0.56, blue: 1.0)
+        return Button {
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.65)) {
+                vinyl3DForm = form.rawValue
+            }
+            controller.refreshVinylStyle()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: form.symbol)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(active ? tintColor : .white.opacity(0.72))
+                Text(form.title)
+                    .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(Color.white.opacity(active ? 1.0 : 0.78))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(active ? tintColor.opacity(0.24) : Color.white.opacity(0.06))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(active ? tintColor.opacity(0.78) : Color.white.opacity(0.11), lineWidth: 1)
+            )
+        }
+        .buttonStyle(LiquidPressButtonStyle())
+    }
+
+    private func spectrumChip(_ spec: Vinyl3DSpectrumStyle) -> some View {
+        let active = vinyl3DSpectrumStyle == spec.rawValue
+        let tintColor = Color(red: 0.36, green: 0.86, blue: 1.0)
+        return Button {
+            vinyl3DSpectrumStyle = spec.rawValue
+            controller.refreshVinylStyle()
+        } label: {
+            Text(spec.title)
+                .font(.system(size: 11, weight: active ? .semibold : .medium))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+                .foregroundStyle(Color.white.opacity(active ? 1.0 : 0.74))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(active ? tintColor.opacity(0.24) : Color.white.opacity(0.06))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(active ? tintColor.opacity(0.76) : Color.white.opacity(0.11), lineWidth: 1)
+                )
+        }
+        .buttonStyle(LiquidPressButtonStyle())
+    }
+
+    private func randomizeCustomStudio() {
+        let palettes: [(String, String, String)] = [
+            ("#38bdf8", "#818cf8", "#f472b6"),
+            ("#34d399", "#06b6d4", "#fde047"),
+            ("#fb7185", "#c084fc", "#60a5fa"),
+            ("#f59e0b", "#ef4444", "#fef08a"),
+            ("#a78bfa", "#2dd4bf", "#f9a8d4"),
+            ("#60a5fa", "#3b82f6", "#e879f9"),
+        ]
+        let pick = palettes.randomElement() ?? ("#60a5fa", "#a855f7", "#f472b6")
+        vinyl3DStyle = Vinyl3DStyle.custom.rawValue
+        vinyl3DCustomPrimary = pick.0
+        vinyl3DCustomSecondary = pick.1
+        vinyl3DCustomAccent = pick.2
+        if let f = Vinyl3DForm.allCases.randomElement() {
+            vinyl3DForm = f.rawValue
+        }
+        if let pf = VinylParticleForm.allCases.randomElement() {
+            vinyl3DParticleForm = pf.rawValue
+        }
+        controller.refreshVinylStyle()
+    }
+
     private var customizerOverlay: some View {
-        VStack(alignment: .leading, spacing: 13) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
                 HStack(spacing: 7) {
                     Image(systemName: "sparkles")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Color(red: 0.72, green: 0.56, blue: 1.0))
-                    Text(tr("3D 黑胶空间定制", "3D Vinyl Studio"))
+                    Text(tr("3D 黑胶空间工坊", "3D Vinyl Studio"))
                         .font(.system(size: 13.5, weight: .bold))
                         .foregroundStyle(.white)
                 }
                 Spacer()
+                Button {
+                    randomizeCustomStudio()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "dice.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text(tr("随机灵感", "Inspire"))
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(.white.opacity(0.88))
+                    .padding(.horizontal, 9)
+                    .frame(height: 25)
+                    .softLiquidGlass(shape: Capsule(), interactive: true)
+                }
+                .buttonStyle(LiquidPressButtonStyle())
                 Button {
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.72)) { showCustomizer = false }
                 } label: {
@@ -1584,110 +1709,209 @@ struct VinylPage: View {
                 .buttonStyle(LiquidPressButtonStyle(isCircular: true))
             }
 
-            VStack(alignment: .leading, spacing: 7) {
-                Text(tr("4 万级 GPU 粒子形态", "40K GPU Particle Form"))
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.64))
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
-                    ForEach(VinylParticleForm.allCases) { form in
-                        particleFormChip(form)
-                    }
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 7) {
-                Text(tr("黑胶主题样式", "Vinyl Theme"))
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.62))
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 7) {
-                    ForEach(Vinyl3DStyle.allCases) { style in
-                        vinylStyleChip(style)
-                    }
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 9) {
-                HStack {
-                    Text(tr("唱片缩放", "Scale"))
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.76))
-                    Spacer()
-                    Text(String(format: "%.0f%%", spaceVinylScale * 100))
-                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.62))
-                }
-                Slider(value: $spaceVinylScale, in: 0.85...1.25)
-                    .tint(Color(red: 0.64, green: 0.44, blue: 1.0))
-                    .onChange(of: spaceVinylScale) { _, _ in controller.refreshVinylStyle() }
-
-                HStack {
-                    Text(tr("旋转速率", "Spin Speed"))
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.76))
-                    Spacer()
-                    Text(String(format: "%.1f×", vinyl3DSpinSpeed))
-                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.62))
-                }
-                Slider(value: $vinyl3DSpinSpeed, in: 0.4...2.2)
-                    .tint(Color(red: 0.28, green: 0.82, blue: 1.0))
-
-                HStack {
-                    Text(tr("粒子与流光亮度", "Particle & Glow Intensity"))
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.76))
-                    Spacer()
-                    Text(String(format: "%.0f%%", vinyl3DGlow * 100))
-                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.62))
-                }
-                Slider(value: $vinyl3DGlow, in: 0.4...1.5)
-                    .tint(Color(red: 0.96, green: 0.48, blue: 0.86))
-                    .onChange(of: vinyl3DGlow) { _, _ in controller.refreshVinylStyle() }
-            }
-
-            VStack(spacing: 8) {
-                Toggle(tr("粒子动态歌词（组成发光文字）", "Particle-Formed Lyrics"), isOn: $vinyl3DParticleLyrics)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.92))
-
-                Toggle(tr("鼠标移开自动隐藏控制栏", "Auto-Hide Controls on Leave"), isOn: $vinyl3DAutoHideHUD)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.90))
-                    .onChange(of: vinyl3DAutoHideHUD) { _, enabled in
-                        if !enabled {
-                            wakeTopHUD()
-                            wakeBottomHUD()
-                        } else {
-                            scheduleTopHUDHide(delay: 1.8)
-                            scheduleBottomHUDHide(delay: 2.2)
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 13) {
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text(tr("3D 唱片形态（6 种立体几何）", "3D Resonator Form"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.66))
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+                            ForEach(Vinyl3DForm.allCases) { form in
+                                vinylFormChip(form)
+                            }
                         }
                     }
 
-                Toggle(tr("3D 悬浮晶屑粒子", "3D Mana Crystal Shards"), isOn: $vinyl3DParticles)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.88))
-                    .onChange(of: vinyl3DParticles) { _, _ in controller.refreshVinylStyle() }
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text(tr("4 万级 GPU 粒子形态（7 种）", "40K GPU Particle Form"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.64))
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+                            ForEach(VinylParticleForm.allCases) { form in
+                                particleFormChip(form)
+                            }
+                        }
+                    }
 
-                Toggle(tr("双轨星环光晕", "Twin Orbital Halos"), isOn: $vinyl3DShowRings)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.88))
-                    .onChange(of: vinyl3DShowRings) { _, _ in controller.refreshVinylStyle() }
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text(tr("主题配色与自定义", "Theme & Custom Palette"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.64))
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+                            ForEach(Vinyl3DStyle.allCases) { style in
+                                vinylStyleChip(style)
+                            }
+                        }
+
+                        if vinyl3DStyle == Vinyl3DStyle.custom.rawValue {
+                            VStack(spacing: 8) {
+                                ColorPicker(
+                                    tr("主光色", "Primary Glow"),
+                                    selection: colorBinding(for: $vinyl3DCustomPrimary, fallback: .systemCyan),
+                                    supportsOpacity: false
+                                )
+                                ColorPicker(
+                                    tr("副光色", "Secondary Glow"),
+                                    selection: colorBinding(for: $vinyl3DCustomSecondary, fallback: .systemPurple),
+                                    supportsOpacity: false
+                                )
+                                ColorPicker(
+                                    tr("星光点缀", "Accent Spark"),
+                                    selection: colorBinding(for: $vinyl3DCustomAccent, fallback: .systemPink),
+                                    supportsOpacity: false
+                                )
+                            }
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.86))
+                            .padding(10)
+                            .background(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(Color.white.opacity(0.06))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
+                                    )
+                            )
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text(tr("声波频谱形态", "Spectrum Style"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.64))
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+                            ForEach(Vinyl3DSpectrumStyle.allCases) { spec in
+                                spectrumChip(spec)
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 9) {
+                        HStack {
+                            Text(tr("唱片缩放", "Scale"))
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.76))
+                            Spacer()
+                            Text(String(format: "%.0f%%", spaceVinylScale * 100))
+                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.62))
+                        }
+                        Slider(value: $spaceVinylScale, in: 0.85...1.25)
+                            .tint(Color(red: 0.64, green: 0.44, blue: 1.0))
+                            .onChange(of: spaceVinylScale) { _, _ in controller.refreshVinylStyle() }
+
+                        HStack {
+                            Text(tr("旋转速率", "Spin Speed"))
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.76))
+                            Spacer()
+                            Text(String(format: "%.1f×", vinyl3DSpinSpeed))
+                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.62))
+                        }
+                        Slider(value: $vinyl3DSpinSpeed, in: 0.4...2.2)
+                            .tint(Color(red: 0.28, green: 0.82, blue: 1.0))
+
+                        HStack {
+                            Text(tr("粒子与流光亮度", "Particle & Glow Intensity"))
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.76))
+                            Spacer()
+                            Text(String(format: "%.0f%%", vinyl3DGlow * 100))
+                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.62))
+                        }
+                        Slider(value: $vinyl3DGlow, in: 0.4...1.5)
+                            .tint(Color(red: 0.96, green: 0.48, blue: 0.86))
+                            .onChange(of: vinyl3DGlow) { _, _ in controller.refreshVinylStyle() }
+
+                        HStack {
+                            Text(tr("立体轨道星环层数", "Orbital Halo Rings"))
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.76))
+                            Spacer()
+                            Text("\(vinyl3DRingCount) " + tr("层", "rings"))
+                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.62))
+                        }
+                        Slider(
+                            value: Binding(
+                                get: { Double(vinyl3DRingCount) },
+                                set: { vinyl3DRingCount = Int($0.rounded()) }
+                            ),
+                            in: 0...4,
+                            step: 1
+                        )
+                        .tint(Color(red: 0.42, green: 0.82, blue: 1.0))
+                        .onChange(of: vinyl3DRingCount) { _, _ in controller.refreshVinylStyle() }
+
+                        HStack {
+                            Text(tr("3D 悬浮晶屑数量", "3D Crystal Shards"))
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.76))
+                            Spacer()
+                            Text("\(vinyl3DShardCount)")
+                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.62))
+                        }
+                        Slider(
+                            value: Binding(
+                                get: { Double(vinyl3DShardCount) },
+                                set: { vinyl3DShardCount = Int($0.rounded()) }
+                            ),
+                            in: 0...24,
+                            step: 2
+                        )
+                        .tint(Color(red: 0.82, green: 0.56, blue: 1.0))
+                        .onChange(of: vinyl3DShardCount) { _, _ in controller.refreshVinylStyle() }
+                    }
+
+                    VStack(spacing: 8) {
+                        Toggle(tr("粒子动态歌词（组成发光文字）", "Particle-Formed Lyrics"), isOn: $vinyl3DParticleLyrics)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.92))
+
+                        Toggle(tr("鼠标移开自动隐藏控制栏", "Auto-Hide Controls on Leave"), isOn: $vinyl3DAutoHideHUD)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.90))
+                            .onChange(of: vinyl3DAutoHideHUD) { _, enabled in
+                                if !enabled {
+                                    wakeTopHUD()
+                                    wakeBottomHUD()
+                                } else {
+                                    scheduleTopHUDHide(delay: 1.8)
+                                    scheduleBottomHUDHide(delay: 2.2)
+                                }
+                            }
+
+                        Toggle(tr("3D 悬浮晶屑粒子", "3D Mana Crystal Shards"), isOn: $vinyl3DParticles)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.88))
+                            .onChange(of: vinyl3DParticles) { _, _ in controller.refreshVinylStyle() }
+
+                        Toggle(tr("立体轨道星环光晕", "3D Orbital Halos"), isOn: $vinyl3DShowRings)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.88))
+                            .onChange(of: vinyl3DShowRings) { _, _ in controller.refreshVinylStyle() }
+                    }
+                }
+                .padding(.vertical, 2)
             }
+            .frame(maxHeight: 540)
         }
         .padding(16)
-        .frame(width: 300)
+        .frame(width: 332)
         .background {
             RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .fill(Color(red: 0.06, green: 0.07, blue: 0.13).opacity(0.86))
+                .fill(Color(red: 0.06, green: 0.07, blue: 0.13).opacity(0.88))
         }
         .softLiquidGlass(shape: RoundedRectangle(cornerRadius: 24, style: .continuous), interactive: false)
     }

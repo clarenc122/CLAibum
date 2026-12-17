@@ -102,6 +102,15 @@ struct IgnitionOverlay: View {
     @AppStorage("ignitionSound") private var sound = true
     @AppStorage("ignitionVolume") private var volumeSetting = 0.72
     @AppStorage("ignitionTheme") private var ignitionTheme = "orbital"
+    @AppStorage("ignitionStyle") private var ignitionStyleRaw = MeltIgnitionStyle.grandOdyssey.rawValue
+
+    private var activeStyle: MeltIgnitionStyle {
+        MeltIgnitionStyle(rawValue: ignitionStyleRaw) ?? .grandOdyssey
+    }
+
+    private var logoStartU: Double {
+        activeStyle == .grandOdyssey ? 0.785 : (activeStyle == .orbital ? 0.685 : 0.68)
+    }
 
     private var normSpotlight: Double { spotlight > 1.0 ? spotlight / 100.0 : spotlight }
     private var normGlass: Double { glass > 1.0 ? glass / 100.0 : glass }
@@ -122,14 +131,7 @@ struct IgnitionOverlay: View {
     private var hold: Double? { ProcessInfo.processInfo.environment["MELT_IGNITION_HOLD"].flatMap(Double.init) }
 
     private var filmDuration: Double {
-        let base: Double
-        switch timeline.mode {
-        case .full: base = 7.0
-        case .lite: base = 4.8
-        case .logoOnly: base = 2.8
-        case .direct: base = 0.0
-        }
-        return base * timeline.speed.scale
+        activeStyle.duration(for: timeline.mode, speed: timeline.speed)
     }
 
     private static let cachedCrystalLogo: NSImage? = {
@@ -183,8 +185,10 @@ struct IgnitionOverlay: View {
         origin = Date().timeIntervalSinceReferenceDate
         leadIn = hold == nil ? 0.08 : 0
         if sound {
-            MeltIgnitionAudio.shared.startOrbital(
+            MeltIgnitionAudio.shared.startStyled(
                 duration: total,
+                style: activeStyle,
+                logoStartU: logoStartU,
                 logoOnly: timeline.mode == .logoOnly,
                 volume: normVolume * 0.85,
                 atHostTime: hostTicksFromNow(leadIn)
@@ -276,56 +280,127 @@ struct IgnitionOverlay: View {
     @ViewBuilder
     private func film(t: Double, size: CGSize) -> some View {
         let palette = themedPalette
-        let state = OrbitalSplashState(
-            time: t,
-            duration: max(0.1, filmDuration),
-            logoOnly: timeline.mode == .logoOnly,
-            spotlight: normSpotlight,
-            glass: normGlass,
-            particles: normParticles
-        )
+        let style = activeStyle
+        let duration = max(0.1, filmDuration)
 
-        ZStack {
-            // Deep cosmic backdrop
-            palette.backdrop
+        if style == .orbital {
+            let state = OrbitalSplashState(
+                time: t,
+                duration: duration,
+                logoOnly: timeline.mode == .logoOnly,
+                spotlight: normSpotlight,
+                glass: normGlass,
+                particles: normParticles
+            )
+            let finaleTiming = IgnitionSceneTiming(
+                time: t,
+                duration: duration,
+                u: state.u,
+                logoStartU: 0.685,
+                spotlight: normSpotlight,
+                glass: normGlass,
+                particles: normParticles,
+                logoOnly: timeline.mode == .logoOnly
+            )
 
-            // Acts 1-3: Deep-space Earth + Cosmic Sunrise illuminating the horizon -> Sunlight extinguishes
-            if state.cosmosAlpha > 0.002 {
-                OrbitalCosmosStage(
-                    size: size,
-                    state: state,
-                    accent: palette.primary,
-                    secondary: palette.secondary,
-                    particleDensity: normParticles
-                )
-                .opacity(state.cosmosAlpha)
+            ZStack {
+                palette.backdrop
+                    .opacity(finaleTiming.grandBackdropOpacity)
+
+                if state.cosmosAlpha > 0.002 {
+                    OrbitalCosmosStage(
+                        size: size,
+                        state: state,
+                        accent: palette.primary,
+                        secondary: palette.secondary,
+                        particleDensity: normParticles
+                    )
+                    .opacity(state.cosmosAlpha)
+                }
+
+                if finaleTiming.logoAlpha > 0.002 || finaleTiming.arrivalCueProgress > 0.002 {
+                    CLAibumLogoFinale(
+                        logo: Self.cachedCrystalLogo,
+                        style: .orbital,
+                        timing: finaleTiming,
+                        accent: palette.primary,
+                        secondary: palette.secondary,
+                        size: size
+                    )
+                }
+
+                OrbitalVignette()
+                    .opacity(0.48 + 0.52 * finaleTiming.grandBackdropOpacity)
+
+                if state.skipAlpha > 0.01 {
+                    skipButton
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                        .opacity(state.skipAlpha)
+                }
             }
+            .compositingGroup()
+            .opacity(state.veil)
+            .frame(width: size.width, height: size.height)
+            .clipped()
+        } else {
+            let timing = IgnitionSceneTiming(
+                time: t,
+                duration: duration,
+                u: MeltIgnitionEase.clamp(t / duration),
+                logoStartU: logoStartU,
+                spotlight: normSpotlight,
+                glass: normGlass,
+                particles: normParticles,
+                logoOnly: timeline.mode == .logoOnly
+            )
 
-            // Act 4: Official CRYSTAL Logo slowly emerges AFTER sunlight goes dark
-            if state.logoAlpha > 0.002 {
-                CrystalBrandReveal(
-                    logo: Self.cachedCrystalLogo,
-                    state: state,
-                    accent: palette.primary,
-                    secondary: palette.secondary,
-                    size: size
-                )
+            ZStack {
+                palette.backdrop
+                    .opacity(timing.grandBackdropOpacity)
+
+                if timing.sceneAlpha > 0.002 {
+                    Group {
+                        switch style {
+                        case .grandOdyssey:
+                            GrandOdysseyStage(size: size, timing: timing, accent: palette.primary, secondary: palette.secondary)
+                        case .liquidGlass:
+                            LiquidPrismStage(size: size, timing: timing, accent: palette.primary, secondary: palette.secondary)
+                        case .acousticWave:
+                            AcousticResonanceStage(size: size, timing: timing, accent: palette.primary, secondary: palette.secondary)
+                        case .eclipseHalo:
+                            EclipseHaloStage(size: size, timing: timing, accent: palette.primary, secondary: palette.secondary)
+                        case .orbital:
+                            EmptyView()
+                        }
+                    }
+                    .opacity(timing.sceneAlpha)
+                }
+
+                if timing.logoAlpha > 0.002 || timing.arrivalCueProgress > 0.002 {
+                    CLAibumLogoFinale(
+                        logo: Self.cachedCrystalLogo,
+                        style: style,
+                        timing: timing,
+                        accent: palette.primary,
+                        secondary: palette.secondary,
+                        size: size
+                    )
+                }
+
+                OrbitalVignette()
+                    .opacity(0.48 + 0.52 * timing.grandBackdropOpacity)
+
+                if timing.skipAlpha > 0.01 {
+                    skipButton
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                        .opacity(timing.skipAlpha)
+                }
             }
-
-            // Subtle film grain & cinema vignette
-            OrbitalVignette()
-
-            // Persistent bottom-right ESC Skip pill
-            if state.skipAlpha > 0.01 {
-                skipButton
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                    .opacity(state.skipAlpha)
-            }
+            .compositingGroup()
+            .opacity(timing.veil)
+            .frame(width: size.width, height: size.height)
+            .clipped()
         }
-        .compositingGroup()
-        .opacity(state.veil)
-        .frame(width: size.width, height: size.height)
-        .clipped()
     }
 }
 
@@ -395,8 +470,9 @@ private struct OrbitalSplashState {
             * (0.45 + 0.55 * MeltIgnitionEase.clamp(spotlight))
         sunIntensity = sunEnvelope * (0.45 + 0.55 * MeltIgnitionEase.clamp(spotlight))
 
-        // Overall cosmos fade-out guarantees complete darkness by u = 0.645
-        cosmosAlpha = MeltIgnitionEase.window(norm, 0.00, 0.06) * (1 - MeltIgnitionEase.window(norm, 0.52, 0.645))
+        // Overall cosmos fade-out guarantees complete darkness by u = 0.60
+        // strictly before the arrival ring (0.625...0.681) and Logo reveal (0.685).
+        cosmosAlpha = MeltIgnitionEase.window(norm, 0.00, 0.06) * (1 - MeltIgnitionEase.window(norm, 0.49, 0.60))
 
         // Act 4: Strictly after sunlight fades out (u >= 0.665), CRYSTAL Logo slowly reveals
         let emerge = MeltIgnitionEase.smootherstep(MeltIgnitionEase.clamp((norm - 0.665) / 0.165))
@@ -451,7 +527,7 @@ private struct OrbitalPalette {
             )
         default:
             return OrbitalPalette(
-                backdrop: Color(red: 0.008, green: 0.010, blue: 0.026),
+                backdrop: Color(red: 0.004, green: 0.005, blue: 0.014),
                 primary: fallbackAccent,
                 secondary: Color(red: 0.22, green: 0.74, blue: 0.97)
             )
@@ -517,9 +593,9 @@ private struct OrbitalCosmosStage: View {
                 }
             }
 
-            // Earth geometry — grand planetary curvature sweeping across the bottom
+            // Earth geometry — grand planetary curvature centered horizontally
             let earthRadius = max(w * 1.15, h * 1.48)
-            let apexY = h * 0.69 + (1.0 - state.earthRise) * 44.0
+            let apexY = h * 0.64 + (1.0 - state.earthRise) * 40.0
             let earthCenter = CGPoint(x: w * 0.5, y: apexY + earthRadius)
             let earthRect = CGRect(
                 x: earthCenter.x - earthRadius,
@@ -529,8 +605,8 @@ private struct OrbitalCosmosStage: View {
             )
             let earthPath = Path(ellipseIn: earthRect)
 
-            // Sun position behind Earth's apex — rises slowly from beneath the horizon into clear orbit
-            let sunX = w * 0.5 + w * 0.04 * (state.sunRise - 0.5)
+            // Sun position locked strictly at horizontal dead center (w * 0.5)
+            let sunX = w * 0.5
             let sunY = (apexY + 34.0) - state.sunRise * 62.0
             let sunCenter = CGPoint(x: sunX, y: sunY)
 
@@ -602,18 +678,18 @@ private struct OrbitalCosmosStage: View {
                         with: .radialGradient(solarGrad, center: sunCenter, startRadius: 1, endRadius: solarCoronaRadius)
                     )
 
-                    // Crisp anamorphic horizontal lens gleam when sunlight peaks over the horizon
-                    let streakAlpha = pow(state.sunIntensity, 1.35) * 0.72
-                    let streakW = w * (0.42 + 0.36 * state.sunRise)
-                    let streakRect = CGRect(x: sunCenter.x - streakW * 0.5, y: sunCenter.y - 3.0, width: streakW, height: 6.0)
+                    // Pure IMAX orbital sunrise horizontal anamorphic dawn sheen
+                    let streakAlpha = pow(state.sunIntensity, 1.35) * 0.78
+                    let streakW = w * (0.44 + 0.34 * state.sunRise)
+                    let streakRect = CGRect(x: sunCenter.x - streakW * 0.5, y: sunCenter.y - 2.4, width: streakW, height: 4.8)
                     layer.fill(
                         Path(ellipseIn: streakRect),
                         with: .linearGradient(
                             Gradient(stops: [
                                 .init(color: .clear, location: 0.0),
-                                .init(color: Color(red: 0.35, green: 0.76, blue: 1.0).opacity(0.35 * streakAlpha), location: 0.24),
-                                .init(color: Color.white.opacity(0.92 * streakAlpha), location: 0.5),
-                                .init(color: Color(red: 0.35, green: 0.76, blue: 1.0).opacity(0.35 * streakAlpha), location: 0.76),
+                                .init(color: Color(red: 0.38, green: 0.78, blue: 1.0).opacity(0.38 * streakAlpha), location: 0.24),
+                                .init(color: Color.white.opacity(0.95 * streakAlpha), location: 0.5),
+                                .init(color: Color(red: 0.38, green: 0.78, blue: 1.0).opacity(0.38 * streakAlpha), location: 0.76),
                                 .init(color: .clear, location: 1.0)
                             ]),
                             startPoint: CGPoint(x: streakRect.minX, y: sunCenter.y),
@@ -732,112 +808,6 @@ private struct OrbitalCosmosStage: View {
                         ),
                         lineWidth: 2.2
                     )
-                }
-            }
-        }
-    }
-}
-
-// MARK: - CRYSTAL Brand Reveal (Post-Sunrise)
-
-private struct CrystalBrandReveal: View {
-    let logo: NSImage?
-    let state: OrbitalSplashState
-    let accent: Color
-    let secondary: Color
-    let size: CGSize
-
-    var body: some View {
-        ZStack {
-            // Soft liquid-glass aura behind the CRYSTAL emblem
-            RadialGradient(
-                stops: [
-                    .init(color: accent.opacity(0.36 * state.logoAlpha), location: 0.0),
-                    .init(color: secondary.opacity(0.18 * state.logoAlpha), location: 0.42),
-                    .init(color: .clear, location: 0.76)
-                ],
-                center: .center,
-                startRadius: 8,
-                endRadius: min(size.width, size.height) * 0.42
-            )
-
-            VStack(spacing: 22) {
-                // High-resolution CRYSTAL squircle icon inside subtle frosted glass rim
-                ZStack {
-                    if let logo {
-                        Image(nsImage: logo)
-                            .resizable()
-                            .interpolation(.high)
-                            .aspectRatio(contentMode: .fit)
-                            .frame(width: 116, height: 116)
-                            .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-                    } else {
-                        RoundedRectangle(cornerRadius: 28, style: .continuous)
-                            .fill(
-                                LinearGradient(
-                                    colors: [accent, Color(red: 0.22, green: 0.74, blue: 0.97)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                            .frame(width: 116, height: 116)
-                    }
-
-                    // Diagonal liquid-glass light sweep across icon surface
-                    RoundedRectangle(cornerRadius: 28, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: .clear, location: max(0, state.sweepProgress - 0.18)),
-                                    .init(color: .white.opacity(0.34), location: min(1, max(0, state.sweepProgress))),
-                                    .init(color: .clear, location: min(1, state.sweepProgress + 0.18))
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: 116, height: 116)
-                        .blendMode(.plusLighter)
-
-                    // Outer glass bezel glint
-                    RoundedRectangle(cornerRadius: 28, style: .continuous)
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [.white.opacity(0.45), .white.opacity(0.08), Color(red: 0.52, green: 0.86, blue: 1.0).opacity(0.28)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 1.1
-                        )
-                        .frame(width: 116, height: 116)
-                }
-                .shadow(color: accent.opacity(0.38 * state.logoAlpha), radius: 28, y: 12)
-                .shadow(color: .black.opacity(0.60 * state.logoAlpha), radius: 20, y: 10)
-                .scaleEffect(state.logoScale)
-                .offset(y: state.logoOffsetY)
-                .blur(radius: state.logoBlur)
-                .opacity(state.logoAlpha)
-
-                // Wordmark: CLAibum · LIQUID AUDIO
-                VStack(spacing: 8) {
-                    Text("CLAibum")
-                        .font(.system(size: 32, weight: .bold, design: .rounded))
-                        .tracking(state.wordmarkTracking)
-                        .foregroundStyle(
-                            LinearGradient(
-                                colors: [.white, Color(red: 0.88, green: 0.90, blue: 1.0)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .shadow(color: accent.opacity(0.30 * state.wordmarkAlpha), radius: 14, y: 3)
-                        .opacity(state.wordmarkAlpha)
-
-                    Text("LIQUID AUDIO")
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
-                        .tracking(6.2)
-                        .foregroundStyle(.white.opacity(0.82))
-                        .opacity(state.subtitleAlpha)
                 }
             }
         }

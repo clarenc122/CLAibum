@@ -4,13 +4,16 @@ import MetalKit
 import SwiftUI
 import simd
 
-// MARK: - 4 Flagship Pure-GPU 40,000-Particle Forms (All Ultra-Dense Stardust)
+// MARK: - 7 Flagship Pure-GPU 40,000-Particle Forms (All Ultra-Dense Stardust)
 
 enum VinylParticleForm: String, CaseIterable, Identifiable {
     case stardust
     case galaxy
     case flow
     case cosmos
+    case supernova
+    case vortex
+    case aurora
 
     var id: String { rawValue }
 
@@ -20,6 +23,9 @@ enum VinylParticleForm: String, CaseIterable, Identifiable {
         case .galaxy: return 1.0
         case .flow: return 2.0
         case .cosmos: return 3.0
+        case .supernova: return 4.0
+        case .vortex: return 5.0
+        case .aurora: return 6.0
         }
     }
 
@@ -29,6 +35,9 @@ enum VinylParticleForm: String, CaseIterable, Identifiable {
         case .galaxy: return tr("星系旋臂", "Spiral Galaxy")
         case .flow: return tr("流光星瀑", "Starlight Flow")
         case .cosmos: return tr("深空星穹", "Deep Cosmos")
+        case .supernova: return tr("超新星环", "Supernova Ring")
+        case .vortex: return tr("虫洞漩涡", "Quantum Vortex")
+        case .aurora: return tr("极光天幕", "Aurora Curtain")
         }
     }
 
@@ -38,6 +47,9 @@ enum VinylParticleForm: String, CaseIterable, Identifiable {
         case .galaxy: return tr("旋臂", "Galaxy")
         case .flow: return tr("星瀑", "Flow")
         case .cosmos: return tr("星穹", "Cosmos")
+        case .supernova: return tr("超新星", "Nova")
+        case .vortex: return tr("虫洞", "Vortex")
+        case .aurora: return tr("极光", "Aurora")
         }
     }
 
@@ -47,6 +59,9 @@ enum VinylParticleForm: String, CaseIterable, Identifiable {
         case .galaxy: return "hurricane"
         case .flow: return "wind"
         case .cosmos: return "moon.stars.fill"
+        case .supernova: return "sun.max.trianglebadge.exclamationmark"
+        case .vortex: return "tornado"
+        case .aurora: return "waveform.path.ecg"
         }
     }
 
@@ -185,16 +200,128 @@ static inline float2 evalParticleForm(
     }
 
     // Form 3: Deep Cosmos (40,000 particles in 3D perspective warp starfield)
-    float warpRate = mix(0.04, 0.13, u.playing) * (0.5 + params.z * 0.7);
-    float z = fract(params.y + float(vid % 521) / 521.0 - u.time * warpRate);
-    float depth = max(0.14, z);
-    float2 dir = albumPos / max(0.18, length(albumPos) * 0.35 + 0.65);
-    float2 proj = dir * (0.34 / depth);
-    float2 swirl = float2(
-        sin(u.time * 0.25 + params.y * 6.2831),
-        cos(u.time * 0.21 + params.y * 6.2831)
-    ) * 0.014;
-    return clamp(proj + swirl, float2(-1.15), float2(1.15));
+    if (formId < 3.5) {
+        float warpRate = mix(0.04, 0.13, u.playing) * (0.5 + params.z * 0.7);
+        float z = fract(params.y + float(vid % 521) / 521.0 - u.time * warpRate);
+        float depth = max(0.14, z);
+        float2 dir = albumPos / max(0.18, length(albumPos) * 0.35 + 0.65);
+        float2 proj = dir * (0.34 / depth);
+        float2 swirl = float2(
+            sin(u.time * 0.25 + params.y * 6.2831),
+            cos(u.time * 0.21 + params.y * 6.2831)
+        ) * 0.014;
+        return clamp(proj + swirl, float2(-1.15), float2(1.15));
+    }
+
+    // Form 4: Supernova Ring (expanding relativistic shockwave shell & radial filaments)
+    if (formId < 4.5) {
+        float theta = params.y * 6.2831853 + float(vid % 19) * 0.3307;
+        float shellCycle = fract(float(vid % 733) / 733.0 + u.time * mix(0.03, 0.095, u.playing));
+        float isFilament = step(0.62, fract(params.z * 2.71));
+        float rRing = 0.28 + pow(max(0.0001, shellCycle), 0.72) * 0.84;
+        float rBurst = mix(rRing, 0.14 + shellCycle * 1.05, isFilament);
+        float ripple = sin(theta * 9.0 - u.time * 1.4 + params.y * 12.0) * 0.042;
+        float ang = theta + u.time * mix(0.06, 0.16, u.playing) * (isFilament > 0.5 ? 0.45 : -0.32);
+        float2 pos = float2(cos(ang), sin(ang) * 0.86) * (rBurst + ripple);
+        return clamp(pos, float2(-1.15), float2(1.15));
+    }
+
+    // Form 5: Quantum Vortex (hyperbolic double-helix wormhole pulling stardust in depth)
+    if (formId < 5.5) {
+        float strand = float(vid % 3) * 2.0943951;
+        float depthFrac = fract(params.y * 1.93 + float(vid % 641) / 641.0 + u.time * mix(0.05, 0.15, u.playing));
+        float zDepth = max(0.16, 1.08 - depthFrac * 0.92);
+        float twist = strand + (1.0 / zDepth) * 1.45 - u.time * mix(0.18, 0.48, u.playing);
+        float ringR = (0.14 + 0.26 * (1.0 - depthFrac)) / zDepth;
+        float spread = (params.z - 0.9) * 0.12;
+        float2 vx = float2(cos(twist) * (ringR + spread), sin(twist) * (ringR + spread) * 0.72);
+        return clamp(vx, float2(-1.15), float2(1.15));
+    }
+
+    // Form 6: Aurora Curtain (sweeping vertical folded northern-lights ribbons)
+    float ribbon = float(vid % 4);
+    float ribbonShift = (ribbon - 1.5) * 0.28;
+    float x = fract((albumPos.x * 0.5 + 0.5) + u.time * mix(0.016, 0.048, u.playing) * (0.6 + ribbon * 0.22)) * 2.16 - 1.08;
+    float fold = sin(x * 3.1 + u.time * 0.62 + ribbon * 1.4) * 0.20 + cos(x * 5.6 - u.time * 0.45 + ribbon) * 0.08;
+    float curtainH = (fract(params.y * 4.37 + float(vid % 317) / 317.0) - 0.5) * (0.42 + 0.22 * u.playing);
+    float y = clamp(ribbonShift + fold + curtainH, -1.08, 1.08);
+    return float2(x, y);
+}
+
+struct NebulaOut {
+    float4 position [[position]];
+    float2 uv;
+};
+
+static inline float mHash21(float2 p) {
+    p = fract(p * float2(234.34, 435.345));
+    p += dot(p, p + 34.23);
+    return fract(p.x * p.y);
+}
+
+static inline float mNoise(float2 p) {
+    float2 i = floor(p);
+    float2 f = fract(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    float a = mHash21(i);
+    float b = mHash21(i + float2(1.0, 0.0));
+    float c = mHash21(i + float2(0.0, 1.0));
+    float d = mHash21(i + float2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+static inline float mFbm(float2 p) {
+    float v = 0.0;
+    float a = 0.52;
+    float2x2 rot = float2x2(0.80, -0.60, 0.60, 0.80);
+    for (int i = 0; i < 4; i++) {
+        v += a * mNoise(p);
+        p = rot * p * 2.04 + float2(11.3, 19.7);
+        a *= 0.50;
+    }
+    return v;
+}
+
+// Pass 0: Monumental Full-Screen Volumetric Cosmic Nebula & Gravitational Accretion Halo
+vertex NebulaOut nebulaVertex(uint vid [[vertex_id]]) {
+    float2 pos[3] = { float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0) };
+    NebulaOut out;
+    out.position = float4(pos[vid], 0.0, 1.0);
+    out.uv = pos[vid] * 0.5 + 0.5;
+    return out;
+}
+
+fragment float4 nebulaFragment(
+    NebulaOut in [[stage_in]],
+    constant Uniforms &u [[buffer(0)]]
+) {
+    float2 p = (in.uv - 0.5) * float2(max(1.0, u.aspect), 1.0);
+    float t = u.time * mix(0.28, 0.58, u.playing);
+
+    // Tilt galactic dust nebula behind the 3D vinyl record
+    float ang = -0.26;
+    float2 g = float2(p.x * cos(ang) - p.y * sin(ang), p.x * sin(ang) + p.y * cos(ang));
+    float2 q = float2(
+        mFbm(g * 1.55 + float2(t * 0.04, -t * 0.03)),
+        mFbm(g * 1.55 + float2(-t * 0.03, t * 0.04) + float2(4.1, 2.7))
+    );
+    float neb = mFbm(g * 2.0 + q * 1.45);
+    float band = exp(-abs(g.y + (q.x - 0.5) * 0.32) * 2.8);
+
+    // Colossal subtle Interstellar gravitational accretion ring framing the vinyl stage
+    float r = length(p * float2(0.95, 1.05));
+    float ring = exp(-abs(r - 0.39) * 24.0) * (0.24 + 0.16 * u.playing);
+    float core = exp(-r * 2.8) * (0.34 + 0.18 * u.playing);
+
+    float3 deepCol = mix(float3(0.05, 0.09, 0.24), u.accent.rgb * 0.55, 0.45);
+    float3 brightCol = mix(u.accent.rgb, float3(0.55, 0.80, 1.0), 0.35);
+
+    float3 col = deepCol * pow(max(0.0001, neb), 1.65) * (0.45 + 0.85 * band);
+    col += brightCol * (core * (0.55 + 0.55 * neb) + ring * (0.65 + 0.35 * sin(t * 1.4 + p.x * 4.0)));
+    col *= clamp(u.intensity, 0.55, 1.35) * 0.72;
+
+    float alpha = clamp(length(col) * 1.15, 0.0, 0.78);
+    return float4(col * alpha, alpha);
 }
 
 // Pass 1: 40,000+ Ultra-Fine Album-Reactive Stardust Micro-Particles
@@ -348,6 +475,7 @@ private final class VinylMetalMTKView: MTKView {
 private final class VinylMetalParticleRenderer: NSObject, MTKViewDelegate {
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
+    private let nebulaPipeline: MTLRenderPipelineState
     private let stardustPipeline: MTLRenderPipelineState
     private let lyricHaloPipeline: MTLRenderPipelineState
     private let lyricCorePipeline: MTLRenderPipelineState
@@ -417,6 +545,7 @@ private final class VinylMetalParticleRenderer: NSObject, MTKViewDelegate {
                 desc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
                 return try device.makeRenderPipelineState(descriptor: desc)
             }
+            self.nebulaPipeline = try makePipeline(vertex: "nebulaVertex", fragment: "nebulaFragment")
             self.stardustPipeline = try makePipeline(vertex: "stardustVertex", fragment: "stardustFragment")
 
             func makeAdditivePipeline(vertex: String, fragment: String) throws -> MTLRenderPipelineState {
@@ -637,6 +766,11 @@ private final class VinylMetalParticleRenderer: NSObject, MTKViewDelegate {
             pad0: 0,
             accent: accentColor
         )
+
+        // 0. Draw Monumental Volumetric Cosmic Nebula & Gravitational Accretion Ring
+        encoder.setRenderPipelineState(nebulaPipeline)
+        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<MetalBackdropUniforms>.stride, index: 0)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
 
         // 1. Draw 40,000 Ultra-Fine Album Stardust Micro-Particles
         encoder.setRenderPipelineState(stardustPipeline)

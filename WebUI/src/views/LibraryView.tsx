@@ -14,14 +14,16 @@ import {
 import type { AlbumCategory, AlbumTrack, ThemeAccent } from '@/data/albums'
 import { t, type AppLanguage } from '@/lib/i18n'
 
-type FilterKey = 'all' | AlbumCategory
+type FilterKey = 'all' | AlbumCategory | 'duplicates' | 'missingArt'
 
 type LibraryViewProps = {
   lang: AppLanguage
+  darkMode: boolean
   albums: AlbumTrack[]
   totalCount: number
   activeIndex: number
   voiceFilter?: string
+  initialSmartFilter?: FilterKey
   onClearVoiceFilter?: () => void
   onSelectAlbum: (idx: number, autoPlay?: boolean) => void
   onImportMusic?: () => void
@@ -29,14 +31,17 @@ type LibraryViewProps = {
   onOpenGuide?: () => void
   accent: ThemeAccent
   showGrid: boolean
+  ultraMode?: boolean
 }
 
 export const LibraryView = memo(function LibraryView({
   lang,
+  darkMode,
   albums,
   totalCount,
   activeIndex,
   voiceFilter = '',
+  initialSmartFilter,
   onClearVoiceFilter,
   onSelectAlbum,
   onImportMusic,
@@ -44,21 +49,53 @@ export const LibraryView = memo(function LibraryView({
   onOpenGuide: _onOpenGuide,
   accent,
   showGrid,
+  ultraMode = false,
 }: LibraryViewProps) {
+  const duplicateIds = useMemo(() => {
+    const buckets = new Map<string, string[]>()
+    for (const item of albums) {
+      const sig = `${item.title.trim().toLowerCase()}|${item.artist.trim().toLowerCase()}`
+      const arr = buckets.get(sig)
+      if (arr) arr.push(item.id)
+      else buckets.set(sig, [item.id])
+    }
+    const dupSet = new Set<string>()
+    for (const ids of buckets.values()) {
+      if (ids.length > 1) ids.forEach((id) => dupSet.add(id))
+    }
+    return dupSet
+  }, [albums])
+
+  const missingArtCount = useMemo(
+    () => albums.filter((item) => !item.artworkUrl || item.artworkUrl.trim() === '').length,
+    [albums],
+  )
+
   const filterOptions = [
-    { value: 'all', label: t(lang, '全部专辑', 'All Albums') },
+    { value: 'all', label: t(lang, '全部专辑', 'All') },
     { value: 'master', label: t(lang, '母带无损', 'Lossless') },
-    { value: 'recent', label: t(lang, '最近收藏', 'Recent') },
     { value: 'hires', label: t(lang, '高解析', 'Hi-Res') },
+    { value: 'duplicates', label: `${t(lang, '重复检测', 'Duplicates')} (${duplicateIds.size})` },
+    { value: 'missingArt', label: `${t(lang, '缺失封面', 'No Art')} (${missingArtCount})` },
   ] as const
-  const [filter, setFilter] = useState<FilterKey>('all')
+  const [filter, setFilter] = useState<FilterKey>(initialSmartFilter ?? 'all')
   const [sortAsc, setSortAsc] = useState(true)
   const [compactList, setCompactList] = useState(false)
+
+  useMemo(() => {
+    if (initialSmartFilter) setFilter(initialSmartFilter)
+  }, [initialSmartFilter])
 
   const visibleAlbums = useMemo(() => {
     const q = voiceFilter.trim().toLowerCase()
     const base = albums.filter((item) => {
-      if (filter !== 'all' && !item.categories.includes(filter)) return false
+      if (filter === 'duplicates') {
+        if (!duplicateIds.has(item.id)) return false
+      } else if (filter === 'missingArt') {
+        if (item.artworkUrl && item.artworkUrl.trim() !== '') return false
+      } else if (filter !== 'all' && !item.categories.includes(filter)) {
+        return false
+      }
       if (q) {
         const hay = `${item.title} ${item.artist} ${item.album}`.toLowerCase()
         return hay.includes(q)
@@ -66,7 +103,30 @@ export const LibraryView = memo(function LibraryView({
       return true
     })
     return sortAsc ? base : [...base].reverse()
-  }, [albums, filter, sortAsc, voiceFilter])
+  }, [albums, filter, sortAsc, voiceFilter, duplicateIds])
+
+  const handleExportPlaylist = () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      app: 'CLAibum ULTRA 2.0',
+      count: visibleAlbums.length,
+      tracks: visibleAlbums.map((a) => ({
+        title: a.title,
+        artist: a.artist,
+        album: a.album,
+        year: a.year,
+        format: a.format,
+        durationSec: a.durationSec,
+      })),
+    }
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `claibum-library-${new Date().toISOString().slice(0, 10)}.json`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
 
   const getIndex = (album: AlbumTrack) => albums.findIndex((a) => a.id === album.id)
 
@@ -98,6 +158,9 @@ export const LibraryView = memo(function LibraryView({
                 <span>{t(lang, '导入音乐', 'Import')}</span>
               </GlassButtonGroupItem>
             )}
+            <GlassButtonGroupItem aria-label={t(lang, '导出歌单备份', 'Export JSON')} onClick={handleExportPlaylist}>
+              <span>{t(lang, '导出', 'Export')}</span>
+            </GlassButtonGroupItem>
             {albums.length === 0 && onLoadDemo && (
               <GlassButtonGroupItem aria-label={t(lang, '加载内置演示专辑', 'Load Demo Tracks')} onClick={onLoadDemo}>
                 <span>{t(lang, '演示专辑', 'Demo')}</span>
@@ -129,11 +192,19 @@ export const LibraryView = memo(function LibraryView({
             background: `radial-gradient(ellipse at 20% 35%, ${accent.primaryAura}, transparent 58%), radial-gradient(ellipse at 84% 58%, ${accent.secondaryAura}, transparent 60%)`,
           }}
         />
-        <GlassCard className="flex w-full items-center justify-between gap-6 border border-white/15 px-6 py-4 shadow-[0_18px_46px_rgba(0,0,0,0.32)]">
+        <GlassCard
+          className={`flex w-full items-center justify-between gap-6 border px-6 py-4 ${
+            darkMode
+              ? 'border-white/15 shadow-[0_18px_46px_rgba(0,0,0,0.32)]'
+              : 'border-slate-900/10 shadow-[0_12px_32px_rgba(15,23,42,0.09)]'
+          }`}
+        >
           <div className="flex items-center gap-4">
             <div
-              className="flex size-12 shrink-0 items-center justify-center rounded-[16px] border border-white/18 shadow-inner"
-              style={{ background: `linear-gradient(145deg, ${accent.hex}44, ${accent.hex}16)` }}
+              className={`flex size-12 shrink-0 items-center justify-center rounded-[16px] border shadow-inner ${
+                darkMode ? 'border-white/18 text-white' : 'border-slate-900/10 text-neutral-900'
+              }`}
+              style={{ background: `linear-gradient(145deg, ${accent.hex}${darkMode ? '44' : '28'}, ${accent.hex}${darkMode ? '16' : '0e'})` }}
             >
               <HugeiconsIcon icon={Album02Icon} className="size-6" />
             </div>
@@ -148,7 +219,7 @@ export const LibraryView = memo(function LibraryView({
                   Hi-Res
                 </span>
               </div>
-              <p className="mt-0.5 text-[12.5px] opacity-65">
+              <p className={`mt-0.5 text-[12.5px] ${darkMode ? 'opacity-65' : 'text-neutral-700'}`}>
                 {t(
                   lang,
                   `${totalCount} 首曲目 · 24-bit / 192 kHz 无损折射引擎就绪 · 当前显示 ${visibleAlbums.length} 项`,
@@ -204,26 +275,44 @@ export const LibraryView = memo(function LibraryView({
               style={
                 isActive
                   ? {
-                      borderColor: `${accent.hex}66`,
-                      boxShadow: `0 16px 38px rgba(0,0,0,0.36), 0 0 24px ${accent.hex}24, inset 0 1px 0 rgba(255,255,255,0.18)`,
+                      borderColor: `${accent.hex}${darkMode ? '66' : '88'}`,
+                      boxShadow: darkMode
+                        ? `0 16px 38px rgba(0,0,0,0.36), 0 0 24px ${accent.hex}24, inset 0 1px 0 rgba(255,255,255,0.18)`
+                        : `0 12px 28px rgba(15,23,42,0.10), 0 0 20px ${accent.hex}1f, inset 0 1px 0 rgba(255,255,255,0.92)`,
                     }
                   : undefined
               }
               className={`group relative flex cursor-pointer items-center justify-between gap-4 overflow-hidden rounded-[24px] border p-3 backdrop-blur-xl transition-all duration-200 hover:-translate-y-0.5 ${
+                isActive && ultraMode ? 'ultra-prism-ring' : ''
+              } ${
                 isActive
-                  ? 'bg-white/[0.11]'
-                  : 'border-white/[0.09] bg-white/[0.04] hover:border-white/[0.18] hover:bg-white/[0.075]'
+                  ? darkMode
+                    ? ultraMode ? 'bg-slate-900/45' : 'bg-white/[0.11]'
+                    : 'bg-white/92 text-neutral-950'
+                  : darkMode
+                    ? ultraMode
+                      ? 'border-cyan-200/16 bg-slate-950/38 hover:border-cyan-200/32 hover:bg-slate-900/48'
+                      : 'border-white/[0.09] bg-white/[0.04] hover:border-white/[0.18] hover:bg-white/[0.075]'
+                    : ultraMode
+                      ? 'border-indigo-400/20 bg-white/68 text-neutral-950 shadow-[0_8px_24px_rgba(30,58,138,0.08)] hover:border-cyan-500/35 hover:bg-white/86'
+                      : 'border-slate-900/10 bg-white/80 text-neutral-950 shadow-[0_6px_20px_rgba(15,23,42,0.06)] hover:border-slate-900/20 hover:bg-white/92'
               }`}
             >
               <div
                 aria-hidden
-                className="pointer-events-none absolute -right-5 -bottom-5 size-28 rounded-full opacity-45 transition-opacity duration-300 group-hover:opacity-75"
+                className={`pointer-events-none absolute -right-5 -bottom-5 size-28 rounded-full transition-opacity duration-300 ${
+                  darkMode ? 'opacity-45 group-hover:opacity-75' : 'opacity-28 group-hover:opacity-45'
+                }`}
                 style={{
                   background: `radial-gradient(circle, ${item.glowRgba} 0%, transparent 72%)`,
                 }}
               />
               <div className="relative z-10 flex min-w-0 items-center gap-3.5">
-                <div className="relative size-15 shrink-0 overflow-hidden rounded-[14px] border border-white/20 shadow-md transition-transform duration-300 group-hover:scale-[1.04]">
+                <div
+                  className={`relative size-15 shrink-0 overflow-hidden rounded-[14px] border shadow-md transition-transform duration-300 group-hover:scale-[1.04] ${
+                    darkMode ? 'border-white/20' : 'border-slate-900/10'
+                  }`}
+                >
                   <AlbumArtwork kind={item.artworkKind} title={item.title} artworkUrl={item.artworkUrl} />
                   {isActive && (
                     <div className="absolute inset-0 flex items-center justify-center bg-black/35 backdrop-blur-[1px]">
@@ -237,10 +326,10 @@ export const LibraryView = memo(function LibraryView({
                 </div>
                 <div className="min-w-0">
                   <p className="truncate text-[14px] font-semibold leading-snug">{item.title}</p>
-                  <p className="mt-0.5 truncate text-[12px] opacity-65">
+                  <p className={`mt-0.5 truncate text-[12px] ${darkMode ? 'opacity-65' : 'text-neutral-700'}`}>
                     {item.artist} · {item.album}
                   </p>
-                  <p className="mt-1 text-[11px] opacity-48 tabular-nums">
+                  <p className={`mt-1 text-[11px] tabular-nums ${darkMode ? 'opacity-48' : 'text-neutral-600'}`}>
                     {item.format} · {item.durationLabel}
                   </p>
                 </div>

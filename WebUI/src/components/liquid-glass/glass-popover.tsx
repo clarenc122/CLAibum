@@ -48,8 +48,8 @@ export type GlassPopoverContentProps = {
    * middle. `edge`: from the button's own edge, growing away from it (see `side`).
    */
   over?: 'center' | 'edge'
-  /** With `over="edge"`: which way the popover grows from its button, down (`bottom`) or up (`top`). It flips when there is no room. */
-  side?: 'top' | 'bottom'
+  /** With `over="edge"`, position relative to the trigger using the SDK's supported sides. */
+  side?: ComponentProps<typeof PopoverContent>['side']
 } & Omit<ComponentProps<typeof PopoverContent>, 'children' | 'className' | 'render' | 'side' | 'inline'>
 
 export type GlassPopoverCloseProps = {

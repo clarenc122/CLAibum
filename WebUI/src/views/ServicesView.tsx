@@ -16,6 +16,7 @@ import { t, type AppLanguage } from '@/lib/i18n'
 
 type ServicesViewProps = {
   lang: AppLanguage
+  darkMode: boolean
   services: MusicServiceItem[]
   onToggleConnection: (id: string) => void
   onRefreshService: (id: string) => void
@@ -24,10 +25,12 @@ type ServicesViewProps = {
   onOpenGuide?: () => void
   accent: ThemeAccent
   showGrid: boolean
+  ultraMode?: boolean
 }
 
 export const ServicesView = memo(function ServicesView({
   lang,
+  darkMode,
   services,
   onToggleConnection,
   onRefreshService,
@@ -36,6 +39,7 @@ export const ServicesView = memo(function ServicesView({
   onOpenGuide: _onOpenGuide,
   accent,
   showGrid,
+  ultraMode = false,
 }: ServicesViewProps) {
   const anySyncing = services.some((s) => s.syncing)
   return (
@@ -44,7 +48,7 @@ export const ServicesView = memo(function ServicesView({
 
       {/* Auto-scan status bar + one-click full rescan */}
       <div className="flex flex-wrap items-center justify-between gap-3 px-1">
-        <p className="text-[12.5px] opacity-70">
+        <p className={`text-[12.5px] font-medium ${darkMode ? 'opacity-70' : 'text-neutral-800'}`}>
           {t(
             lang,
             '每次启动与登录都会自动扫描已开启同步的音源，第一时间拉取最新收藏专辑。',
@@ -81,13 +85,25 @@ export const ServicesView = memo(function ServicesView({
               className="pointer-events-none absolute inset-0 -z-10 rounded-[30px] opacity-85 transition-opacity duration-300 group-hover:opacity-100"
               style={{ background: svc.auraGradient }}
             />
-            <GlassCard className="flex flex-col justify-between gap-4 border border-white/14 p-5 shadow-[0_16px_40px_rgba(0,0,0,0.28)]">
+            <GlassCard
+              className={`flex flex-col justify-between gap-4 border p-5 ${
+                ultraMode && svc.connected ? 'ultra-prism-ring' : ''
+              } ${
+                darkMode
+                  ? 'border-white/14 shadow-[0_16px_40px_rgba(0,0,0,0.28)]'
+                  : 'border-slate-900/10 shadow-[0_10px_28px_rgba(15,23,42,0.08)]'
+              }`}
+            >
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2.5">
                     <span
                       className={`size-2 shrink-0 rounded-full ${
-                        svc.connected ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]' : 'bg-white/25'
+                        svc.connected
+                          ? 'bg-emerald-500 shadow-[0_0_8px_#34d399]'
+                          : darkMode
+                            ? 'bg-white/25'
+                            : 'bg-slate-400'
                       }`}
                     />
                     <h3 className="truncate text-[16px] font-bold tracking-tight">{svc.name}</h3>
@@ -97,7 +113,7 @@ export const ServicesView = memo(function ServicesView({
                       {svc.badge}
                     </span>
                   </div>
-                  <p className="mt-1.5 truncate text-[12.5px] opacity-70">{svc.subtitle}</p>
+                  <p className={`mt-1.5 truncate text-[12.5px] ${darkMode ? 'opacity-70' : 'text-neutral-700'}`}>{svc.subtitle}</p>
                 </div>
 
                 <Switch
@@ -110,8 +126,12 @@ export const ServicesView = memo(function ServicesView({
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-3 border-t border-white/[0.08] pt-3">
-                <span className="text-[12px] font-medium opacity-65 tabular-nums">{svc.tracksCount}</span>
+              <div
+                className={`flex items-center justify-between gap-3 border-t pt-3 ${
+                  darkMode ? 'border-white/[0.08]' : 'border-slate-900/10'
+                }`}
+              >
+                <span className={`text-[12px] font-medium tabular-nums ${darkMode ? 'opacity-65' : 'text-neutral-700'}`}>{svc.tracksCount}</span>
 
                 <div className="flex items-center gap-2">
                   {svc.connected && (

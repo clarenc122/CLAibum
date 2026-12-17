@@ -9,6 +9,7 @@ type Props = {
   playing: boolean
   pageIndex: number
   lang: AppLanguage
+  darkMode?: boolean
   compact: boolean
   onSeek: (time: number) => void
 }
@@ -34,7 +35,7 @@ function timestamp(seconds: number) {
 }
 
 export const SyncedLyrics = memo(function SyncedLyrics({
-  cues, position, duration, playing, pageIndex, lang, compact, onSeek,
+  cues, position, duration, playing, pageIndex, lang, darkMode = true, compact, onSeek,
 }: Props) {
   const scroller = useRef<HTMLDivElement>(null)
   const line = useRef<HTMLButtonElement>(null)
@@ -124,7 +125,7 @@ export const SyncedLyrics = memo(function SyncedLyrics({
   }, [active, cues, follow])
 
   if (!cues.length) return (
-    <div data-tour="tour-theater-lyrics" className="flex h-32 items-center text-base font-medium opacity-55">
+    <div data-tour="tour-theater-lyrics" className={`flex h-32 items-center text-base font-medium ${darkMode ? 'opacity-55' : 'text-neutral-700'}`}>
       {t(lang, '这首歌暂时没有同步歌词', 'Synced lyrics are unavailable for this track')}
     </div>
   )
@@ -141,7 +142,15 @@ export const SyncedLyrics = memo(function SyncedLyrics({
               aria-current={live || undefined} disabled={item.time === undefined}
               title={item.time !== undefined ? timestamp(item.time) : undefined}
               onClick={() => { if (item.time !== undefined) { manual.current = false; onSeek(item.time) } }}
-              className={`block w-full origin-left rounded-xl py-2.5 text-left font-bold leading-[1.35] tracking-tight transition-[opacity,transform] duration-300 focus-visible:outline-current ${compact ? 'text-[20px]' : 'text-[clamp(22px,2.15vw,32px)]'} ${live ? 'opacity-100' : 'scale-[.94] opacity-40 hover:opacity-80'} ${timed ? 'cursor-pointer' : 'cursor-default'}`}>
+              className={`block w-full origin-left rounded-xl py-2.5 text-left font-bold leading-[1.35] tracking-tight transition-[opacity,transform] duration-300 focus-visible:outline-current ${compact ? 'text-[20px]' : 'text-[clamp(22px,2.15vw,32px)]'} ${
+                live
+                  ? darkMode
+                    ? 'opacity-100'
+                    : 'opacity-100 text-neutral-950 [text-shadow:0_1px_10px_rgba(255,255,255,0.65)]'
+                  : darkMode
+                    ? 'scale-[.94] opacity-40 hover:opacity-80'
+                    : 'scale-[.94] text-neutral-800/60 hover:text-neutral-950'
+              } ${timed ? 'cursor-pointer' : 'cursor-default'}`}>
               {live && words.length ? <span className="whitespace-pre-wrap">{words.map((word, k) => (
                 <span key={k} data-syllable={k} style={{
                   backgroundImage: 'linear-gradient(to right, currentColor var(--fill, 0%), color-mix(in srgb, currentColor 45%, transparent) var(--fill, 0%))',
@@ -152,7 +161,7 @@ export const SyncedLyrics = memo(function SyncedLyrics({
           )
         })}
       </div>
-      <div className="mt-2 flex items-center gap-2 text-xs font-medium opacity-60">
+      <div className={`mt-2 flex items-center gap-2 text-xs font-medium ${darkMode ? 'opacity-60' : 'text-neutral-700'}`}>
         <span aria-hidden className="inline-block size-1.5 rounded-full bg-current" />
         {!timed ? t(lang, '音源提供的歌词', 'Lyrics from source')
           : (cue ?? cues[0]).words?.length

@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import WebKit
 
@@ -117,6 +118,9 @@ final class OnlineWebView: WKWebView {
     }
 
     @Published var webView: WKWebView?
+    var onSpectrumUpdate: (([Float]) -> Void)?
+    var onLoginRequired: ((String) -> Void)?
+    private var loginPromptedForSelection: UUID?
     @Published private(set) var preloadWebView: WKWebView?
     @Published private(set) var warmDeckViews: [WKWebView] = []
     @Published var showSource = false {
@@ -127,6 +131,32 @@ final class OnlineWebView: WKWebView {
     }
     @Published var loading = false
     @Published var volume = 0.8
+    private var currentFXJSON: String = ""
+    private var currentFXConfig: AudioFXConfig = AudioFXConfig()
+    private var autoLoudnessEnabled: Bool = true
+    private var dspMirrorPlayer: AVPlayer?
+    private var dspMirrorEndObserver: NSObjectProtocol?
+    private var dspMirrorTask: Task<Void, Never>?
+    private var dspMirrorURL: String?
+    private var dspMirrorTempFile: URL?
+    private var dspMirrorLastAttemptAt: Date = .distantPast
+    private var dspMirrorActive = false
+    @Published private(set) var dspEngineLabel: String = ""
+
+    private static func logDSP(_ msg: String) {
+        let line = "[\(ISO8601DateFormatter().string(from: Date()))] \(msg)\n"
+        let path = "/tmp/claibum-dsp.log"
+        if let data = line.data(using: .utf8) {
+            if FileManager.default.fileExists(atPath: path),
+               let fh = FileHandle(forWritingAtPath: path) {
+                fh.seekToEndOfFile()
+                fh.write(data)
+                fh.closeFile()
+            } else {
+                try? data.write(to: URL(fileURLWithPath: path))
+            }
+        }
+    }
     var shuffle = false {
         didSet {
             if shuffle != oldValue {
@@ -149,6 +179,7 @@ final class OnlineWebView: WKWebView {
     private var hotSpareReplenishTask: Task<Void, Never>?
     private var skipCoalescer = SkipCoalescer()
     private var pipelineWarmedUp = false
+    private var lastAudioStartedAt: Date = .distantPast
     private var plannedNextIndex: Int?
     private var plannedNextSongID: String?
     private var preloadAttempt: UUID?
@@ -159,6 +190,7 @@ final class OnlineWebView: WKWebView {
     private var reconnects = 0
     private var resumeOffset: Double?
     private var lastMovingAt = Date()
+    private var lastSpectrumAudioAt = Date.distantPast
     private var lastClock = 0.0
     private var clockHasMoved = false
     private var needsReload = false
@@ -243,6 +275,7 @@ final class OnlineWebView: WKWebView {
         skipCoalescer.cancel()
         speculateTask?.cancel()
         speculateTask = nil
+        teardownDSPMirror(unmuteWebView: false)
 
         let previousWebView = webView as? OnlineWebView
         let previousSong = current
@@ -272,6 +305,8 @@ final class OnlineWebView: WKWebView {
         resumeOffset = nil
         needsReload = false
         lastMovingAt = Date()
+        lastSpectrumAudioAt = .distantPast
+        lastAudioStartedAt = .distantPast
         clockHasMoved = false
         providerID = provider
         telemetry.totalPlays += 1
@@ -379,6 +414,9 @@ final class OnlineWebView: WKWebView {
                 win.__meltUserPaused = false;
                 win.__meltExpectedTitle = \(expectedTitleJSON);
                 win.__meltHold = false;
+                for (const ctx of (win.__meltAudioContexts || [])) {
+                  try { ctx.resume?.().catch(() => {}); } catch (_) {}
+                }
               };
               apply(window, document);
               for (const f of document.querySelectorAll('iframe')) {
@@ -406,22 +444,33 @@ final class OnlineWebView: WKWebView {
                   return 'direct-audio';
                 } catch (_) {}
               }
+              if (location.hostname.includes('y.qq.com') && location.pathname.includes('/songDetail/')) {
+                const visible = e => e && !e.disabled && e.getClientRects && e.getClientRects().length > 0 &&
+                  !e.closest('aside,[class*="recommend"],.mod_other,.songlist__item,[class*="playlist__item"]');
+                const green = [...document.querySelectorAll('.mod_btn_green, [class*="btn_green"]')].find(visible);
+                if (green) {
+                  window.__meltDetailClickAt = Date.now();
+                  green.click();
+                  return 'detail-clicked';
+                }
+              }
               if (typeof window.__meltKickIgniter === 'function') {
                 window.__meltKickIgniter();
               }
               return 'kicked';
             })()
             """
-            if wasBuffered && alreadyUnsuspended {
-                // TRUE GAPLESS ZERO-HOP: already unsuspended & buffered -> fire audio.play() on this exact frame!
+            if (wasBuffered && alreadyUnsuspended && provider == "netease") || (provider == "qq" && !self.mediaSuspended) {
+                // Direct zero-hop promotion: NetEase buffered audio OR QQ /songDetail warm deck (never suspended).
                 self.mediaSuspended = false
                 readyView.evaluateJavaScript(promoteJS) { [weak self, weak readyView] result, _ in
                     Task { @MainActor in
                         guard let self, let readyView, readyView === self.webView,
                               self.selectionID == gen, !self.pausedByUser else { return }
                         let outcome = result as? String ?? "kicked"
+                        Self.trace("promoteJS(fast) outcome=\(outcome) url=\(readyView.url?.absoluteString ?? "-")")
                         self.startPolling()
-                        if outcome != "direct-audio" {
+                        if outcome != "direct-audio" && outcome != "detail-clicked" {
                             await self.requestStart(in: readyView)
                             guard readyView === self.webView, self.selectionID == gen, !self.pausedByUser else { return }
                         }
@@ -441,7 +490,7 @@ final class OnlineWebView: WKWebView {
                 Self.trace("promoteJS outcome=\(outcome) url=\(readyView.url?.absoluteString ?? "-")")
                 guard readyView === self.webView, self.selectionID == gen, !self.pausedByUser else { return }
                 self.startPolling()
-                if outcome != "direct-audio" {
+                if outcome != "direct-audio" && outcome != "detail-clicked" {
                     await self.requestStart(in: readyView)
                     guard readyView === self.webView, self.selectionID == gen, !self.pausedByUser else { return }
                 }
@@ -603,6 +652,7 @@ final class OnlineWebView: WKWebView {
         configuration.userContentController.add(self, name: "meltMediaStarted")
         configuration.userContentController.add(self, name: "meltMediaClock")
         configuration.userContentController.add(self, name: "meltMediaBuffered")
+        configuration.userContentController.add(self, name: "meltAudioSpectrum")
         let view = OnlineWebView(frame: NSRect(x: 0, y: 0, width: 960, height: 600), configuration: configuration)
         view.navigationDelegate = self; view.uiDelegate = self
         return view
@@ -640,6 +690,41 @@ final class OnlineWebView: WKWebView {
               window.sessionStorage.removeItem('y_player_list');
               window.sessionStorage.removeItem('player_list');
             } catch (_) {}
+          }
+          // Route QQ Music's two-step window.open("", "QQMusicPlayer") -> window.open("/n/ryqq_v2/player", "QQMusicPlayer")
+          // cleanly in-place inside the active playback deck (while leaving OAuth login popups untouched).
+          if (location.hostname.includes('y.qq.com') && !window.__meltOpenWrapped) {
+            const origOpen = window.open;
+            window.open = function(url, target, features) {
+              const u = typeof url === 'string' ? url.trim() : '';
+              const t = typeof target === 'string' ? target : '';
+              const isOAuth = /weixin|ptlogin|graph\.qq|ssl\.ptlogin|connect\.qq|oauth/i.test(u);
+              const isQQPlayer = !isOAuth && (
+                t === 'QQMusicPlayer' ||
+                /\/player(?:[/?#]|$)/.test(u) ||
+                (u === '' && location.pathname.includes('/songDetail/'))
+              );
+              if (isQQPlayer) {
+                if (u && u !== 'about:blank') {
+                  try { window.location.href = u; } catch (_) {}
+                }
+                let stubHref = (u && u !== 'about:blank') ? u : 'about:blank';
+                return {
+                  closed: false,
+                  focus() {},
+                  close() {},
+                  postMessage() {},
+                  location: {
+                    get href() { return stubHref; },
+                    set href(v) { if (v && v !== 'about:blank') { stubHref = v; window.location.href = v; } },
+                    replace(v) { if (v && v !== 'about:blank') { stubHref = v; window.location.replace(v); } },
+                    assign(v) { if (v && v !== 'about:blank') { stubHref = v; window.location.assign(v); } },
+                  }
+                };
+              }
+              return origOpen ? origOpen.apply(this, arguments) : null;
+            };
+            window.__meltOpenWrapped = true;
           }
           const list = (window.__meltMedia = []);
           // Same-origin frames share the active element. An old paused element,
@@ -734,6 +819,7 @@ final class OnlineWebView: WKWebView {
               owner.__meltNotified = owner.__meltToken;
               try { window.webkit.messageHandlers.meltMediaStarted.postMessage(owner.__meltToken); } catch (_) {}
             }
+            try { owner.__meltSyncElementFX?.(el); } catch (_) {}
           };
           const reg = (el) => {
             try {
@@ -781,6 +867,9 @@ final class OnlineWebView: WKWebView {
                     }
                   });
                   el.addEventListener('playing', () => notePlaying(el));
+                  el.addEventListener('pause', () => {
+                    try { owner.__meltUpdateOverlayCrackle?.(); } catch (_) {}
+                  });
                   el.addEventListener('ended', () => {
                     if (isPrewarming() || owner.__meltHold || owner.__meltPlayingAudio !== el || !el.ended || el.seeking ||
                         owner.__meltUserPaused || !owner.__meltAllowPlay || !owner.__meltToken) return;
@@ -841,7 +930,7 @@ final class OnlineWebView: WKWebView {
             if (typeof tag === 'string' && /^(audio|video)$/i.test(tag)) reg(el);
             return el;
           };
-          // Track Web Audio API contexts so pause/resume/teardown control WebAudio streams too.
+          // Track Web Audio API contexts so pause/resume/teardown AND 8D/9D Harman DSP control WebAudio streams too.
           const audioContexts = (window.__meltAudioContexts = []);
           const wrapAudioCtx = (key) => {
             const Orig = window[key];
@@ -854,6 +943,9 @@ final class OnlineWebView: WKWebView {
                 if (window.__meltUserPaused || owner.__meltUserPaused || isPrewarming()) {
                   ctx.suspend?.().catch(() => {});
                 }
+                if (!window.__meltInternalCtxCreating && typeof owner.__meltInstallCtxRack === 'function') {
+                  owner.__meltInstallCtxRack(ctx);
+                }
               } catch (_) {}
               return ctx;
             };
@@ -863,6 +955,741 @@ final class OnlineWebView: WKWebView {
           };
           wrapAudioCtx('AudioContext');
           wrapAudioCtx('webkitAudioContext');
+
+          // Intercept AudioNode.prototype.connect so any platform AudioContext playing directly to
+          // ctx.destination automatically passes through our Harman + 8D/9D + Reverb DSP rack!
+          if (!AudioNode.prototype.__meltConnectWrapped) {
+            const origConnect = AudioNode.prototype.connect;
+            AudioNode.prototype.connect = function(dest, ...rest) {
+              try {
+                if (dest && this.context && dest === this.context.destination && !this.__meltBypassRack) {
+                  const rack = this.context.__meltMasterRack;
+                  if (rack && rack.input && this !== rack.output && this !== rack.activeComp && this !== rack.bypassComp) {
+                    return origConnect.call(this, rack.input, ...rest);
+                  }
+                }
+              } catch (_) {}
+              return origConnect.call(this, dest, ...rest);
+            };
+            AudioNode.prototype.__meltConnectWrapped = true;
+          }
+
+          // Track & rate-control AudioBufferSourceNodes (makes Slowed 0.85x & Nightcore 1.18x work on QQ Music AudioContext!)
+          const BaseCtx = window.BaseAudioContext || window.AudioContext;
+          if (BaseCtx && BaseCtx.prototype && !BaseCtx.prototype.__meltBufSrcWrapped) {
+            const origCreateBufSrc = BaseCtx.prototype.createBufferSource;
+            BaseCtx.prototype.createBufferSource = function(...args) {
+              const src = origCreateBufSrc.apply(this, args);
+              try {
+                if (!window.__meltCreatingCrackle && !owner.__meltCreatingCrackle) {
+                  if (!this.__meltLiveSources) this.__meltLiveSources = new Set();
+                  this.__meltLiveSources.add(src);
+                  const rate = Math.max(0.65, Math.min(1.35, Number(owner.__meltFXConfig?.playbackRate) || 1.0));
+                  try { src.playbackRate.value = rate; } catch (_) {}
+                  src.addEventListener?.('ended', () => {
+                    try { this.__meltLiveSources?.delete(src); } catch (_) {}
+                  }, { once: true });
+                }
+              } catch (_) {}
+              return src;
+            };
+            BaseCtx.prototype.__meltBufSrcWrapped = true;
+          }
+
+          // Real-Time Harman Kardon, 8D/9D Immersion, EQ & Loudness WebAudio Engine
+          if (window === owner) {
+            const FX_FREQS = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+            owner.__meltAllRacks = owner.__meltAllRacks || [];
+            owner.__meltFXConfig = owner.__meltFXConfig || {
+              atmospherePreset: 'off',
+              surroundMode: 'off',
+              orbitSpeed: 0.9,
+              orbitRadius: 0.9,
+              elevationDepth: 0.85,
+              manualAngleDeg: 0,
+              manualElevation: 0,
+              playbackRate: 1.0,
+              preservePitch: true,
+              reverbMix: 0,
+              reverbRoom: 'hall',
+              vinylCrackle: 0,
+              bassPunch: 0,
+              stereoWidth: 0,
+              harmanTone: false,
+              autoLoudness: true,
+              eqBands: [0,0,0,0,0,0,0,0,0,0],
+              spatialDistance: 0.42,
+              roomSize: 0.55,
+              wallReflection: 0.50,
+              earlyReflection: 0.35
+            };
+
+            const buildImpulse = (ctx, room, roomSize = 0.55, wallRefl = 0.50) => {
+              const sr = ctx.sampleRate || 44100;
+              const specs = {
+                studio:      { sec: 0.65, decay: 4.2, bright: 0.28 },
+                smallRoom:   { sec: 1.05, decay: 3.4, bright: 0.42 },
+                hall:        { sec: 2.2,  decay: 3.1, bright: 0.48 },
+                opera:       { sec: 2.7,  decay: 2.8, bright: 0.52 },
+                stadium:     { sec: 3.5,  decay: 2.2, bright: 0.58 },
+                cinema:      { sec: 1.45, decay: 3.3, bright: 0.36 },
+                underground: { sec: 2.4,  decay: 2.3, bright: 0.68 },
+                plaza:       { sec: 1.9,  decay: 2.9, bright: 0.60 },
+                bathroom:    { sec: 1.2,  decay: 2.4, bright: 0.72 },
+                vinyl:       { sec: 0.85, decay: 3.8, bright: 0.30 },
+                cosmos:      { sec: 2.8,  decay: 2.6, bright: 0.56 }
+              };
+              const sp = specs[room] || specs.hall;
+              const sizeScale = 0.55 + Math.max(0.15, Math.min(1, Number(roomSize) || 0.55)) * 0.95;
+              const effSec = Math.max(0.42, Math.min(4.0, sp.sec * sizeScale));
+              const effBright = Math.max(0.15, Math.min(0.85, sp.bright * 0.5 + (0.18 + Math.max(0, Math.min(1, Number(wallRefl) || 0.5)) * 0.62) * 0.5));
+              const len = Math.max(1024, Math.floor(sr * effSec));
+              const buf = ctx.createBuffer(2, len, sr);
+              // Smooth velvet diffused stereo hall (zero metallic comb spikes, zero harshness)
+              const preDelay = Math.floor((0.012 + Math.max(0.15, Math.min(1, Number(roomSize) || 0.55)) * 0.026) * sr);
+              for (let ch = 0; ch < 2; ch++) {
+                const data = buf.getChannelData(ch);
+                let lp1 = 0, lp2 = 0;
+                for (let i = preDelay; i < len; i++) {
+                  const t = (i - preDelay) / Math.max(1, len - preDelay);
+                  // Soft fade-in over 35ms prevents harsh slap/comb; silky exponential tail
+                  const fadeIn = Math.min(1, (i - preDelay) / (0.032 * sr));
+                  const env = fadeIn * Math.pow(1 - t, sp.decay);
+                  const w = (Math.random() * 2 - 1);
+                  lp1 += effBright * (w - lp1);
+                  lp2 += (effBright * 0.65) * (lp1 - lp2);
+                  data[i] = lp2 * env * 0.42;
+                }
+              }
+              return buf;
+            };
+
+            const createRackOnContext = (ctx) => {
+              const input = ctx.createGain();
+              // Upmix mono before the mid/side splitter so both ears get a source.
+              input.channelCountMode = 'explicit';
+              input.channelCount = 2;
+              // Clean headroom trim so stacked EQ + Harman + 360° NEVER clips or pumps
+              const headroom = ctx.createGain();
+              headroom.gain.value = 0.82;
+              input.connect(headroom);
+
+              const eqNodes = FX_FREQS.map(f => {
+                const bq = ctx.createBiquadFilter();
+                bq.type = 'peaking';
+                bq.frequency.value = f;
+                bq.Q.value = 1.25;
+                bq.gain.value = 0;
+                return bq;
+              });
+
+              // Burmester / Harman Reference Mastering Contour (silky, tight, zero mud, zero harshness)
+              const subShelf = ctx.createBiquadFilter();
+              subShelf.type = 'lowshelf';
+              subShelf.frequency.value = 58;
+              subShelf.gain.value = 0;
+
+              const punchPeak = ctx.createBiquadFilter();
+              punchPeak.type = 'peaking';
+              punchPeak.frequency.value = 92;
+              punchPeak.Q.value = 0.95;
+              punchPeak.gain.value = 0;
+
+              const mudCut = ctx.createBiquadFilter();
+              mudCut.type = 'peaking';
+              mudCut.frequency.value = 260;
+              mudCut.Q.value = 1.0;
+              mudCut.gain.value = 0;
+
+              const presence = ctx.createBiquadFilter();
+              presence.type = 'peaking';
+              presence.frequency.value = 2800;
+              presence.Q.value = 0.9;
+              presence.gain.value = 0;
+
+              const crystalAir = ctx.createBiquadFilter();
+              crystalAir.type = 'highshelf';
+              crystalAir.frequency.value = 11000;
+              crystalAir.gain.value = 0;
+
+              let preChain = headroom;
+              for (const bq of eqNodes) { preChain.connect(bq); preChain = bq; }
+              preChain.connect(subShelf); subShelf.connect(punchPeak); punchPeak.connect(mudCut);
+              mudCut.connect(presence); presence.connect(crystalAir);
+
+              // === SILKY LOGIC-7 MID-SIDE PANORAMIC WIDENER (phase-coherent, zero hollowness) ===
+              const msSplitter = ctx.createChannelSplitter(2);
+              const msMerger = ctx.createChannelMerger(2);
+              const mSum = ctx.createGain(); mSum.gain.value = 0.5;
+              const sDiffL = ctx.createGain(); sDiffL.gain.value = 0.5;
+              const sDiffR = ctx.createGain(); sDiffR.gain.value = -0.5;
+              const sideBoost = ctx.createGain(); sideBoost.gain.value = 1.0;
+              const sideInv = ctx.createGain(); sideInv.gain.value = -1.0;
+              const msOut = ctx.createGain();
+              crystalAir.connect(msSplitter);
+              msSplitter.connect(mSum, 0); msSplitter.connect(mSum, 1);
+              msSplitter.connect(sDiffL, 0); msSplitter.connect(sDiffR, 1);
+              sDiffL.connect(sideBoost); sDiffR.connect(sideBoost);
+              sideBoost.connect(sideInv);
+              mSum.connect(msMerger, 0, 0); sideBoost.connect(msMerger, 0, 0);
+              mSum.connect(msMerger, 0, 1); sideInv.connect(msMerger, 0, 1);
+              msMerger.connect(msOut);
+
+              // === PHASE-COHERENT DIRECT STAGE + NATURAL CROSSFEED (NEVER empties one ear!) ===
+              // Direct foundation keeps vocals & bass rich, solid, and effortless
+              const directAnchorGain = ctx.createGain();
+              directAnchorGain.gain.value = 1.0;
+
+              // Gentle HRTF stage panner (SINGLE panner — never double-stacked with StereoPanner!)
+              const rearLpf = ctx.createBiquadFilter();
+              rearLpf.type = 'lowpass'; rearLpf.frequency.value = 20000; rearLpf.Q.value = 0.6;
+              const elevShelf = ctx.createBiquadFilter();
+              elevShelf.type = 'highshelf'; elevShelf.frequency.value = 9500; elevShelf.gain.value = 0;
+
+              const panner = ctx.createPanner();
+              panner.panningModel = 'HRTF';
+              panner.distanceModel = 'inverse';
+              panner.refDistance = 1.2;
+              panner.maxDistance = 10;
+              panner.rolloffFactor = 0.35;
+              panner.positionX.value = 0; panner.positionY.value = 0; panner.positionZ.value = -1.2;
+              const pannerGain = ctx.createGain();
+              pannerGain.gain.value = 0.0;
+
+              msOut.connect(directAnchorGain);
+              msOut.connect(rearLpf); rearLpf.connect(elevShelf); elevShelf.connect(panner); panner.connect(pannerGain);
+
+              // === 360° VELVET CONCERT DOME HALO (Cleanly diffused enveloping sky/rear ambience) ===
+              // High-passed at 240Hz so bass punch stays crystal-tight while silky ambience wraps 360° around & above!
+              const revSendHP = ctx.createBiquadFilter();
+              revSendHP.type = 'highpass'; revSendHP.frequency.value = 240; revSendHP.Q.value = 0.7;
+              const revSendLP = ctx.createBiquadFilter();
+              revSendLP.type = 'lowpass'; revSendLP.frequency.value = 11500; revSendLP.Q.value = 0.7;
+              const convolver = ctx.createConvolver();
+              convolver.buffer = buildImpulse(ctx, 'cosmos');
+
+              // Slow-breathing 3D Dome HRTF Panner on the diffused hall halo (wraps softly overhead & behind!)
+              const domePanner = ctx.createPanner();
+              domePanner.panningModel = 'HRTF';
+              domePanner.distanceModel = 'inverse';
+              domePanner.refDistance = 1.5;
+              domePanner.maxDistance = 12;
+              domePanner.rolloffFactor = 0.25;
+              domePanner.positionX.value = 0; domePanner.positionY.value = 1.8; domePanner.positionZ.value = -0.8;
+
+              const wetDirectGain = ctx.createGain(); wetDirectGain.gain.value = 0.0;
+              const wetDomeGain = ctx.createGain(); wetDomeGain.gain.value = 0.0;
+
+              // Stereo early wall reflections for Spatial Studio
+              const erDelayL = ctx.createDelay(0.12); erDelayL.delayTime.value = 0.016;
+              const erDelayR = ctx.createDelay(0.12); erDelayR.delayTime.value = 0.022;
+              const erWallLpf = ctx.createBiquadFilter(); erWallLpf.type = 'lowpass'; erWallLpf.frequency.value = 6200;
+              const erMerger = ctx.createChannelMerger(2);
+              const erGain = ctx.createGain(); erGain.gain.value = 0.0;
+              msOut.connect(erWallLpf);
+              erWallLpf.connect(erDelayL);
+              erWallLpf.connect(erDelayR);
+              erDelayL.connect(erMerger, 0, 0);
+              erDelayR.connect(erMerger, 0, 1);
+              erMerger.connect(erGain);
+
+              msOut.connect(revSendHP); revSendHP.connect(revSendLP); revSendLP.connect(convolver);
+              convolver.connect(wetDirectGain);
+              convolver.connect(domePanner); domePanner.connect(wetDomeGain);
+
+              // Transparent Reference Mastering Bus (gentle 18ms attack keeps bass impact effortless & clean)
+              const stageSum = ctx.createGain();
+              directAnchorGain.connect(stageSum);
+              // Apply an extra far-ear shadow only to the moving signal.
+              // Independent gains retain the HRTF timing and leave the bass centered.
+              const ears = ctx.createChannelSplitter(2);
+              const earSum = ctx.createChannelMerger(2);
+              const earL = ctx.createGain();
+              const earR = ctx.createGain();
+              pannerGain.connect(ears);
+              ears.connect(earL, 0); ears.connect(earR, 1);
+              earL.connect(earSum, 0, 0); earR.connect(earSum, 0, 1);
+              earSum.connect(stageSum);
+
+              // Pulse Infinity splits out the low band before the moving HRTF stage.
+              // Both sends are silent for all other modes.
+              const pulseLow = ctx.createBiquadFilter();
+              pulseLow.type = 'lowpass'; pulseLow.frequency.value = 140; pulseLow.Q.value = -6;
+              const lowSubtract = ctx.createGain();
+              const pulseCenter = ctx.createGain();
+              lowSubtract.gain.value = pulseCenter.gain.value = 0;
+              pulseCenter.channelCount = 1;
+              pulseCenter.channelCountMode = 'explicit';
+              msOut.connect(pulseLow);
+              pulseLow.connect(lowSubtract); lowSubtract.connect(rearLpf);
+              pulseLow.connect(pulseCenter); pulseCenter.connect(stageSum);
+              wetDirectGain.connect(stageSum);
+              wetDomeGain.connect(stageSum);
+              erGain.connect(stageSum);
+
+              const comp = ctx.createDynamicsCompressor();
+              comp.threshold.value = -10;
+              comp.knee.value = 18;
+              comp.ratio.value = 2.0;
+              comp.attack.value = 0.018;
+              comp.release.value = 0.24;
+
+              // Real-time 32-band perceptual FFT telemetry analyser attached to final stage bus
+              const analyser = ctx.createAnalyser();
+              analyser.fftSize = 256;
+              analyser.smoothingTimeConstant = 0.66;
+              analyser.minDecibels = -86;
+              analyser.maxDecibels = -12;
+              stageSum.connect(analyser);
+              const freqBuf = new Uint8Array(analyser.frequencyBinCount);
+
+              const activeComp = ctx.createGain();
+              const bypassComp = ctx.createGain();
+              activeComp.__meltBypassRack = true;
+              bypassComp.__meltBypassRack = true;
+              stageSum.connect(comp);
+              comp.connect(activeComp);
+              stageSum.connect(bypassComp);
+              activeComp.connect(ctx.destination);
+              bypassComp.connect(ctx.destination);
+
+              const rack = {
+                ctx, input, headroom, eqNodes, subShelf, punchPeak, mudCut, presence, crystalAir,
+                sideBoost, directAnchorGain, rearLpf, elevShelf, panner, pannerGain,
+                convolver, domePanner, wetDirectGain, wetDomeGain,
+                erDelayL, erDelayR, erWallLpf, erGain,
+                lowSubtract, pulseCenter, earL, earR, infinityPhase: 0,
+                activeComp, bypassComp, analyser, freqBuf, room: 'cosmos', roomSig: 'cosmos|55|50', phase: 0, lastTs: performance.now()
+              };
+              owner.__meltAllRacks.push(rack);
+              if (owner.__meltAllRacks.length > 6) owner.__meltAllRacks.shift();
+              return rack;
+            };
+
+            const applyParamsToRack = (g, cfg) => {
+              if (!g || !g.ctx) return;
+              const now = g.ctx.currentTime;
+              const bands = Array.isArray(cfg.eqBands) ? cfg.eqBands : [];
+              let maxBandBoost = 0;
+              for (let i = 0; i < g.eqNodes.length; i++) {
+                const db = Math.max(-12, Math.min(12, Number(bands[i]) || 0));
+                if (db > maxBandBoost) maxBandBoost = db;
+                g.eqNodes[i].gain.setTargetAtTime(db, now, 0.04);
+              }
+              const bp = Math.max(0, Math.min(1, Number(cfg.bassPunch) || 0));
+              const sw = Math.max(0, Math.min(1, Number(cfg.stereoWidth) || 0));
+              const hm = !!cfg.harmanTone;
+              const mode = cfg.surroundMode || 'off';
+              const rate = Math.max(0.65, Math.min(1.35, Number(cfg.playbackRate) || 1.0));
+              if (g.ctx.__meltLiveSources) {
+                g.ctx.__meltLiveSources.forEach(s => {
+                  try { s.playbackRate.setTargetAtTime(rate, now, 0.04); } catch (_) {}
+                });
+              }
+
+              // Dynamic headroom trim: prevents mud/pumping even when user combines Midnight EQ + Bass Punch!
+              const totalBoostDB = maxBandBoost * 0.45 + bp * 4.8 + (hm ? 1.5 : 0);
+              const trim = Math.max(0.56, Math.min(0.95, Math.pow(10, -totalBoostDB / 28)));
+              g.headroom.gain.setTargetAtTime(trim, now, 0.06);
+
+              // Burmester / Harman Silky Reference Contour (tight deep bass, clean mids, velvet air — ZERO piercing!)
+              g.subShelf.gain.setTargetAtTime(bp * 6.0, now, 0.06);
+              g.punchPeak.gain.setTargetAtTime(bp * 2.8, now, 0.06);
+              g.mudCut.gain.setTargetAtTime(-(bp * 2.0 + (hm ? 1.2 : 0)), now, 0.06);
+              g.presence.gain.setTargetAtTime(hm ? 1.4 : 0, now, 0.06);
+              g.crystalAir.gain.setTargetAtTime(hm ? 2.6 : 0, now, 0.06);
+
+              // Logic-7 Panoramic Width (luxurious wide stage without phase hollowness: 1.0x -> 1.52x)
+              g.sideBoost.gain.setTargetAtTime(1.0 + sw * 0.52, now, 0.06);
+
+              const infinity = mode === 'infinity';
+              const strength = Math.min(1, Math.max(0, Number(cfg.infinityStrength ?? 0.92)));
+              g.lowSubtract.gain.setTargetAtTime(infinity ? -1 : 0, now, 0.04);
+              if (!infinity) {
+                g.pulseCenter.gain.setTargetAtTime(0, now, 0.04);
+                g.earL.gain.setTargetAtTime(1, now, 0.04);
+                g.earR.gain.setTargetAtTime(1, now, 0.04);
+              }
+
+              // Mode-specific Direct vs HRTF Balance (ALWAYS natural ear balance — NEVER painfully hollow!)
+              if (mode === 'off') {
+                g.directAnchorGain.gain.setTargetAtTime(1.0, now, 0.08);
+                g.pannerGain.gain.setTargetAtTime(0.0, now, 0.08);
+              } else if (infinity) {
+                g.directAnchorGain.gain.setTargetAtTime(1 - 0.98 * strength, now, 0.04);
+                g.pannerGain.gain.setTargetAtTime(strength, now, 0.04);
+              } else if (mode === '360') {
+                // 360° Sovereign Concert Hall: lush grounded direct core + silky gentle 3D HRTF wrap + overhead dome!
+                g.directAnchorGain.gain.setTargetAtTime(0.68, now, 0.08);
+                g.pannerGain.gain.setTargetAtTime(0.42, now, 0.08);
+              } else if (mode === '9d') {
+                // 9D Smooth Spherical Dome: balanced crossfeed anchor + silky 3D dome sweep
+                g.directAnchorGain.gain.setTargetAtTime(0.46, now, 0.08);
+                g.pannerGain.gain.setTargetAtTime(0.64, now, 0.08);
+              } else if (mode === 'manual') {
+                // Spatial Studio 3D Manual Positioning: crisp HRTF directional accuracy + real distance law
+                const dist = Math.max(0.12, Math.min(1.0, Number(cfg.spatialDistance) || 0.42));
+                const directScale = Math.max(0.10, 0.26 - dist * 0.12);
+                const panScale = Math.max(0.55, 0.96 - dist * 0.24);
+                g.directAnchorGain.gain.setTargetAtTime(directScale, now, 0.05);
+                g.pannerGain.gain.setTargetAtTime(panScale, now, 0.05);
+              } else {
+                // 8D Orbit: clear ear-to-ear orbit with comfortable 30% warm room anchor
+                g.directAnchorGain.gain.setTargetAtTime(0.32, now, 0.08);
+                g.pannerGain.gain.setTargetAtTime(0.78, now, 0.08);
+              }
+
+              const room = cfg.reverbRoom || 'hall';
+              const rSize = Math.max(0.15, Math.min(1.0, Number(cfg.roomSize) || 0.55));
+              const wRefl = Math.max(0.0, Math.min(1.0, Number(cfg.wallReflection) || 0.50));
+              const eRefl = Math.max(0.0, Math.min(1.0, Number(cfg.earlyReflection) || 0.35));
+              const roomSig = `${room}|${Math.round(rSize * 12)}|${Math.round(wRefl * 12)}`;
+              if (g.roomSig !== roomSig) {
+                g.room = room;
+                g.roomSig = roomSig;
+                try { g.convolver.buffer = buildImpulse(g.ctx, room, rSize, wRefl); } catch (_) {}
+              }
+              const mix = Math.max(0, Math.min(1, Number(cfg.reverbMix) || 0));
+              if (infinity) {
+                g.wetDirectGain.gain.setTargetAtTime(mix * 0.52, now, 0.06);
+                g.wetDomeGain.gain.setTargetAtTime(0, now, 0.06);
+                g.erDelayL.delayTime.setTargetAtTime(0.013, now, 0.05);
+                g.erDelayR.delayTime.setTargetAtTime(0.021, now, 0.05);
+                g.erWallLpf.frequency.setTargetAtTime(6500, now, 0.05);
+                g.erGain.gain.setTargetAtTime(0.07 * strength, now, 0.05);
+              } else if (mode === '360' || mode === '9d') {
+                // Enveloping 360° velvet dome ambience
+                g.wetDirectGain.gain.setTargetAtTime(mix * 0.34, now, 0.06);
+                const domeFloor = mode === '9d' ? 0.24 * Math.min(1, mix / 0.34) : 0.24;
+                g.wetDomeGain.gain.setTargetAtTime(Math.max(domeFloor, mix * 0.58), now, 0.06);
+                g.erGain.gain.setTargetAtTime(0.0, now, 0.06);
+              } else if (mode === 'manual') {
+                const dist = Math.max(0.12, Math.min(1.0, Number(cfg.spatialDistance) || 0.42));
+                g.wetDirectGain.gain.setTargetAtTime(Math.min(0.88, (mix + dist * 0.22) * (0.42 + wRefl * 0.35)), now, 0.05);
+                g.wetDomeGain.gain.setTargetAtTime(0.0, now, 0.06);
+                const baseSec = 0.008 + rSize * 0.028;
+                g.erDelayL.delayTime.setTargetAtTime(baseSec * 0.85, now, 0.05);
+                g.erDelayR.delayTime.setTargetAtTime(baseSec * 1.18, now, 0.05);
+                g.erWallLpf.frequency.setTargetAtTime(1800 + wRefl * 9200, now, 0.05);
+                g.erGain.gain.setTargetAtTime(eRefl * (0.18 + wRefl * 0.22) * (0.6 + dist * 0.5), now, 0.05);
+              } else {
+                g.wetDirectGain.gain.setTargetAtTime(mix * 0.52, now, 0.06);
+                g.wetDomeGain.gain.setTargetAtTime(0.0, now, 0.06);
+                g.erGain.gain.setTargetAtTime(0.0, now, 0.06);
+              }
+
+              const autoL = cfg.autoLoudness !== false;
+              g.activeComp.gain.setTargetAtTime(autoL ? 1.0 : 0.0, now, 0.06);
+              g.bypassComp.gain.setTargetAtTime(autoL ? 0.0 : 1.0, now, 0.06);
+
+              if (mode === 'off') {
+                g.rearLpf.frequency.setTargetAtTime(20000, now, 0.08);
+                g.elevShelf.gain.setTargetAtTime(0, now, 0.08);
+                g.panner.positionX.setTargetAtTime(0, now, 0.08);
+                g.panner.positionY.setTargetAtTime(0, now, 0.08);
+                g.panner.positionZ.setTargetAtTime(-1.2, now, 0.08);
+              }
+            };
+
+            owner.__meltInstallCtxRack = (ctx) => {
+              if (!ctx || ctx.__meltMasterRack) return;
+              try {
+                const rack = createRackOnContext(ctx);
+                ctx.__meltMasterRack = rack;
+                applyParamsToRack(rack, owner.__meltFXConfig);
+                if (owner.__meltFXConfig?.surroundMode && owner.__meltFXConfig.surroundMode !== 'off') {
+                  startOrbitLoop();
+                }
+              } catch (_) {}
+              if (!owner.__meltSpectrumTimer) {
+                owner.__meltSpectrumTimer = setInterval(() => {
+                  try {
+                    if (owner.__meltUserPaused || isPrewarming()) {
+                      if (owner.__meltSpectrumActive) {
+                        owner.__meltSpectrumActive = false;
+                        window.webkit?.messageHandlers?.meltAudioSpectrum?.postMessage(new Array(32).fill(0));
+                      }
+                      return;
+                    }
+                    const racks = owner.__meltAllRacks || [];
+                    let activeRack = null;
+                    for (let i = racks.length - 1; i >= 0; i--) {
+                      const r = racks[i];
+                      if (r && r.ctx && r.ctx.state === 'running' && r.analyser && r.freqBuf) {
+                        activeRack = r;
+                        break;
+                      }
+                    }
+                    if (!activeRack) {
+                      if (owner.__meltSpectrumActive) {
+                        owner.__meltSpectrumActive = false;
+                        window.webkit?.messageHandlers?.meltAudioSpectrum?.postMessage(new Array(32).fill(0));
+                      }
+                      return;
+                    }
+                    activeRack.analyser.getByteFrequencyData(activeRack.freqBuf);
+                    const buf = activeRack.freqBuf;
+                    const bands = new Array(32);
+                    let peak = 0;
+                    for (let b = 0; b < 32; b++) {
+                      const f0 = Math.floor(1 + Math.pow(b / 32, 1.85) * 108);
+                      const f1 = Math.max(f0 + 1, Math.floor(1 + Math.pow((b + 1) / 32, 1.85) * 108));
+                      let sum = 0;
+                      let cnt = 0;
+                      for (let k = f0; k < f1 && k < buf.length; k++) {
+                        sum += buf[k];
+                        cnt++;
+                      }
+                      const raw = cnt > 0 ? (sum / cnt) / 255 : 0;
+                      const comp = Math.min(1, raw * (0.95 + (b / 31) * 0.45));
+                      const v = Math.round(comp * 100) / 100;
+                      bands[b] = v;
+                      if (v > peak) peak = v;
+                    }
+                    if (peak > 0.004 || owner.__meltSpectrumActive) {
+                      owner.__meltSpectrumActive = peak > 0.004;
+                      window.webkit?.messageHandlers?.meltAudioSpectrum?.postMessage(bands);
+                    }
+                  } catch (_) {}
+                }, 40);
+              }
+            };
+
+            const ensureCrackleLoop = (ctx, graph) => {
+              if (graph.crackleGain) return;
+              const sr = ctx.sampleRate || 44100;
+              const len = sr * 4;
+              const buf = ctx.createBuffer(2, len, sr);
+              for (let ch = 0; ch < 2; ch++) {
+                const d = buf.getChannelData(ch);
+                let pink = 0;
+                for (let i = 0; i < len; i++) {
+                  const r = Math.random() * 2 - 1;
+                  pink = pink * 0.92 + r * 0.08;
+                  let v = pink * 0.014;
+                  if (Math.random() > 0.99965) v += (Math.random() * 2 - 1) * 0.16;
+                  d[i] = v;
+                }
+              }
+              owner.__meltCreatingCrackle = true;
+              const src = ctx.createBufferSource();
+              owner.__meltCreatingCrackle = false;
+              src.buffer = buf;
+              src.loop = true;
+              const g = ctx.createGain();
+              g.__meltBypassRack = true;
+              g.gain.value = 0;
+              src.connect(g);
+              g.connect(ctx.destination);
+              try { src.start(0); } catch (_) {}
+              graph.crackleSrc = src;
+              graph.crackleGain = g;
+            };
+
+            const applyPlaybackRateTo = (el, cfg) => {
+              if (!el || el.tagName !== 'AUDIO') return;
+              const rate = Math.max(0.65, Math.min(1.35, Number(cfg.playbackRate) || 1.0));
+              const preserve = cfg.preservePitch !== false;
+              try {
+                if ('preservesPitch' in el) el.preservesPitch = preserve;
+                if ('webkitPreservesPitch' in el) el.webkitPreservesPitch = preserve;
+                if (Math.abs((el.playbackRate || 1.0) - rate) > 0.002) {
+                  el.playbackRate = rate;
+                }
+              } catch (_) {}
+            };
+
+            const updateOverlayCrackle = (cfg) => {
+              const activeCfg = cfg || owner.__meltFXConfig;
+              const amt = Math.max(0, Math.min(0.6, Number(activeCfg?.vinylCrackle) || 0));
+              const activeEl = owner.__meltPlayingAudio;
+              const hasRunningRack = (owner.__meltAllRacks || []).some(r => r && r.ctx && r.ctx.state === 'running');
+              const shouldPlay = amt > 0.01 && !owner.__meltUserPaused && !isPrewarming() &&
+                ((activeEl && !activeEl.paused && !activeEl.ended && !activeEl.__meltDSPMuted) || hasRunningRack);
+              if (!shouldPlay) {
+                if (owner.__meltCrackleGraph?.crackleGain) {
+                  try { owner.__meltCrackleGraph.crackleGain.gain.setTargetAtTime(0, owner.__meltCrackleGraph.ctx.currentTime, 0.04); } catch (_) {}
+                }
+                return;
+              }
+              const Ctx = window.AudioContext || window.webkitAudioContext;
+              if (!Ctx) return;
+              if (!owner.__meltCrackleGraph) {
+                try {
+                  window.__meltInternalCtxCreating = true;
+                  const ctx = new Ctx();
+                  window.__meltInternalCtxCreating = false;
+                  owner.__meltCrackleGraph = { ctx };
+                  ensureCrackleLoop(ctx, owner.__meltCrackleGraph);
+                } catch (_) { window.__meltInternalCtxCreating = false; return; }
+              }
+              const g = owner.__meltCrackleGraph;
+              try {
+                if (g.ctx.state === 'suspended') g.ctx.resume().catch(() => {});
+                g.crackleGain.gain.setTargetAtTime(amt * 0.42, g.ctx.currentTime, 0.08);
+              } catch (_) {}
+            };
+            owner.__meltUpdateOverlayCrackle = () => updateOverlayCrackle(owner.__meltFXConfig);
+
+            const canSafelyRouteWebAudio = (el) => {
+              const src = el.currentSrc || el.src || '';
+              if (!src) return false;
+              if (src.startsWith('blob:') || src.startsWith('data:')) return true;
+              try {
+                const u = new URL(src, location.href);
+                if (u.origin === location.origin) return true;
+                return el.crossOrigin === 'anonymous';
+              } catch (_) {
+                return false;
+              }
+            };
+
+            const attachFullGraph = (el) => {
+              if (!el || el.__meltDSPGraph || el.__meltDSPUnsupported) return;
+              if (!canSafelyRouteWebAudio(el)) {
+                el.__meltDSPUnsupported = true;
+                return;
+              }
+              const Ctx = window.AudioContext || window.webkitAudioContext;
+              if (!Ctx) return;
+              try {
+                window.__meltInternalCtxCreating = true;
+                const ctx = new Ctx();
+                window.__meltInternalCtxCreating = false;
+                const src = ctx.createMediaElementSource(el);
+                const rack = createRackOnContext(ctx);
+                src.connect(rack.input);
+                el.__meltDSPGraph = rack;
+              } catch (_) {
+                window.__meltInternalCtxCreating = false;
+                el.__meltDSPUnsupported = true;
+              }
+            };
+
+            const updateGraphParams = (el, cfg) => {
+              const g = el?.__meltDSPGraph;
+              if (!g) return;
+              if (g.ctx.state === 'suspended' && !el.paused && !owner.__meltUserPaused) {
+                g.ctx.resume().catch(() => {});
+              }
+              applyParamsToRack(g, cfg);
+            };
+
+            const startOrbitLoop = () => {
+              if (owner.__meltOrbitRaf) return;
+              const tick = (ts) => {
+                owner.__meltOrbitRaf = requestAnimationFrame(tick);
+                const cfg = owner.__meltFXConfig;
+                if (!cfg || cfg.surroundMode === 'off') return;
+                const racks = (owner.__meltAllRacks || []).filter(r => r && r.ctx && r.ctx.state === 'running');
+                if (!racks.length) return;
+                const rad = Math.max(0.15, Math.min(1.0, Number(cfg.orbitRadius) || 0.78));
+                const elevDepth = Math.max(0, Math.min(1.0, Number(cfg.elevationDepth ?? 0.72)));
+                const mode = cfg.surroundMode;
+                for (const g of racks) {
+                  const dt = Math.min(0.1, Math.max(0.001, (ts - (g.lastTs || ts)) / 1000));
+                  g.lastTs = ts;
+                  let theta = 0, elev = 0;
+                  const infinity = mode === 'infinity';
+                  if (infinity) {
+                    const period = Math.min(16, Math.max(4, Number(cfg.infinityPeriod ?? 7.2)));
+                    g.infinityPhase = (g.infinityPhase + dt * 2 * Math.PI / period) % (2 * Math.PI);
+                    const sweep = Math.sin(2 * g.infinityPhase);
+                    theta = g.infinityPhase + 0.18 * sweep;
+                    elev = 1.03 * sweep;
+                    const lateral = Math.sin(theta);
+                    g.earL.gain.setTargetAtTime(1 - 0.85 * Math.max(0, lateral), g.ctx.currentTime, 0.03);
+                    g.earR.gain.setTargetAtTime(1 + 0.85 * Math.min(0, lateral), g.ctx.currentTime, 0.03);
+                    const impact = Math.pow(lateral, 18);
+                    const bass = 1 + Number(cfg.infinityPulse ?? 0.88) * (0.74 * impact - 0.20);
+                    g.pulseCenter.gain.setTargetAtTime(0.9 * Number(cfg.infinityStrength ?? 0.92) * bass, g.ctx.currentTime, 0.03);
+                  } else if (mode === 'manual') {
+                    theta = ((Number(cfg.manualAngleDeg) || 0) * Math.PI) / 180;
+                    elev = (Number(cfg.manualElevation) || 0) * 1.1;
+                  } else {
+                    // Graceful, hypnotic slow-breathing luxury orbit (~10.5s/rev — zero motion sickness!)
+                    const speed = Math.max(0.2, Math.min(2.5, Number(cfg.orbitSpeed) || 0.72));
+                    g.phase = (g.phase + dt * Math.PI * 2 * 0.095 * speed) % (Math.PI * 200);
+                    theta = g.phase;
+                    if (mode === '360' || mode === '9d') {
+                      elev = Math.sin(g.phase * 1.25) * elevDepth * 1.05;
+                    } else {
+                      elev = 0;
+                    }
+                  }
+                  const sinT = Math.sin(theta);
+                  const cosT = Math.cos(theta);
+                  const upAmt = Math.max(0, elev);
+                  const now = g.ctx.currentTime;
+
+                  // Single natural HRTF stage (in manual mode uses real spatialDistance 0.7m..7.8m!)
+                  const dist = Math.max(0.12, Math.min(1.0, Number(cfg.spatialDistance) || 0.42));
+                  const sphereR = infinity ? 1.2 + 2.0 * cosT * cosT : mode === 'manual'
+                    ? (0.70 + dist * 6.8)
+                    : (1.2 + rad * (mode === '360' ? 1.5 : 2.1));
+                  const horizR = sphereR * Math.cos(elev * (infinity || mode === '9d' ? 1 : mode === 'manual' ? 0.85 : 0.45));
+                  g.panner.positionX.setTargetAtTime(sinT * horizR, now, 0.035);
+                  g.panner.positionY.setTargetAtTime(Math.sin(elev) * sphereR * (infinity || mode === 'manual' || mode === '9d' ? 1.0 : 0.85), now, 0.035);
+                  g.panner.positionZ.setTargetAtTime(-cosT * horizR, now, 0.035);
+
+                  // Gentle, silky psychoacoustic cues (warm rear air, elevation pinna shelf, distance air absorption)
+                  const rearAmt = Math.max(0, -cosT) * (infinity || mode === 'manual' ? 1.0 : rad);
+                  const distCut = mode === 'manual' ? Math.max(0, dist - 0.25) * 6500 : 0;
+                  g.rearLpf.frequency.setTargetAtTime(Math.max(3200, 19000 - rearAmt * 9800 - distCut), now, 0.05);
+                  const elevGain = infinity || mode === 'manual' ? (elev >= 0 ? elev * 3.0 : elev * 2.2) : (upAmt * 2.2);
+                  g.elevShelf.gain.setTargetAtTime(elevGain, now, 0.05);
+
+                  // Velvet 360° Hall Ambience Dome smoothly floats overhead and wraps behind you!
+                  if (mode === '360' || mode === '9d') {
+                    const theta2 = -theta * 0.65 + Math.PI * 0.4;
+                    const elev2 = 0.55 + Math.cos(theta * 0.85) * 0.55 * elevDepth;
+                    const dR = 2.2;
+                    g.domePanner.positionX.setTargetAtTime(Math.sin(theta2) * dR, now, 0.06);
+                    g.domePanner.positionY.setTargetAtTime(Math.sin(elev2) * dR * 1.15, now, 0.06);
+                    g.domePanner.positionZ.setTargetAtTime(-Math.cos(theta2) * dR, now, 0.06);
+                  }
+                }
+              };
+              owner.__meltOrbitRaf = requestAnimationFrame(tick);
+            };
+
+            owner.__meltSyncElementFX = (el) => {
+              const cfg = owner.__meltFXConfig;
+              if (!cfg || !el) return;
+              applyPlaybackRateTo(el, cfg);
+              attachFullGraph(el);
+              updateGraphParams(el, cfg);
+              updateOverlayCrackle(cfg);
+              if (cfg.surroundMode && cfg.surroundMode !== 'off') startOrbitLoop();
+            };
+
+            owner.__meltApplyAudioFX = (cfg) => {
+              if (!cfg || typeof cfg !== 'object') return;
+              owner.__meltFXConfig = cfg;
+              for (const r of (owner.__meltAllRacks || [])) {
+                applyParamsToRack(r, cfg);
+              }
+              const docs = [document];
+              for (const f of document.querySelectorAll('iframe')) {
+                try { if (f.contentDocument) docs.push(f.contentDocument); } catch (_) {}
+              }
+              for (const d of docs) {
+                const w = d.defaultView;
+                const all = [...(((w && w.__meltMedia) || [])), ...d.querySelectorAll('audio')];
+                for (const el of all) {
+                  if (el && el.tagName === 'AUDIO') {
+                    applyPlaybackRateTo(el, cfg);
+                    if (!el.paused || el === owner.__meltPlayingAudio) {
+                      attachFullGraph(el);
+                      updateGraphParams(el, cfg);
+                    }
+                  }
+                }
+              }
+              updateOverlayCrackle(cfg);
+              if (cfg.surroundMode && cfg.surroundMode !== 'off') startOrbitLoop();
+            };
+          }
 
           // Zero-latency event-driven DOM Auto-Igniter (MutationObserver).
           // Eliminates polling & didFinish wait by clicking play / arming audio
@@ -879,10 +1706,10 @@ final class OnlineWebView: WKWebView {
                 !e.closest('aside,[class*="recommend"],.mod_other,.songlist__item,[class*="playlist__item"]');
 
               if (host.includes('y.qq.com') && path.includes('/songDetail/')) {
-                // Keep QQ prewarm decks cleanly parked on /songDetail/ (pageReady, zero audio
-                // leak risk) and fire the green play button immediately once promoted to active.
+                // QQ Music shares player queue/localStorage across all tabs in the same data store.
+                // Keep QQ prewarm decks strictly parked on /songDetail/ so they never hijack the active /player!
                 if (prewarm) return true;
-                if (Date.now() - (owner.__meltDetailClickAt || 0) < 1800) return false;
+                if (Date.now() - (owner.__meltDetailClickAt || 0) < 1400) return false;
                 const green = [...document.querySelectorAll('.mod_btn_green, [class*="btn_green"]')].find(visible);
                 if (green) {
                   owner.__meltDetailClickAt = Date.now();
@@ -892,22 +1719,20 @@ final class OnlineWebView: WKWebView {
                 return false;
               }
               if (host.includes('y.qq.com') && path.includes('/player')) {
+                if (prewarm) return true;
+                if (document.querySelector('.btn_big_play--pause, .btn_play--pause')) {
+                  owner.__meltIgniterDone = true;
+                  return true;
+                }
                 const audio = window.__meltPrimary?.([...(window.__meltMedia || []), ...document.querySelectorAll('audio')]);
                 if (audio && (audio.currentSrc || audio.src) && !audio.ended) {
-                  if (prewarm) {
-                    enforcePrewarmSilence(audio);
-                    if (audio.readyState >= 2) { markPrewarmBuffered(audio); return true; }
-                    if (audio.readyState < 1 && !audio.__meltPreloadTriggered) {
-                      audio.__meltPreloadTriggered = true;
-                      try { audio.load(); } catch (_) {}
-                    }
-                    return false;
-                  }
                   if (!audio.paused) { owner.__meltIgniterDone = true; return true; }
                   try { audio.play().catch(() => {}); owner.__meltIgniterDone = true; return true; } catch (_) {}
                 }
+                const timeTxt = (document.querySelector('.player_music__time, #time_show')?.textContent || '').trim();
+                const playerHydrated = /\d{1,3}:\d{2}\s*\/\s*\d{1,3}:\d{2}/.test(timeTxt) || document.readyState === 'complete';
                 const bar = document.querySelector('.btn_big_play:not(.btn_big_play--pause), .btn_play:not(.btn_play--pause), .player__btn--play');
-                if (bar && visible(bar) && (Date.now() - (owner.__meltPlayerClickAt || 0) >= 1800)) {
+                if (playerHydrated && bar && visible(bar) && (Date.now() - (owner.__meltPlayerClickAt || 0) >= 2000)) {
                   owner.__meltPlayerClickAt = Date.now();
                   bar.click();
                   return false;
@@ -920,7 +1745,7 @@ final class OnlineWebView: WKWebView {
                   markPrewarmBuffered(audio);
                   return true;
                 }
-                if (Date.now() - (owner.__meltNeteaseClickAt || 0) >= 1800) {
+                if (Date.now() - (owner.__meltNeteaseClickAt || 0) >= 900) {
                   const playBtn = document.querySelector('#play, .play-sm, [data-action="play"]');
                   if (playBtn) {
                     owner.__meltNeteaseClickAt = Date.now();
@@ -941,10 +1766,15 @@ final class OnlineWebView: WKWebView {
               setTimeout(() => {
                 scheduled = false;
                 if (tryIgnite()) observer?.disconnect();
-              }, 24);
+              }, 10);
             };
             window.__meltKickIgniter = () => {
               owner.__meltIgniterDone = false;
+              if (!observer && document.documentElement) {
+                observer = new MutationObserver(kick);
+                observer.observe(document.documentElement, { childList: true, subtree: true });
+                setTimeout(() => observer?.disconnect(), 14000);
+              }
               kick();
             };
             const attachObserver = () => {
@@ -1082,7 +1912,7 @@ final class OnlineWebView: WKWebView {
             guard !Task.isCancelled, let self, let slot,
                   self.warmDecks.contains(where: { $0.id == slotID }) else { return }
             self.prewarmTimeouts.removeValue(forKey: slotID)
-            if slot.stage != .audioBuffered {
+            if slot.stage != .audioBuffered && slot.providerID != "qq" {
                 slot.webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
             }
         }
@@ -1229,6 +2059,7 @@ final class OnlineWebView: WKWebView {
         ucc.removeScriptMessageHandler(forName: "meltMediaClock")
         ucc.removeScriptMessageHandler(forName: "meltMediaEnded")
         ucc.removeScriptMessageHandler(forName: "meltMediaBuffered")
+        ucc.removeScriptMessageHandler(forName: "meltAudioSpectrum")
     }
 
     private func discardWarmDeck(_ slot: WarmDeckSlot) {
@@ -1290,23 +2121,28 @@ final class OnlineWebView: WKWebView {
         poll = Task { [weak self] in
             while !Task.isCancelled {
                 let nearEnd = (self?.duration ?? 0) > 1
-                    && (self?.progress ?? 0) >= (self?.duration ?? 0) - 2
+                    && (self?.progress ?? 0) >= (self?.duration ?? 0) - 4
                 let isLoading = self?.loading == true
                 let interval: Duration = isLoading
-                    ? .milliseconds(110)
+                    ? .milliseconds(90)
                     : ((self?.playing == true)
-                        ? (nearEnd ? .milliseconds(160) : .milliseconds(450))
-                        : .milliseconds(450))
+                        ? (nearEnd ? .milliseconds(120) : .milliseconds(180))
+                        : .milliseconds(350))
                 try? await Task.sleep(for: interval)
                 guard !Task.isCancelled, let self else { return }
                 await self.sample()
                 guard !Task.isCancelled, self.active, !self.pausedByUser else { continue }
-                if self.playing, self.clockHasMoved, self.reconnectTask == nil,
-                   Date().timeIntervalSince(self.lastMovingAt) > 9, self.endHandledFor == nil {
-                    if self.duration > 5, self.lastProgress >= self.duration - 2.5 {
+                if self.playing, self.clockHasMoved, self.reconnectTask == nil, self.endHandledFor == nil {
+                    let idleFor = Date().timeIntervalSince(self.lastMovingAt)
+                    let spectrumSilent = Date().timeIntervalSince(self.lastSpectrumAudioAt) > 1.2
+                    if self.duration > 5, self.lastProgress >= self.duration - 2.0, idleFor > 1.8, spectrumSilent {
                         self.finishCurrent()
-                    } else {
-                        self.reconnect()
+                    } else if idleFor > 9 {
+                        if self.duration > 5, self.lastProgress >= self.duration - 2.5 {
+                            self.finishCurrent()
+                        } else {
+                            self.reconnect()
+                        }
                     }
                 }
             }
@@ -1356,6 +2192,7 @@ final class OnlineWebView: WKWebView {
         reconnectTask?.cancel()
         reconnectTask = nil
         pausedByUser = true
+        lastAudioStartedAt = .distantPast
         let captured = progress > 0 ? progress : lastProgress
         if captured > 0 { pausedAtTime = captured }
         sampleID = nil
@@ -1399,10 +2236,13 @@ final class OnlineWebView: WKWebView {
                 view.setAllMediaPlaybackSuspended(true, completionHandler: nil)
             }
         }
+        dspMirrorPlayer?.pause()
+        lastSpectrumAudioAt = .distantPast
         playing = false
     }
 
     func stopForLocal() {
+        teardownDSPMirror(unmuteWebView: false)
         skipCoalescer.cancel()
         speculateTask?.cancel()
         speculateTask = nil
@@ -1445,6 +2285,23 @@ final class OnlineWebView: WKWebView {
             retryCurrent(local: localPlayer)
             return
         }
+        if dspMirrorActive, let mirror = dspMirrorPlayer {
+            let resumeAt = pausedAtTime ?? progress
+            pausedAtTime = nil
+            pausedByUser = false
+            lastMovingAt = Date()
+            progress = resumeAt
+            lastProgress = resumeAt
+            playing = true
+            loading = false
+            startPolling()
+            if resumeAt > 0.4 {
+                mirror.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            }
+            mirror.volume = Float(volume)
+            mirror.playImmediately(atRate: Float(currentFXConfig.playbackRate))
+            return
+        }
         // A pending pause invalidates in-flight probes and end messages.
         let generation = selectionID
         mediaToken = UUID().uuidString
@@ -1452,8 +2309,8 @@ final class OnlineWebView: WKWebView {
         let resumeToken = resumeGeneration
         sampleID = nil
         pausedByUser = false
-        startPolling()
         loading = true
+        startPolling()
         let resumeAt = pausedAtTime ?? progress
         pausedAtTime = nil
         // Lock the visible clock to the point we are resuming so no stale poll
@@ -1461,7 +2318,7 @@ final class OnlineWebView: WKWebView {
         progress = resumeAt
         lastProgress = resumeAt
         seekTarget = resumeAt
-        seekLockUntil = Date().addingTimeInterval(1.8)
+        seekLockUntil = Date().addingTimeInterval(1.2)
         let script = Self.makeResumeScript(targetTime: resumeAt, volume: volume)
         Task { @MainActor [weak self, weak webView] in
             guard let self, let webView else { return }
@@ -1478,6 +2335,15 @@ final class OnlineWebView: WKWebView {
             let played = (try? await webView.evaluateJavaScript(script)) as? Bool ?? false
             guard valid() else { return }
             if !played { self.playing = false; self.loading = true }
+            if played, self.dspMirrorActive, let mirror = self.dspMirrorPlayer {
+                if resumeAt > 0.4 {
+                    await mirror.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                }
+                mirror.volume = Float(self.volume)
+                mirror.playImmediately(atRate: Float(self.currentFXConfig.playbackRate))
+            } else if played, self.currentFXConfig.needsOnlineNativeDSP {
+                self.syncDSPMirrorIfNeeded()
+            }
             await self.sample()
             guard played, valid() else { return }
             try? await Task.sleep(for: .milliseconds(320))
@@ -1488,9 +2354,11 @@ final class OnlineWebView: WKWebView {
 
     func setVolume(_ value: Double) {
         volume = min(1, max(0, value))
+        dspMirrorPlayer?.volume = Float(volume)
+        let effective = autoLoudnessEnabled ? min(1.0, volume * 0.86) : volume
         let volScript = """
         (() => {
-          const v = \(volume);
+          const v = \(effective);
           const seen = new Set();
           const docs = [document];
           for (const f of document.querySelectorAll('iframe')) {
@@ -1508,6 +2376,315 @@ final class OnlineWebView: WKWebView {
         webView?.evaluateJavaScript(volScript, completionHandler: nil)
     }
 
+    func applyAudioFX(_ config: AudioFXConfig) {
+        currentFXConfig = config
+        autoLoudnessEnabled = config.autoLoudness
+        if let data = try? JSONSerialization.data(withJSONObject: config.toDictionary()),
+           let json = String(data: data, encoding: .utf8) {
+            currentFXJSON = json
+            if let view = webView { pushFX(to: view) }
+            for slot in warmDecks { pushFX(to: slot.webView) }
+        }
+        if dspMirrorActive, let mirror = dspMirrorPlayer {
+            let algo: AVAudioTimePitchAlgorithm = config.preservePitch ? .timeDomain : .varispeed
+            mirror.currentItem?.audioTimePitchAlgorithm = algo
+            if active && !pausedByUser && playing {
+                mirror.rate = Float(config.playbackRate)
+            }
+        }
+        if active {
+            setVolume(volume)
+            syncDSPMirrorIfNeeded()
+        }
+    }
+
+    private func teardownDSPMirror(unmuteWebView: Bool) {
+        dspMirrorTask?.cancel()
+        dspMirrorTask = nil
+        if let obs = dspMirrorEndObserver {
+            NotificationCenter.default.removeObserver(obs)
+            dspMirrorEndObserver = nil
+        }
+        let resumeTime = dspMirrorPlayer?.currentTime().seconds ?? progress
+        if let mirror = dspMirrorPlayer {
+            mirror.pause()
+            mirror.replaceCurrentItem(with: nil)
+        }
+        dspMirrorPlayer = nil
+        dspMirrorURL = nil
+        if let tmp = dspMirrorTempFile {
+            try? FileManager.default.removeItem(at: tmp)
+            dspMirrorTempFile = nil
+        }
+        dspEngineLabel = ""
+        let wasActive = dspMirrorActive
+        dspMirrorActive = false
+        if unmuteWebView && wasActive, let view = webView {
+            let eff = autoLoudnessEnabled ? min(1.0, volume * 0.86) : volume
+            let safeT = resumeTime.isFinite && resumeTime > 0 ? resumeTime : 0
+            let unmuteJS = """
+            (() => {
+              const docs = [document];
+              for (const f of document.querySelectorAll('iframe')) {
+                try { if (f.contentDocument) docs.push(f.contentDocument); } catch (_) {}
+              }
+              for (const d of docs) {
+                const w = d.defaultView;
+                const all = [...((w && w.__meltMedia) || []), ...d.querySelectorAll('audio')];
+                for (const e of all) {
+                  if (e && e.__meltDSPMuted) {
+                    try {
+                      delete e.__meltDSPMuted;
+                      e.muted = false;
+                      e.volume = \(eff);
+                      if (\(safeT) > 0.4 && (!Number.isFinite(e.duration) || \(safeT) < e.duration - 0.5)) {
+                        e.currentTime = \(safeT);
+                      }
+                      if (e.paused) e.play().catch(() => {});
+                    } catch (_) {}
+                  }
+                }
+              }
+            })()
+            """
+            view.evaluateJavaScript(unmuteJS, completionHandler: nil)
+        }
+    }
+
+    private func syncDSPMirrorIfNeeded() {
+        guard active, !pausedByUser, currentFXConfig.needsOnlineNativeDSP else {
+            teardownDSPMirror(unmuteWebView: active && !pausedByUser)
+            return
+        }
+        guard !dspMirrorActive, dspMirrorTask == nil, let view = webView else { return }
+        if Date().timeIntervalSince(dspMirrorLastAttemptAt) < 1.8 { return }
+        dspMirrorLastAttemptAt = Date()
+        let gen = selectionID
+        dspMirrorTask = Task { @MainActor [weak self, weak view] in
+            defer { self?.dspMirrorTask = nil }
+            guard let self, let view,
+                  self.active, !self.pausedByUser, self.selectionID == gen,
+                  self.currentFXConfig.needsOnlineNativeDSP else { return }
+
+            let probeJS = #"""
+            (() => {
+              const docs = [document];
+              for (const f of document.querySelectorAll('iframe')) {
+                try { if (f.contentDocument) docs.push(f.contentDocument); } catch (_) {}
+              }
+              const all = [];
+              for (const d of docs) {
+                const w = d.defaultView;
+                all.push(...((w && w.__meltMedia) || []), ...d.querySelectorAll('audio'));
+              }
+              const a = window.__meltPrimary?.(all);
+              const rackCount = (window.__meltAllRacks || []).filter(r => r && r.ctx && r.ctx.state === 'running').length;
+              if (!a) return { src: '', time: 0, paused: true, rackCount };
+              return {
+                src: a.currentSrc || a.src || '',
+                time: Number.isFinite(a.currentTime) ? a.currentTime : 0,
+                paused: !!a.paused,
+                rackCount
+              };
+            })()
+            """#
+            guard let info = (try? await view.evaluateJavaScript(probeJS)) as? [String: Any] else {
+                Self.logDSP("probeJS returned nil")
+                return
+            }
+            let src = (info["src"] as? String) ?? ""
+            let rackCount = (info["rackCount"] as? Int) ?? 0
+            if src.isEmpty {
+                if rackCount > 0 {
+                    if self.dspEngineLabel != "webaudio" {
+                        self.dspEngineLabel = "webaudio"
+                        Self.logDSP("WebAudio AudioContext rack LIVE (rackCount=\(rackCount))")
+                    }
+                } else {
+                    Self.logDSP("probeJS empty src rackCount=0")
+                }
+                return
+            }
+            if src.hasPrefix("blob:") || src.hasPrefix("data:") {
+                Self.logDSP("probeJS blob/data src rackCount=\(rackCount)")
+                self.dspEngineLabel = rackCount > 0 ? "webaudio" : ""
+                return
+            }
+            guard (src.hasPrefix("https://") || src.hasPrefix("http://")),
+                  let streamURL = URL(string: src) else {
+                Self.logDSP("probeJS unsupported scheme: \(src.prefix(32))")
+                return
+            }
+
+            let host = (streamURL.host ?? "").lowercased()
+            Self.logDSP("syncDSP start host=\(host) scheme=\(streamURL.scheme ?? "-") ext=\(streamURL.pathExtension) mode=\(self.currentFXConfig.surroundMode) preset=\(self.currentFXConfig.atmospherePreset)")
+
+            // Collect platform cookies & headers so AVURLAsset / URLSession streams with VIP/session auth
+            let cookies = await view.configuration.websiteDataStore.httpCookieStore.allCookies()
+            let matching = cookies.filter { c in
+                let d = c.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                return host == d || host.hasSuffix("." + d)
+            }
+            var headers = HTTPCookie.requestHeaderFields(with: matching)
+            headers["Referer"] = view.url?.absoluteString ?? (self.providerID == "netease" ? "https://music.163.com/" : "https://y.qq.com/")
+            headers["User-Agent"] = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+
+            // Attempt 1: Direct streaming AVURLAsset with audioMix mounted BEFORE playback starts
+            var readyItem: AVPlayerItem?
+            var usedCachedFile: URL?
+            let directAsset = AVURLAsset(url: streamURL, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+            let directItem = AVPlayerItem(asset: directAsset)
+            directItem.audioTimePitchAlgorithm = self.currentFXConfig.preservePitch ? .timeDomain : .varispeed
+            let attachedDirect = await SoundLabDSP.shared.attachAndWait(to: directItem)
+            if attachedDirect && directItem.status != .failed {
+                readyItem = directItem
+                Self.logDSP("direct AVURLAsset tap attached OK host=\(host)")
+            } else {
+                Self.logDSP("direct AVURLAsset failed (err=\(directItem.error?.localizedDescription ?? "no-tracks")), trying URLSession local cache...")
+                // Attempt 2: Download via URLSession into local temp file so MTAudioProcessingTap ALWAYS works!
+                var req = URLRequest(url: streamURL)
+                for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+                req.timeoutInterval = 12
+                if let (tmpDownload, resp) = try? await URLSession.shared.download(for: req),
+                   !Task.isCancelled {
+                    let mime = (resp as? HTTPURLResponse)?.mimeType?.lowercased() ?? ""
+                    let rawExt = streamURL.pathExtension.lowercased()
+                    let ext: String
+                    if ["m4a", "mp3", "mp4", "aac", "wav", "flac", "aiff"].contains(rawExt) {
+                        ext = rawExt
+                    } else if mime.contains("mpeg") || mime.contains("mp3") {
+                        ext = "mp3"
+                    } else if mime.contains("flac") {
+                        ext = "flac"
+                    } else {
+                        ext = "m4a"
+                    }
+                    let dest = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("claibum-dsp-\(UUID().uuidString).\(ext)")
+                    try? FileManager.default.removeItem(at: dest)
+                    if (try? FileManager.default.moveItem(at: tmpDownload, to: dest)) != nil {
+                        let localAsset = AVURLAsset(url: dest)
+                        let localItem = AVPlayerItem(asset: localAsset)
+                        localItem.audioTimePitchAlgorithm = self.currentFXConfig.preservePitch ? .timeDomain : .varispeed
+                        if await SoundLabDSP.shared.attachAndWait(to: localItem), localItem.status != .failed {
+                            readyItem = localItem
+                            usedCachedFile = dest
+                            Self.logDSP("URLSession cached tap attached OK ext=\(ext)")
+                        } else {
+                            Self.logDSP("cached localItem failed err=\(localItem.error?.localizedDescription ?? "nil")")
+                            try? FileManager.default.removeItem(at: dest)
+                        }
+                    }
+                } else {
+                    Self.logDSP("URLSession download failed for host=\(host)")
+                }
+            }
+
+            guard let item = readyItem,
+                  !Task.isCancelled,
+                  self.active, !self.pausedByUser, self.selectionID == gen,
+                  self.webView === view,
+                  self.currentFXConfig.needsOnlineNativeDSP else {
+                if let usedCachedFile { try? FileManager.default.removeItem(at: usedCachedFile) }
+                return
+            }
+
+            let mirror = AVPlayer(playerItem: item)
+            mirror.automaticallyWaitsToMinimizeStalling = false
+            mirror.volume = Float(self.volume)
+
+            for _ in 0..<80 {
+                if Task.isCancelled {
+                    if let usedCachedFile { try? FileManager.default.removeItem(at: usedCachedFile) }
+                    return
+                }
+                if item.status == .readyToPlay { break }
+                if item.status == .failed {
+                    Self.logDSP("mirror item became failed: \(item.error?.localizedDescription ?? "nil")")
+                    if let usedCachedFile { try? FileManager.default.removeItem(at: usedCachedFile) }
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(40))
+            }
+            guard !Task.isCancelled,
+                  item.status == .readyToPlay,
+                  self.active, !self.pausedByUser, self.selectionID == gen,
+                  self.webView === view,
+                  self.currentFXConfig.needsOnlineNativeDSP else {
+                if let usedCachedFile { try? FileManager.default.removeItem(at: usedCachedFile) }
+                return
+            }
+
+            // Atomically grab exact WebView playback time and park WebView <audio>
+            let handoffJS = #"""
+            (() => {
+              const docs = [document];
+              for (const f of document.querySelectorAll('iframe')) {
+                try { if (f.contentDocument) docs.push(f.contentDocument); } catch (_) {}
+              }
+              const all = [];
+              for (const d of docs) {
+                const w = d.defaultView;
+                all.push(...((w && w.__meltMedia) || []), ...d.querySelectorAll('audio'));
+              }
+              const a = window.__meltPrimary?.(all);
+              if (!a) return -1;
+              const t = Number.isFinite(a.currentTime) ? a.currentTime : 0;
+              a.__meltDSPMuted = true;
+              a.muted = true;
+              try { a.pause(); } catch (_) {}
+              return t;
+            })()
+            """#
+            let liveTime = ((try? await view.evaluateJavaScript(handoffJS)) as? Double) ?? self.progress
+            guard liveTime >= 0 else {
+                if let usedCachedFile { try? FileManager.default.removeItem(at: usedCachedFile) }
+                return
+            }
+
+            if liveTime > 0.1 {
+                await mirror.seek(to: CMTime(seconds: liveTime, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            }
+            guard !Task.isCancelled,
+                  self.active, !self.pausedByUser, self.selectionID == gen,
+                  self.currentFXConfig.needsOnlineNativeDSP else {
+                if let usedCachedFile { try? FileManager.default.removeItem(at: usedCachedFile) }
+                self.teardownDSPMirror(unmuteWebView: true)
+                return
+            }
+            if let oldObs = self.dspMirrorEndObserver {
+                NotificationCenter.default.removeObserver(oldObs)
+            }
+            self.dspMirrorEndObserver = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemDidPlayToEndTime,
+                object: item,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.dspMirrorActive, !self.pausedByUser, self.selectionID == gen else { return }
+                    self.finishCurrent()
+                }
+            }
+            self.dspMirrorPlayer = mirror
+            self.dspMirrorURL = src
+            self.dspMirrorTempFile = usedCachedFile
+            self.dspMirrorActive = true
+            self.dspEngineLabel = usedCachedFile != nil ? "native-cached" : "native-stream"
+            self.playing = true
+            self.loading = false
+            self.message = nil
+            mirror.volume = Float(self.volume)
+            mirror.playImmediately(atRate: Float(self.currentFXConfig.playbackRate))
+            Self.logDSP("LIVE HANDOFF SUCCESS engine=\(self.dspEngineLabel) liveTime=\(String(format: "%.2f", liveTime)) audioMix=\(item.audioMix != nil)")
+        }
+    }
+
+    private func pushFX(to view: WKWebView) {
+        guard !currentFXJSON.isEmpty else { return }
+        let js = "if (typeof window.__meltApplyAudioFX === 'function') { window.__meltApplyAudioFX(\(currentFXJSON)); }"
+        view.evaluateJavaScript(js, completionHandler: nil)
+    }
+
     func seek(_ value: Double) {
         guard value.isFinite else { return }
         let target = duration > 0 ? min(duration, max(0, value)) : max(0, value)
@@ -1519,20 +2696,28 @@ final class OnlineWebView: WKWebView {
         // ticks cannot snap progress backward while WebKit seeks.
         sampleID = nil
         mediaToken = UUID().uuidString
+        let token = mediaToken
         observedClockRunning = false
         lastProgress = target
         if target < duration { endHandledFor = nil }
         seekTarget = target
-        seekLockUntil = Date().addingTimeInterval(2.5)
+        seekLockUntil = Date().addingTimeInterval(1.4)
         progress = target
+        if dspMirrorActive, let mirror = dspMirrorPlayer {
+            mirror.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            return
+        }
         let script = """
         (() => {
           const target = \(target);
           const knownDuration = \(knownDuration);
-          window.__meltToken = '\(mediaToken)';
+          window.__meltToken = '\(token)';
           const docs = [document];
           for (const frame of document.querySelectorAll('iframe')) {
-            try { if (frame.contentDocument) docs.push(frame.contentDocument) } catch (_) {}
+            try {
+              if (frame.contentWindow) frame.contentWindow.__meltToken = '\(token)';
+              if (frame.contentDocument) docs.push(frame.contentDocument);
+            } catch (_) {}
           }
           const seen = new Set();
           const candidates = [];
@@ -1580,6 +2765,13 @@ final class OnlineWebView: WKWebView {
         })()
         """
         webView?.evaluateJavaScript(script, completionHandler: nil)
+        if !pausedByUser {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(120))
+                guard let self, self.mediaToken == token, !self.pausedByUser else { return }
+                await self.sample()
+            }
+        }
     }
 
     /// Arm playback the instant navigation commits (HTML headers arrive) so the
@@ -1696,15 +2888,38 @@ final class OnlineWebView: WKWebView {
 
     func userContentController(_ userContentController: WKUserContentController,
                                            didReceive message: WKScriptMessage) {
+        if message.name == "meltAudioSpectrum" {
+            guard message.webView === webView, active, !pausedByUser, !mediaSuspended,
+                  let arr = message.body as? [NSNumber], arr.count >= 16 else { return }
+            var bands = [Float](repeating: 0, count: 32)
+            var peak: Float = 0
+            for i in 0..<min(32, arr.count) {
+                let v = max(0, min(1, arr[i].floatValue))
+                bands[i] = v
+                if v > peak { peak = v }
+            }
+            if peak > 0.012 && !mutedForWrongSong && endHandledFor == nil {
+                lastSpectrumAudioAt = Date()
+                if !playing { playing = true }
+                if loading { loading = false }
+                if self.message != nil { self.message = nil }
+            }
+            onSpectrumUpdate?(bands)
+            return
+        }
         if message.name == "meltMediaClock" {
             guard message.webView === webView, active, navigationCommitted, !pausedByUser,
                   !mediaSuspended, !mutedForWrongSong, endHandledFor == nil,
                   let body = message.body as? [String: Any], body["token"] as? String == mediaToken,
-                  let time = body["time"] as? Double, time.isFinite, time > 0,
+                  let time = body["time"] as? Double, time.isFinite, time >= 0,
                   Date() >= seekLockUntil || abs(time - seekTarget) <= 1.5 else { return }
+            if Date() < seekLockUntil && abs(time - seekTarget) <= 1.5 {
+                seekLockUntil = .distantPast
+            }
             if let length = body["duration"] as? Double, length.isFinite, length > 0, duration != length {
                 duration = length
             }
+            if lastAudioStartedAt == .distantPast { lastAudioStartedAt = Date() }
             if !playing { playing = true }
             if loading { loading = false }
             if self.message != nil { self.message = nil }
@@ -1720,7 +2935,16 @@ final class OnlineWebView: WKWebView {
                     lastProgress = time
                 }
             }
+            if time > 2.0 { scheduleLookaheadPrewarm() }
             prepareGaplessHandoffIfNearEnd(time: time, length: duration)
+            if dspMirrorActive, let mirror = dspMirrorPlayer {
+                let mTime = mirror.currentTime().seconds
+                if mTime.isFinite, abs(mTime - time) > 0.65 {
+                    mirror.seek(to: CMTime(seconds: time, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                }
+            } else if currentFXConfig.needsOnlineNativeDSP && dspMirrorTask == nil {
+                syncDSPMirrorIfNeeded()
+            }
             return
         }
         if message.name == "meltMediaBuffered" {
@@ -1740,9 +2964,12 @@ final class OnlineWebView: WKWebView {
                   token == mediaToken, !pausedByUser, active, navigationCommitted else { return }
             telemetry.lastStartToAudioMs = Int(Date().timeIntervalSince(loadStartedAt) * 1000)
             Self.trace("AUDIO_READY tier=\(telemetry.lastTier.rawValue) ms=\(telemetry.lastStartToAudioMs) hitRate=\(telemetry.hitRatePercent)% song=\(current?.title ?? "-")")
+            lastAudioStartedAt = Date()
+            lastMovingAt = Date()
             if !playing { playing = true }
             if loading { loading = false }
-            scheduleLookaheadPrewarm()
+            pushFX(to: view)
+            syncDSPMirrorIfNeeded()
             // Sample the real clock after the first audio frames, without waiting for the UI timer.
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(35))
@@ -1794,11 +3021,12 @@ final class OnlineWebView: WKWebView {
     /// - At remaining <= 0.35s: if the next track is already `.audioBuffered` & `preUnsuspended`,
     ///   commit `finishCurrent()` immediately so track B starts with ~0 ms gap!
     private func prepareGaplessHandoffIfNearEnd(time: Double, length: Double) {
-        guard active, playing, !pausedByUser, endHandledFor == nil,
+        guard providerID == "netease",
+              active, playing, !pausedByUser, endHandledFor == nil,
               length.isFinite, length > 10, time.isFinite,
               observedClockRunning, Date() >= seekLockUntil else { return }
         let remaining = length - time
-        guard remaining <= 3.2 else { return }
+        guard remaining <= 3.5 else { return }
 
         scheduleLookaheadPrewarm()
 
@@ -1842,6 +3070,18 @@ final class OnlineWebView: WKWebView {
         let hasAudio = snapshot["hasAudio"] as? Bool == true
         let minEnd = max(0, min(length - 2.5, length * 0.96))
         let endedFlag = snapshot["ended"] as? Bool == true
+        if observedClockRunning && Date() >= seekLockUntil && length > 5 && endedFlag && time >= minEnd {
+            finishCurrent()
+            return true
+        }
+        let silentAtExactEnd = observedClockRunning && Date() >= seekLockUntil && length > 10 &&
+            time >= length - 0.35 &&
+            Date().timeIntervalSince(lastSpectrumAudioAt) > 0.6 &&
+            Date().timeIntervalSince(lastMovingAt) >= 0.45
+        if silentAtExactEnd {
+            finishCurrent()
+            return true
+        }
         let stoppedAtEnd = observedClockRunning && !running && Date() >= seekLockUntil && length > 5 &&
             (time >= length - 1.5 || (previousProgress >= length - 2.5 && time <= 1.5))
         let atEnd = hasAudio
@@ -1959,8 +3199,9 @@ final class OnlineWebView: WKWebView {
         guard let url = navigationAction.request.url,
               (url.scheme == "https" || url.scheme == "http"),
               Self.isAllowedPlatformHost(url.host) else { return nil }
-        // Allow warm pre-buffering decks to follow QQ Music's /songDetail -> /player handoff in-place.
+        // Never let QQ Music warm prewarm decks navigate into /player (shared data store would hijack active playback).
         if let slot = warmDecks.first(where: { $0.webView === webView }) {
+            if slot.providerID == "qq" { return nil }
             Self.trace("prewarm createWebViewWith url=\(url.absoluteString) song=\(slot.songTitle ?? "-")")
             guard !Self.isOAuthPopupHost(url.host), slot.stage != .audioBuffered else { return nil }
             webView.load(navigationAction.request)
@@ -2053,7 +3294,41 @@ final class OnlineWebView: WKWebView {
     }
 
     private func sample() async {
-        guard sampleID == nil, !pausedByUser, endHandledFor == nil, let webView, let song = current, active else { return }
+        guard sampleID == nil, !pausedByUser, endHandledFor == nil, active else { return }
+        if dspMirrorActive, let mirror = dspMirrorPlayer {
+            let mTime = mirror.currentTime().seconds
+            if let mDur = mirror.currentItem?.duration.seconds, mDur.isFinite, mDur > 0, duration != mDur {
+                duration = mDur
+            }
+            let mPlaying = !pausedByUser && (mirror.timeControlStatus == .playing || mirror.rate > 0)
+            if playing != mPlaying { playing = mPlaying }
+            if loading { loading = false }
+            if message != nil { message = nil }
+            if mTime.isFinite && mTime >= 0 {
+                if Date() < seekLockUntil && abs(mTime - seekTarget) > 1.5 {
+                    progress = seekTarget
+                } else {
+                    progress = mTime
+                }
+                if mTime > 0 {
+                    lastMovingAt = Date()
+                    observedClockRunning = true
+                    clockHasMoved = true
+                    lastClock = mTime
+                    if mTime > lastProgress { lastProgress = mTime }
+                }
+                if mPlaying && mTime > 1.0 { scheduleLookaheadPrewarm() }
+                prepareGaplessHandoffIfNearEnd(time: mTime, length: duration)
+                if duration > 1, mTime >= duration - 0.15 {
+                    finishCurrent()
+                }
+            }
+            return
+        }
+        guard let webView, let song = current else { return }
+        if playing && currentFXConfig.needsOnlineNativeDSP && !dspMirrorActive && dspEngineLabel != "webaudio" && dspMirrorTask == nil {
+            syncDSPMirrorIfNeeded()
+        }
         guard navigationCommitted, let curURL = webView.url, curURL.absoluteString != "about:blank" else { return }
         let probe = UUID()
         sampleID = probe
@@ -2086,21 +3361,31 @@ final class OnlineWebView: WKWebView {
                 if mediaDuration > 0 || result["hasAudio"] as? Bool == true {
                     if mediaDuration > 0 && duration != mediaDuration { duration = mediaDuration }
                     let reportedPlaying = result["playing"] as? Bool ?? false
-                    if playing != reportedPlaying { playing = reportedPlaying }
+                    let endedFlag = (result["ended"] as? Bool) == true
+                    let clockAdvanced = mediaTime > lastProgress + 0.01
+                    if clockAdvanced {
+                        lastMovingAt = Date()
+                        clockHasMoved = true
+                    }
+                    let liveSpectrumNow = Date().timeIntervalSince(lastSpectrumAudioAt) < 1.3
+                    let recentMotion = clockHasMoved && Date().timeIntervalSince(lastMovingAt) < 2.2
+                    let effectivePlaying = !pausedByUser && !endedFlag && (reportedPlaying || clockAdvanced || liveSpectrumNow || (playing && recentMotion))
+                    if playing != effectivePlaying { playing = effectivePlaying }
                     if Date() < seekLockUntil && abs(mediaTime - seekTarget) > 1.5 {
                         progress = seekTarget
                     } else {
+                        if Date() < seekLockUntil { seekLockUntil = .distantPast }
                         progress = mediaTime
                     }
-                    if mediaTime > 0 {
+                    if mediaTime > 0 || effectivePlaying {
                         if loading { loading = false }
                         playerStarted = true
                         if message != nil { message = nil }
                     }
                     let prevProgress = lastProgress
                     lastProgress = mediaTime
-                    if checkEnd(result, time: mediaTime, length: mediaDuration, running: reportedPlaying, previousProgress: prevProgress) { return }
-                    if playing && mediaTime > 1 { scheduleLookaheadPrewarm() }
+                    if checkEnd(result, time: mediaTime, length: mediaDuration, running: effectivePlaying, previousProgress: prevProgress) { return }
+                    if playing && mediaTime > 2.0 { scheduleLookaheadPrewarm() }
                 }
                 if result["playable"] as? Bool == true, mediaTime <= 0, result["playing"] as? Bool != true {
                     await requestStart(in: webView)
@@ -2162,8 +3447,19 @@ final class OnlineWebView: WKWebView {
                 setVolume(volume)
             }
             let time = result["time"] as? Double ?? 0
+            let endedFlag = (result["ended"] as? Bool) == true
             if let measured = result["duration"] as? Double, measured != duration { duration = measured }
-            if playing != reportedPlaying { playing = reportedPlaying }
+            let clockJustAdvanced = time > lastProgress + 0.01
+            if clockJustAdvanced {
+                lastMovingAt = Date()
+                clockHasMoved = true
+            }
+            let liveSpectrumNow = Date().timeIntervalSince(lastSpectrumAudioAt) < 1.3
+            let atTrackEnd = observedClockRunning && duration > 10 && time >= duration - 1.5
+            let recentClockMotion = !atTrackEnd && clockHasMoved && Date().timeIntervalSince(lastMovingAt) < 2.2
+            let recentAudioStart = !atTrackEnd && Date().timeIntervalSince(lastAudioStartedAt) < 1.5
+            let effectivePlaying = !pausedByUser && !endedFlag && (reportedPlaying || clockJustAdvanced || liveSpectrumNow || recentClockMotion || recentAudioStart)
+            if playing != effectivePlaying { playing = effectivePlaying }
             if !playerStarted { playerStarted = true; setVolume(volume) }
             if !playing && time <= 0.05 {
                 await requestStart(in: webView)
@@ -2172,18 +3468,36 @@ final class OnlineWebView: WKWebView {
             if Date() < seekLockUntil && abs(time - seekTarget) > 1.5 {
                 progress = seekTarget
             } else {
+                if Date() < seekLockUntil { seekLockUntil = .distantPast }
                 progress = time
             }
-            if time > lastProgress || time > 0.05 || (playing && duration > 0) {
+            if time > lastProgress || time > 0.05 || (playing && duration > 0) || liveSpectrumNow {
                 if message != nil { message = nil }
                 if loading { loading = false }
                 idleTicks = 0
             } else if !playing && progress <= 0.05 {
                 idleTicks += 1
             }
-            if !loading && playing && time > 1.0 { scheduleLookaheadPrewarm() }
+            if !loading && playing && time > 2.0 { scheduleLookaheadPrewarm() }
             let prevProgress = lastProgress
             lastProgress = time
+            let loginGateVisible = (result["login"] as? Bool) == true
+            if !playing && progress <= 0.05 && loginGateVisible && idleTicks >= 5 {
+                loading = false
+                playing = false
+                let providerName = providerID == "netease" ? tr("网易云音乐", "NetEase") : tr("QQ 音乐", "QQ Music")
+                message = tr(
+                    "\(providerName)登录凭证已过期，请重新扫码登录",
+                    "\(providerName) session expired — please sign in again"
+                )
+                if loginPromptedForSelection != selectionID {
+                    loginPromptedForSelection = selectionID
+                    let p = providerID
+                    onLoginRequired?(p)
+                }
+                pause()
+                return
+            }
             if loading && (idleTicks > 32 || (Date().timeIntervalSince(loadStartedAt) > 12 && progress <= 0.05)) {
                 loading = false
                 message = nil
@@ -2292,7 +3606,16 @@ final class OnlineWebView: WKWebView {
             if mediaDur > 0 || mediaPlaying || mediaTime > 0 {
                 if restorePosition(result, length: mediaDur) { return }
                 if duration != mediaDur { duration = mediaDur }
-                if playing != mediaPlaying { playing = mediaPlaying }
+                let endedFlag = (result["ended"] as? Bool) == true
+                let clockAdvanced = mediaTime > lastProgress + 0.01
+                if clockAdvanced {
+                    lastMovingAt = Date()
+                    clockHasMoved = true
+                }
+                let liveSpectrumNow = Date().timeIntervalSince(lastSpectrumAudioAt) < 1.3
+                let recentMotion = clockHasMoved && Date().timeIntervalSince(lastMovingAt) < 2.2
+                let effectivePlaying = !pausedByUser && !endedFlag && (mediaPlaying || reported || clockAdvanced || liveSpectrumNow || (playing && recentMotion))
+                if playing != effectivePlaying { playing = effectivePlaying }
                 if Date() < seekLockUntil && abs(mediaTime - seekTarget) > 1.5 {
                     progress = seekTarget
                 } else {
@@ -2303,11 +3626,11 @@ final class OnlineWebView: WKWebView {
                 if loading { loading = false }
                 if message != nil, progress > 0 { message = nil }
                 if playing && mediaTime > 1.0 { scheduleLookaheadPrewarm() }
-                if !mediaPlaying, !reported, mediaTime <= 0 {
+                if !effectivePlaying, mediaTime <= 0 {
                     await requestStart(in: webView)
                     guard sampleID == probe else { return }
                 }
-                _ = checkEnd(result, time: mediaTime, length: mediaDur, running: mediaPlaying, previousProgress: prevProgress)
+                _ = checkEnd(result, time: mediaTime, length: mediaDur, running: effectivePlaying, previousProgress: prevProgress)
                 return
             }
 
@@ -2451,7 +3774,7 @@ final class OnlineWebView: WKWebView {
           }
           const elements = docs.flatMap(d => [...(d.defaultView?.__meltMedia || []), ...d.querySelectorAll('audio')]);
           const audio = window.__meltPrimary?.(elements);
-          if (audio) {
+          if (audio && (audio.currentSrc || audio.src)) {
             for (const other of elements) {
               if (other && other !== audio) {
                 try { other.muted = true; other.pause(); } catch (_) {}
@@ -2465,7 +3788,7 @@ final class OnlineWebView: WKWebView {
                 try { audio.currentTime = targetTime; } catch (_) {}
               }
             }
-            audio.muted = false;
+            if (!audio.__meltDSPMuted) audio.muted = false;
             audio.volume = vol;
             window.__meltPlayingAudio = audio;
             const anchorTime = targetTime > 0.4 ? targetTime : (audio.currentTime || 0);
@@ -2517,16 +3840,19 @@ final class OnlineWebView: WKWebView {
         const w = d.defaultView;
         allMedia.push(...(((w && w.__meltMedia) || [])), ...d.querySelectorAll('audio,video'));
       }
-      // Never click a play/pause toggle if audio is already playing or the igniter already clicked!
+      // Never click a play/pause toggle if audio is already playing or the player button is already in pause state!
+      const isDetail = location.pathname.includes('/songDetail/');
+      if (!isDetail && document.querySelector('.btn_big_play--pause, .btn_play--pause')) {
+        return 'already-playing';
+      }
       if (window.__meltStarted || allMedia.some(e => e?.tagName === 'AUDIO' && !e.paused && !e.ended)) {
         return 'already-playing';
       }
       const visible = e => e && !e.disabled && e.getClientRects().length > 0 &&
         !e.closest('aside,[class*="recommend"],.mod_other,.songlist__item,[class*="playlist__item"]');
       const norm = e => (e.textContent || '').replace(/\s+/g, '');
-      const isDetail = location.pathname.includes('/songDetail/');
       if (isDetail) {
-        if (Date.now() - (window.__meltDetailClickAt || 0) < 1800) return 'debounced';
+        if (Date.now() - (window.__meltDetailClickAt || 0) < 1400) return 'debounced';
         const green = [...document.querySelectorAll('.mod_btn_green, [class*="btn_green"]')].find(visible);
         if (green && visible(green)) { window.__meltDetailClickAt = Date.now(); green.click(); return 'green'; }
       } else {
@@ -2534,7 +3860,13 @@ final class OnlineWebView: WKWebView {
         if (audio && (audio.currentSrc || audio.src) && !audio.ended) {
           try { audio.play().catch(() => {}); return 'media-direct'; } catch (_) {}
         }
-        if (Date.now() - (window.__meltPlayerClickAt || 0) < 1800) return 'debounced';
+        if (Date.now() - (window.__meltPlayerClickAt || 0) < 2000) return 'debounced';
+        const timeTxt = (document.querySelector('.player_music__time, #time_show')?.textContent || '').trim();
+        const playerHydrated = /\d{1,3}:\d{2}\s*\/\s*\d{1,3}:\d{2}/.test(timeTxt) || document.readyState === 'complete';
+        if (!playerHydrated) return 'none';
+        const bar = document.querySelector('.btn_big_play:not(.btn_big_play--pause), .btn_play:not(.btn_play--pause), .player__btn--play');
+        if (bar && visible(bar)) { window.__meltPlayerClickAt = Date.now(); bar.click(); return 'class'; }
+        return 'none';
       }
       const wants = ['开始播放', '立即播放', '继续播放', '播放'];
       const clickables = [...document.querySelectorAll('a,button,[role="button"]')]
@@ -2614,10 +3946,23 @@ final class OnlineWebView: WKWebView {
         }
         const gate = document.querySelector('.popup, .modal, [class*="login"], [class*="Login"]');
         login = /登录|扫码/.test((gate && gate.textContent) || '');
+      } else if (location.pathname.includes('/player')) {
+        const gates = [...document.querySelectorAll('.popup_login, .mod_popup, [class*="popup"], [class*="dialog"], [class*="modal"]')];
+        const activeGate = gates.find(g => g && g.getClientRects().length > 0 && /QQ登录|微信登录|扫码登录|请先登录/.test(g.textContent || ''));
+        login = !!activeGate;
       }
       let time = 0, duration = 0, playing = false;
       const ended = !!media?.ended && !media.seeking && media === window.__meltPlayingAudio;
-      if (media) {
+      const spectrumLive = !!window.__meltSpectrumActive;
+      const mainPlayBtn = document.querySelector('.btn_big_play, .btn_play, .player__btn--play, .player__btn--pause');
+      const mainPlayBtnShowsPause = !!mainPlayBtn && (/pause/i.test(mainPlayBtn.className || '') || /暂停/.test((mainPlayBtn.title || '') + ' ' + (mainPlayBtn.getAttribute('aria-label') || '') + ' ' + (mainPlayBtn.textContent || '')));
+      const pauseActive = mainPlayBtnShowsPause || !!document.querySelector(
+        '.btn_big_play--pause, .btn_play--pause, .player__btn--pause, [class*="btn_big_play--pause"], [class*="btn_play--pause"], a[title="暂停"], button[title="暂停"], [aria-label="暂停"]'
+      );
+      const mediaActuallyPlaying = !!media && !!(media.currentSrc || media.src) && !media.paused && !ended;
+      const mediaHasRealClock = !!media && !!(media.currentSrc || media.src) &&
+        (mediaActuallyPlaying || (!spectrumLive && !pauseActive && ((Number.isFinite(media.duration) && media.duration > 0) || (media.currentTime || 0) > 0)));
+      if (mediaHasRealClock) {
         time = media.currentTime || 0;
         duration = Number.isFinite(media.duration) ? media.duration : 0;
         playing = !media.paused && !ended;
@@ -2628,9 +3973,11 @@ final class OnlineWebView: WKWebView {
           if (m) {
             time = Number(m[1]) * 60 + Number(m[2]);
             duration = Number(m[3]) * 60 + Number(m[4]);
-            playing = !!document.querySelector('.btn_big_play--pause, .btn_play--pause') && time > 0;
           }
         }
+        playing = !ended && (pauseActive || spectrumLive);
+      } else if (spectrumLive || pauseActive) {
+        playing = !ended;
       }
       let lyricIndex = -1;
       if (!detail) {
@@ -2648,7 +3995,8 @@ final class OnlineWebView: WKWebView {
         }
       }
       const liveMatches = detail || (metaTitle ? metaTitle === title : cache.matches);
-      return { matches: liveMatches, songID, nowPlaying: metaTitle, artwork: cache.art, ready: cache.ready, playable, login, time, duration, playing, hasAudio: !!media, ended, sameStream, lyrics: cache.lyrics || [], lyricIndex };
+      const hasLiveWebAudio = (window.__meltAllRacks || []).some(r => r && r.ctx && r.ctx.state === 'running');
+      return { matches: liveMatches, songID, nowPlaying: metaTitle, artwork: cache.art, ready: cache.ready, playable, login, time, duration, playing, hasAudio: !!(mediaHasRealClock || hasLiveWebAudio || (!detail && duration > 0)), ended, sameStream, lyrics: cache.lyrics || [], lyricIndex };
     })()
     """#
 }

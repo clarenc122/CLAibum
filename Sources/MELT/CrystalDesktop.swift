@@ -142,6 +142,9 @@ final class CrystalDesktopCenter: NSObject {
     var onAudioDevicesChanged: ((String?) -> Void)?
     /// Set by the WebUI host: returns true when 3D Vinyl Room is covering the window.
     var isVinyl3DActive: (() -> Bool)?
+    /// Set by the WebUI host: true while the cursor hovers a horizontal scroll strip (e.g. narrow Settings tabs),
+    /// allowing native macOS two-finger horizontal trackpad scroll with full momentum instead of page-flip hijacking.
+    var isHorizontalScrollHovered = false
     /// Set by the WebUI host: opens 3D Vinyl Room from the Menu Bar mini player.
     var onOpenVinyl3D: (() -> Void)?
 
@@ -732,8 +735,15 @@ final class CrystalDesktopCenter: NSObject {
             guard let self, event.hasPreciseScrollingDeltas else { return event }
             let swipeEnabled = (UserDefaults.standard.object(forKey: "crystal.trackpadSwipeEnabled") as? Bool) ?? true
             guard swipeEnabled else { return event }
-            // Let 3D Vinyl Room and modal sheets own their own trackpad scroll gestures.
+            // Let 3D Vinyl Room, modal sheets, and hovered horizontal scroll strips own trackpad scroll gestures.
             if self.isVinyl3DActive?() == true { return event }
+            if self.isHorizontalScrollHovered {
+                self.scrollGestureActive = false
+                self.scrollGestureCommitted = false
+                self.scrollEndWork?.cancel()
+                self.scrollEndWork = nil
+                return event
+            }
             if let win = event.window, win.isSheet || !win.canBecomeMain { return event }
 
             let blocked = !event.modifierFlags.intersection([.command, .option, .control]).isEmpty

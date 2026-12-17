@@ -1,0 +1,57 @@
+.sound-glow, .sound-studio {
+  background: radial-gradient(ellipse at 4% 15%, #5acfff40, transparent 48%),
+    radial-gradient(ellipse at 100% 35%, #9778ff4d,transparent 52%),
+    linear-gradient(145deg,#f3f8ffb8,#f3f3ffaf);
+}
+.dark .sound-glow, .dark .sound-studio {
+  background: radial-gradient(ellipse at 4% 15%, #277aca68, transparent 48%),
+    radial-gradient(ellipse at 100% 35%, #7d51e961,transparent 54%),
+    radial-gradient(ellipse at 40% 110%, #385caa50, transparent 58%),
+    linear-gradient(145deg,#09152ab8,#10132ab5);
+}
+.sound-hero {display:grid;grid-template-columns: 1fr 1.12fr;gap:16px}
+.sound-fft {min-width:0;display:flex;flex-direction:column;justify-content:space-between}
+.sound-tabs {display:flex;justify-content:center}
+.sound-glyph {display:grid;place-items:center;width:34px;height:34px;flex:none;background:#a2c8ff26;border-radius:50%}
+.sound-preset[aria-pressed=true] {color:white;box-shadow:inset 0 0 0 1px #fff6,0 5px 22px #634cde40}
+.sound-preset .sound-glyph svg {width:19px;height:19px}
+.sound-scroll {scrollbar-width:thin;scrollbar-color:#919bcc66 transparent}
+@media(max-width:760px){
+  .sound-hero {grid-template-columns:1fr}
+  .pulse-launch {min-height:80px}
+  .sound-scroll {padding:14px}
+}
+.sound-shell button[data-glass-host]:not(.sound-preset):not(.pulse-launch):not([style*="background"]) {
+  background-color: #eef4ff88;
+}
+.dark .sound-shell button[data-glass-host]:not(.sound-preset):not(.pulse-launch):not([style*="background"]) {
+  background-color: #32436b94;
+  color: #edf5ff;
+}
+.sound-studio > div {background:linear-gradient(110deg,#519be21a,#895afb14)}
+.sound-hero .pulse-launch {box-shadow:inset 0 1px 0 #eeffff50,inset 0 -1px 2px #b5baff42}
+/* Keep each scrolling control's edge and label in the same paint layer. */
+.sound-shell [data-lab-control], .mix-slot {
+  display:inline-flex; align-items:center; justify-content:center; min-height:33px;
+  padding: 6px 12px; font-size:12px; line-height:1.35; font-weight:550;
+  border:1px solid #91a1c445; border-radius:18px;
+  background:linear-gradient(160deg,#ffffff24,#ffffff06),#f7faff70;
+  box-shadow:inset 0 1px 1px #ffffff38,0 2px 6px #020b2314;
+}
+.dark .sound-shell [data-lab-control], .dark .mix-slot {
+  background:linear-gradient(155deg,#ffffff17,#ffffff04),#101d393d;
+  color:#f1f5ff;
+}
+.sound-shell [data-lab-control], .mix-slot button {cursor:pointer}
+.sound-shell [data-lab-control]:hover,.mix-slot button:enabled:hover {background-color:#849cff35}
+.sound-shell [data-lab-control][aria-pressed=true] {color:white;border-color:#ffffff55}
+.sound-shell .sound-preset {min-width:0; text-align:left}
+.mix-slot {padding:0;flex:none}
+.mix-slot button {padding:7px 12px;border-radius:16px}
+.mix-slot button:disabled {opacity:.55;cursor:default}
+.mix-slot > span {width:1px;height:14px;background:currentColor;opacity:.24}
+.sleep-options {display:grid;grid-template-columns:repeat(auto-fit,minmax(58px,1fr));gap:6px}
+.sleep-options button[data-lab-control] {padding:6px 2px;white-space:nowrap}
+.sound-tabs {width:fit-content;margin-inline:auto;border-radius:24px;padding:4px;background:#8497c42b}
+.sound-tabs button {font-size:13px;font-weight:600;padding:7px 15px;cursor:pointer;border-radius:20px;opacity:.7}
+.sound-tabs button[aria-pressed=true] {background:#ffffff30;box-shadow:inset 0 1px #ffffff52,0 2px 5px #0002;opacity:1}

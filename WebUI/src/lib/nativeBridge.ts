@@ -67,6 +67,60 @@ export type IslandDisplays = {
   }[]
 }
 
+export type ProFinishId = 'iridescent' | 'cyberHolo' | 'auroraMint' | 'chameleon' | 'custom'
+export type ProDiscMaterialId = 'holoPrism' | 'crystalGlass' | 'neonObsidian' | 'standard'
+export type UltraVisualizerId = 'off' | 'holoRing' | 'cyberRibbon' | 'prismMatrix' | 'liquidPlasma'
+export type ProConfig = {
+  enabled: boolean
+  finish: ProFinishId
+  discMaterial: ProDiscMaterialId
+  islandGlow: boolean
+  timeKey: boolean
+  customColors: [string, string, string]
+  edgeAura: number
+  stageVisualizer: UltraVisualizerId
+}
+
+export type SpatialRoomPresetId =
+  | 'hall'
+  | 'bathroom'
+  | 'vinyl'
+  | 'cosmos'
+  | 'studio'
+  | 'smallRoom'
+  | 'opera'
+  | 'stadium'
+  | 'cinema'
+  | 'underground'
+  | 'plaza'
+
+export type SoundLabFXConfig = {
+  atmospherePreset: 'off' | 'sovereign360' | 'harman' | 'harman9d' | 'slowedReverb' | 'bathroom' | 'gramophone' | 'surround8d' | 'surround9d' | 'custom'
+  surroundMode: 'off' | '8d' | '9d' | '360' | 'manual' | 'infinity'
+  infinityReturnMode: 'off' | '8d' | '9d' | '360' | 'manual'
+  infinityStrength: number
+  infinityPulse: number
+  infinityPeriod: number
+  orbitSpeed: number
+  orbitRadius: number
+  elevationDepth: number
+  manualAngleDeg: number
+  manualElevation: number
+  playbackRate: number
+  preservePitch: boolean
+  reverbMix: number
+  reverbRoom: SpatialRoomPresetId
+  vinylCrackle: number
+  bassPunch: number
+  stereoWidth: number
+  harmanTone: boolean
+  autoLoudness: boolean
+  spatialDistance?: number
+  roomSize?: number
+  wallReflection?: number
+  earlyReflection?: number
+}
+
 export type NativeSyncPayload = {
   islandDisplays?: IslandDisplays
   language?: 'zh' | 'en'
@@ -103,13 +157,22 @@ export type NativeSyncPayload = {
   lastUpdateCheck?: string
   ignitionEnabled?: boolean
   ignitionSound?: boolean
-  ignitionMode?: 'full' | 'lite' | 'logoOnly' | 'direct'
+  ignitionMode?: 'odyssey' | 'full' | 'lite' | 'logoOnly' | 'direct'
   ignitionSpeed?: 'fast' | 'standard' | 'cinematic'
   ignitionTheme?: 'orbital' | 'amethyst' | 'sakura' | 'solar' | 'emerald'
+  ignitionStyle?: 'grandOdyssey' | 'orbital' | 'liquidGlass' | 'acousticWave' | 'eclipseHalo'
   ignitionSpotlight?: number
   ignitionParticles?: number
   ignitionVolume?: number
-  vinyl3DStyle?: 'arcane' | 'cyber' | 'sakura' | 'solar' | 'classic'
+  vinyl3DStyle?: 'arcane' | 'cyber' | 'sakura' | 'solar' | 'emerald' | 'classic' | 'custom'
+  vinyl3DForm?: 'vinyl' | 'armillary' | 'lotus' | 'prism' | 'vortex' | 'chrono'
+  vinyl3DParticleForm?: 'stardust' | 'galaxy' | 'flow' | 'cosmos' | 'supernova' | 'vortex' | 'aurora'
+  vinyl3DSpectrumStyle?: 'bars' | 'wave' | 'orbs' | 'off'
+  vinyl3DRingCount?: number
+  vinyl3DShardCount?: number
+  vinyl3DCustomPrimary?: string
+  vinyl3DCustomSecondary?: string
+  vinyl3DCustomAccent?: string
   vinyl3DScale?: number
   vinyl3DSpinSpeed?: number
   vinyl3DParticles?: boolean
@@ -140,6 +203,8 @@ export type NativeSyncPayload = {
   desktopLyricsVisible?: boolean
   eqPreset?: string
   eqBands?: number[]
+  soundLabFX?: Partial<SoundLabFXConfig>
+  proConfig?: Partial<ProConfig>
   sleepTimerRemainingSec?: number
 }
 
@@ -151,6 +216,8 @@ export type NativeTickPayload = {
   progressSec?: number
   durationSec?: number
   volume?: number
+  shuffle?: boolean
+  repeat?: boolean
   statusMessage?: string | null
   lyricCues?: LyricCue[]
   lyricIndex?: number

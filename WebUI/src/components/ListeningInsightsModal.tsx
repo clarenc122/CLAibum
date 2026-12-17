@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react'
+import { GlassButton, GlassCard } from '@/components/liquid-glass'
 
 export interface TrackListenStat {
   id: string
@@ -33,6 +34,7 @@ export interface ListeningInsightsModalProps {
   stats: ListeningStatsStore
   fallbackTracks: { id: string; title: string; artist: string; album: string; artwork?: string }[]
   onSavePoster: (dataUrl: string, filename: string) => void
+  onOpenTimeMachine?: () => void
 }
 
 function getPersona(hourHistogram: number[], lang: 'zh' | 'en') {
@@ -77,6 +79,7 @@ export const ListeningInsightsModal: React.FC<ListeningInsightsModalProps> = ({
   stats,
   fallbackTracks,
   onSavePoster,
+  onOpenTimeMachine,
 }) => {
   const [exporting, setExporting] = useState(false)
 
@@ -225,110 +228,137 @@ export const ListeningInsightsModal: React.FC<ListeningInsightsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[115] flex items-center justify-center bg-black/45 p-4 backdrop-blur-md"
+      className={`fixed inset-0 z-[115] flex items-center justify-center p-4 backdrop-blur-md ${darkMode ? 'bg-black/45' : 'bg-slate-900/20'}`}
       onClick={onClose}
     >
-      <div
-        className={`w-full max-w-[540px] rounded-[28px] border p-6 shadow-2xl ${
-          darkMode
-            ? 'glass-panel-dark border-white/15 text-white'
-            : 'glass-panel-light border-black/10 text-zinc-900'
+      <GlassCard
+        blur={18}
+        tint={darkMode ? 0.74 : 0.88}
+        optics={{
+          dispersion: 0.2,
+          refraction: 1.1,
+          rim: 1.3,
+          saturation: 1.4,
+          borderColor: accentHex,
+          borderAlpha: darkMode ? 0.34 : 0.22,
+        }}
+        className={`relative w-full max-w-[560px] !rounded-[30px] p-6 shadow-2xl ${
+          darkMode ? 'text-white' : 'text-neutral-950'
         }`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between">
-          <div>
-            <h3 className="text-[17px] font-bold tracking-tight">
-              {lang === 'zh' ? '专属黑胶听歌报告' : 'Vinyl Listening Insights'}
-            </h3>
-            <p className="mt-0.5 text-[12px] opacity-60">
-              {lang === 'zh'
-                ? '本地静默记录你的听歌偏好，一键生成高清分享海报'
-                : 'Private on-device listening stats & shareable vinyl poster'}
-            </p>
+        <div className="relative z-[1]">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-[17px] font-bold tracking-tight">
+                {lang === 'zh' ? '专属黑胶听歌报告' : 'Vinyl Listening Insights'}
+              </h3>
+              <p className={`mt-0.5 text-[12px] ${darkMode ? 'opacity-65' : 'text-neutral-700'}`}>
+                {lang === 'zh'
+                  ? 'WebGL2 液态报告面板 · 本地静默记录偏好，一键生成高清海报'
+                  : 'WebGL2 liquid card · Private on-device listening stats & HD vinyl poster'}
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {onOpenTimeMachine && (
+                <GlassButton
+                  size="sm"
+                  material="clear"
+                  onClick={() => {
+                    onClose()
+                    onOpenTimeMachine()
+                  }}
+                >
+                  {lang === 'zh' ? '音乐时光机' : 'Time Machine'}
+                </GlassButton>
+              )}
+              <GlassButton size="sm" material="clear" onClick={onClose}>
+                {lang === 'zh' ? '关闭' : 'Close'}
+              </GlassButton>
+            </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-full border border-current/15 bg-current/[0.06] px-3 py-1 text-[12px] font-medium hover:bg-current/[0.12]"
+
+          {/* Persona Card */}
+          <div
+            className={`mt-4 rounded-[22px] border p-4 ${
+              darkMode
+                ? 'border-white/15 text-white'
+                : 'border-slate-900/10 text-neutral-950 shadow-sm'
+            }`}
+            style={{
+              background: darkMode
+                ? `linear-gradient(135deg, ${accentHex}66, rgba(15,15,28,0.88))`
+                : `linear-gradient(135deg, ${accentHex}24, rgba(255,255,255,0.92))`,
+            }}
           >
-            {lang === 'zh' ? '关闭' : 'Close'}
-          </button>
-        </div>
-
-        {/* Persona Card */}
-        <div
-          className="mt-4 rounded-[22px] border border-white/15 p-4 text-white"
-          style={{
-            background: `linear-gradient(135deg, ${accentHex}66, rgba(15,15,28,0.88))`,
-          }}
-        >
-          <div className="text-[11px] font-semibold tracking-wider uppercase opacity-75">
-            {lang === 'zh' ? '你的音乐人格' : 'YOUR SOUND PERSONA'}
-          </div>
-          <div className="mt-1 text-[20px] font-extrabold">{persona.title}</div>
-          <div className="mt-0.5 text-[12.5px] opacity-80">{persona.subtitle}</div>
-          <div className="mt-3 flex gap-4 text-[12px]">
-            <div>
-              <span className="text-[18px] font-bold tabular-nums">{totalMinutes}</span>{' '}
-              <span className="opacity-75">{lang === 'zh' ? '分钟沉浸' : 'mins'}</span>
+            <div className={`text-[11px] font-semibold tracking-wider uppercase ${darkMode ? 'opacity-75' : 'text-neutral-600'}`}>
+              {lang === 'zh' ? '你的音乐人格' : 'YOUR SOUND PERSONA'}
             </div>
-            <div>
-              <span className="text-[18px] font-bold tabular-nums">{totalPlays}</span>{' '}
-              <span className="opacity-75">{lang === 'zh' ? '次播放' : 'plays'}</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Top Tracks */}
-        <div className="mt-4">
-          <div className="text-[12px] font-semibold opacity-65">
-            {lang === 'zh' ? '最常循环曲目' : 'Top Rotation'}
-          </div>
-          <div className="mt-2 space-y-1.5">
-            {topTracks.slice(0, 4).map((trk, i) => (
-              <div
-                key={trk.id}
-                className={`flex items-center justify-between rounded-[14px] border px-3 py-2 text-[12.5px] ${
-                  darkMode ? 'border-white/8 bg-white/[0.04]' : 'border-black/8 bg-black/[0.03]'
-                }`}
-              >
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <span className="w-5 text-center font-bold tabular-nums" style={{ color: accentHex }}>
-                    {i + 1}
-                  </span>
-                  <div className="min-w-0">
-                    <div className="truncate font-semibold">{trk.title}</div>
-                    <div className="truncate text-[11px] opacity-60">{trk.artist}</div>
-                  </div>
-                </div>
-                <span className="shrink-0 text-[11px] font-semibold opacity-65 tabular-nums">
-                  {trk.plays} {lang === 'zh' ? '次' : 'plays'}
-                </span>
+            <div className="mt-1 text-[20px] font-extrabold">{persona.title}</div>
+            <div className={`mt-0.5 text-[12.5px] ${darkMode ? 'opacity-80' : 'text-neutral-700'}`}>{persona.subtitle}</div>
+            <div className="mt-3 flex gap-4 text-[12px]">
+              <div>
+                <span className="text-[18px] font-bold tabular-nums">{totalMinutes}</span>{' '}
+                <span className={darkMode ? 'opacity-75' : 'text-neutral-700'}>{lang === 'zh' ? '分钟沉浸' : 'mins'}</span>
               </div>
-            ))}
+              <div>
+                <span className="text-[18px] font-bold tabular-nums">{totalPlays}</span>{' '}
+                <span className={darkMode ? 'opacity-75' : 'text-neutral-700'}>{lang === 'zh' ? '次播放' : 'plays'}</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Top Tracks */}
+          <div className="mt-4">
+            <div className={`text-[12px] font-semibold ${darkMode ? 'opacity-65' : 'text-neutral-700'}`}>
+              {lang === 'zh' ? '最常循环曲目' : 'Top Rotation'}
+            </div>
+            <div className="mt-2 space-y-1.5">
+              {topTracks.slice(0, 4).map((trk, i) => (
+                <div
+                  key={trk.id}
+                  className={`flex items-center justify-between rounded-[14px] border px-3 py-2 text-[12.5px] ${
+                    darkMode ? 'border-white/8 bg-white/[0.04]' : 'border-slate-900/8 bg-white/75'
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span className="w-5 text-center font-bold tabular-nums" style={{ color: accentHex }}>
+                      {i + 1}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="truncate font-semibold">{trk.title}</div>
+                      <div className={`truncate text-[11px] ${darkMode ? 'opacity-60' : 'text-neutral-600'}`}>{trk.artist}</div>
+                    </div>
+                  </div>
+                  <span className={`shrink-0 text-[11px] font-semibold tabular-nums ${darkMode ? 'opacity-65' : 'text-neutral-700'}`}>
+                    {trk.plays} {lang === 'zh' ? '次' : 'plays'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Export Poster CTA */}
+          <div className="mt-5 flex items-center justify-end gap-2">
+            <GlassButton
+              size="md"
+              material="tinted"
+              disabled={exporting}
+              onClick={handleExportPoster}
+              className="!text-white"
+              style={{ backgroundColor: accentHex }}
+            >
+              {exporting
+                ? lang === 'zh'
+                  ? '正在生成海报…'
+                  : 'Rendering Poster…'
+                : lang === 'zh'
+                  ? '一键保存高清黑胶海报 (PNG)'
+                  : 'Export HD Vinyl Poster (PNG)'}
+            </GlassButton>
           </div>
         </div>
-
-        {/* Export Poster CTA */}
-        <div className="mt-5 flex items-center justify-end gap-2">
-          <button
-            type="button"
-            disabled={exporting}
-            onClick={handleExportPoster}
-            className="rounded-full px-4 py-2 text-[12.5px] font-semibold text-white shadow-md transition hover:brightness-110 disabled:opacity-50"
-            style={{ background: accentHex }}
-          >
-            {exporting
-              ? lang === 'zh'
-                ? '正在生成海报…'
-                : 'Rendering Poster…'
-              : lang === 'zh'
-                ? '一键保存高清黑胶海报 (PNG)'
-                : 'Export HD Vinyl Poster (PNG)'}
-          </button>
-        </div>
-      </div>
+      </GlassCard>
     </div>
   )
 }

@@ -7,9 +7,16 @@ body {
   height: 100%;
   overflow: hidden;
   overscroll-behavior: none;
-  background: #06070d;
+  background-color: #dbe4f3;
+  color-scheme: light;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+html.dark,
+html.dark body {
+  background-color: #06070d;
+  color-scheme: dark;
 }
 
 #root {
@@ -45,7 +52,8 @@ body {
 }
 
 .glass-panel-dark {
-  background: linear-gradient(
+  background-color: rgba(14, 16, 28, var(--claibum-glass-alpha-dark));
+  background-image: linear-gradient(
     180deg,
     rgba(20, 23, 38, var(--claibum-glass-alpha-dark)) 0%,
     rgba(12, 14, 25, calc(var(--claibum-glass-alpha-dark) + 0.12)) 100%
@@ -57,19 +65,21 @@ body {
 }
 
 .glass-panel-light {
-  background: linear-gradient(
+  background-color: rgba(248, 250, 255, calc(var(--claibum-glass-alpha-light) + 0.28));
+  background-image: linear-gradient(
     180deg,
-    rgba(255, 255, 255, calc(var(--claibum-glass-alpha-light) + 0.10)) 0%,
-    rgba(246, 248, 253, var(--claibum-glass-alpha-light)) 100%
+    rgba(255, 255, 255, calc(var(--claibum-glass-alpha-light) + 0.28)) 0%,
+    rgba(244, 248, 255, calc(var(--claibum-glass-alpha-light) + 0.2)) 100%
   );
-  border: 1px solid rgba(15, 23, 42, var(--claibum-glass-border-light));
-  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.065);
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.09);
   backdrop-filter: blur(var(--claibum-glass-blur)) saturate(var(--claibum-glass-sat));
   -webkit-backdrop-filter: blur(var(--claibum-glass-blur)) saturate(var(--claibum-glass-sat));
 }
 
 .glass-card-dark {
-  background: linear-gradient(
+  background-color: rgba(18, 20, 34, 0.42);
+  background-image: linear-gradient(
     160deg,
     rgba(255, 255, 255, calc(var(--claibum-glass-alpha-dark) * 0.12)) 0%,
     rgba(255, 255, 255, calc(var(--claibum-glass-alpha-dark) * 0.05)) 100%
@@ -81,13 +91,14 @@ body {
 }
 
 .glass-card-light {
-  background: linear-gradient(
+  background-color: rgba(255, 255, 255, calc(var(--claibum-glass-alpha-light) + 0.22));
+  background-image: linear-gradient(
     160deg,
-    rgba(255, 255, 255, calc(var(--claibum-glass-alpha-light) + 0.14)) 0%,
-    rgba(248, 250, 255, var(--claibum-glass-alpha-light)) 100%
+    rgba(255, 255, 255, calc(var(--claibum-glass-alpha-light) + 0.24)) 0%,
+    rgba(248, 250, 255, calc(var(--claibum-glass-alpha-light) + 0.14)) 100%
   );
-  border: 1px solid rgba(15, 23, 42, var(--claibum-glass-border-light));
-  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.05);
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.06);
   backdrop-filter: blur(var(--claibum-glass-blur)) saturate(var(--claibum-glass-sat));
   -webkit-backdrop-filter: blur(var(--claibum-glass-blur)) saturate(var(--claibum-glass-sat));
 }
@@ -228,4 +239,427 @@ html.perf-simplified .backdrop-blur-xl {
 
 html.perf-simplified .animate-subtle-float {
   animation: none !important;
+}
+
+/* CLAibum Ultra Studio Chromatic Button Finishes & Badges */
+:root {
+  --claibum-chameleon-bg: linear-gradient(135deg, #6366f1 0%, #8b5cf6 52%, #0ea5e9 100%);
+  --claibum-custom-ultra-bg: linear-gradient(125deg, #8b5cf6 0%, #06b6d4 50%, #ec4899 100%);
+}
+
+@keyframes pro-prism-flow {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+
+.ultra-btn-iridescent {
+  background-color: #3b82f6 !important;
+  background: linear-gradient(125deg, #1d4ed8 0%, #3b82f6 34%, #818cf8 68%, #cbd5e1 100%) !important;
+  background-size: 240% 240% !important;
+  animation: pro-prism-flow 9s ease infinite !important;
+  color: #ffffff !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.52),
+    0 10px 30px -6px rgba(59, 130, 246, 0.48) !important;
+}
+
+.ultra-btn-cyberHolo {
+  background-color: #e11d48 !important;
+  background: linear-gradient(125deg, #be123c 0%, #e11d48 34%, #f97316 70%, #fda4af 100%) !important;
+  background-size: 240% 240% !important;
+  animation: pro-prism-flow 8s ease infinite !important;
+  color: #ffffff !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    0 8px 26px -6px rgba(225, 29, 72, 0.46) !important;
+}
+
+.ultra-btn-auroraMint {
+  background-color: #0d9488 !important;
+  background: linear-gradient(125deg, #047857 0%, #0d9488 36%, #0284c7 72%, #7dd3fc 100%) !important;
+  background-size: 240% 240% !important;
+  animation: pro-prism-flow 9s ease infinite !important;
+  color: #ffffff !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    0 8px 24px -6px rgba(13, 148, 136, 0.44) !important;
+}
+
+.ultra-btn-chameleon {
+  background-color: #4f46e5 !important;
+  background: var(--claibum-chameleon-bg) !important;
+  color: #ffffff !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    0 8px 24px -6px rgba(var(--ultra-album-rgb, 99, 102, 241), 0.44) !important;
+}
+
+.ultra-btn-custom {
+  background-color: #78716c !important;
+  background: linear-gradient(125deg, #475569 0%, #94a3b8 36%, #d6b896 72%, #a8835d 100%) !important;
+  background-size: 220% 220% !important;
+  animation: pro-prism-flow 9.5s ease infinite !important;
+  color: #ffffff !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    0 8px 24px -6px rgba(148, 163, 184, 0.36) !important;
+}
+
+/* Chromatic liquid-glass refraction wrapper: lets WebGL2 clear GlassButton refract a flowing multi-color prism behind it */
+.ultra-liquid-pill {
+  position: relative;
+  display: inline-flex;
+  border-radius: 9999px;
+  isolation: isolate;
+}
+
+.ultra-liquid-pill::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: inherit;
+  background-size: inherit;
+  animation: inherit;
+  opacity: 0.94;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.ultra-badge-iridescent {
+  background: linear-gradient(125deg, #2563eb 0%, #38bdf8 46%, #818cf8 78%, #cbd5e1 100%);
+  background-size: 220% 220%;
+  animation: pro-prism-flow 8s ease infinite;
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.42), 0 2px 12px rgba(56, 189, 248, 0.36);
+}
+
+.ultra-badge-cyberHolo {
+  background: linear-gradient(125deg, #be123c 0%, #f43f5e 42%, #fb923c 82%, #fda4af 100%);
+  background-size: 220% 220%;
+  animation: pro-prism-flow 7.5s ease infinite;
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.38), 0 2px 12px rgba(244, 63, 94, 0.36);
+}
+
+.ultra-badge-auroraMint {
+  background: linear-gradient(125deg, #047857 0%, #14b8a6 46%, #38bdf8 85%, #a7f3d0 100%);
+  background-size: 220% 220%;
+  animation: pro-prism-flow 8.5s ease infinite;
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.38), 0 2px 12px rgba(20, 184, 166, 0.34);
+}
+
+.ultra-badge-chameleon {
+  background: var(--claibum-chameleon-bg);
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.38), 0 2px 12px rgba(var(--ultra-album-rgb, 99, 102, 241), 0.38);
+}
+
+.ultra-badge-custom {
+  background: linear-gradient(125deg, #475569 0%, #94a3b8 42%, #d6b896 76%, #b08968 100%);
+  background-size: 220% 220%;
+  animation: pro-prism-flow 9s ease infinite;
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.42), 0 2px 12px rgba(214, 184, 150, 0.32);
+}
+
+/* ==========================================================================
+   CLAibum ULTRA · 心灵仙境 (MIND WONDERLAND) Global Whole-App Design System
+   ========================================================================== */
+
+@property --prism-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@keyframes prism-orbit {
+  to {
+    --prism-angle: 360deg;
+  }
+}
+
+.ultra-prism-ring::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  padding: 1px;
+  border-radius: inherit;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.28) 0%,
+    rgba(255, 255, 255, 0.08) 48%,
+    rgba(255, 255, 255, 0.14) 100%
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+  z-index: 2;
+}
+
+html:not(.dark) .ultra-prism-ring::after {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.9) 0%,
+    rgba(15, 23, 42, 0.1) 100%
+  );
+}
+
+@keyframes wonderland-awaken {
+  0% {
+    opacity: 0;
+    transform: scale(0.86);
+  }
+  26% {
+    opacity: 0.78;
+    transform: scale(1.02);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.24);
+  }
+}
+
+@keyframes wonderland-calm {
+  0% {
+    opacity: 0;
+    transform: scale(1.06);
+  }
+  28% {
+    opacity: 0.42;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+}
+
+.animate-wonderland-awaken {
+  animation: wonderland-awaken 1080ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-wonderland-calm {
+  animation: wonderland-calm 820ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+html.ultra-wonderland.dark,
+html.ultra-wonderland.dark body {
+  background-color: #040614;
+}
+
+html.ultra-wonderland:not(.dark),
+html.ultra-wonderland:not(.dark) body {
+  background-color: #eef4fc;
+}
+
+/* Global glass elevation across Home, Library, Vinyl, Services, Guide, Settings & Modals */
+html.ultra-wonderland .glass-panel-dark {
+  background-color: rgba(14, 17, 30, 0.56) !important;
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(10, 13, 24, 0.58) 100%) !important;
+  border-color: rgba(255, 255, 255, 0.13) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 20px 52px rgba(0, 0, 0, 0.48) !important;
+  backdrop-filter: blur(28px) saturate(165%) !important;
+  -webkit-backdrop-filter: blur(28px) saturate(165%) !important;
+}
+
+html.ultra-wonderland .glass-panel-light {
+  background-color: rgba(255, 255, 255, 0.86) !important;
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(246, 249, 255, 0.84) 100%) !important;
+  border-color: rgba(15, 23, 42, 0.12) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    0 14px 36px rgba(15, 23, 42, 0.10) !important;
+  backdrop-filter: blur(28px) saturate(160%) !important;
+  -webkit-backdrop-filter: blur(28px) saturate(160%) !important;
+}
+
+html.ultra-wonderland .glass-card-dark {
+  background-color: rgba(16, 20, 36, 0.52) !important;
+  background-image: linear-gradient(160deg, rgba(255, 255, 255, 0.07) 0%, rgba(255, 255, 255, 0.02) 100%) !important;
+  border-color: rgba(255, 255, 255, 0.12) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 12px 28px rgba(0, 0, 0, 0.30) !important;
+  backdrop-filter: blur(22px) saturate(160%) !important;
+  -webkit-backdrop-filter: blur(22px) saturate(160%) !important;
+}
+
+html.ultra-wonderland .glass-card-light {
+  background-color: rgba(255, 255, 255, 0.88) !important;
+  background-image: linear-gradient(160deg, rgba(255, 255, 255, 0.96) 0%, rgba(248, 250, 255, 0.86) 100%) !important;
+  border-color: rgba(15, 23, 42, 0.11) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    0 8px 24px rgba(15, 23, 42, 0.07) !important;
+  backdrop-filter: blur(22px) saturate(155%) !important;
+  -webkit-backdrop-filter: blur(22px) saturate(155%) !important;
+}
+
+html.ultra-wonderland.dark .ultra-hero-title {
+  letter-spacing: -0.025em;
+  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.55);
+}
+
+html.ultra-wonderland:not(.dark) .ultra-hero-title {
+  letter-spacing: -0.025em;
+  text-shadow: 0 1px 12px rgba(255, 255, 255, 0.9);
+}
+
+/* Flagship Obsidian Titanium / Alabaster Ceramic machined studio console dock */
+html.ultra-wonderland.dark [data-tour="tour-player-dock"] {
+  background-color: rgba(9, 11, 20, 0.72) !important;
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(12, 15, 26, 0.76) 44%, rgba(6, 8, 16, 0.84) 100%) !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05),
+    0 24px 60px rgba(0, 0, 0, 0.62),
+    0 0 0 1px rgba(var(--ultra-album-rgb, 148, 163, 184), 0.12) !important;
+}
+
+html.ultra-wonderland:not(.dark) [data-tour="tour-player-dock"] {
+  background-color: rgba(255, 255, 255, 0.88) !important;
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(244, 247, 252, 0.88) 100%) !important;
+  border-color: rgba(15, 23, 42, 0.14) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    0 18px 44px rgba(15, 23, 42, 0.12),
+    0 0 0 1px rgba(var(--ultra-album-rgb, 15, 23, 42), 0.08) !important;
+}
+
+/* Let the four main destinations share the space above the discovery tools. */
+.sidebar-primary {
+  --key-height: 72px;
+  --key-gap: 10px;
+  --nav-tint: color-mix(in srgb, var(--nav-accent) 74%, #b4dfff);
+  display: flex;
+  flex-direction: column;
+  gap: var(--key-gap);
+  flex: 1;
+  max-height: calc(4 * var(--key-height) + 3 * var(--key-gap));
+}
+
+.sidebar-primary button {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 14px;
+  padding-inline: 16px;
+  border-radius: 18px;
+  font-size: 19px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  color: light-dark(#29304b, #e5e7fc);
+  background: light-dark(#ffffff80, #ffffff0e);
+  box-shadow: inset 0 0 0 1px light-dark(#171b3812, #ffffff13), inset 0 1px #ffffff14;
+}
+
+.sidebar-primary .sidebar-icon {
+  width: 28px;
+  height: 28px;
+  flex: none;
+}
+
+.sidebar-primary button[aria-current] {
+  color: light-dark(#16132c, #fff);
+  background:
+    radial-gradient(ellipse at 98% 110%, color-mix(in srgb, var(--nav-tint) 60%, transparent), transparent 70%),
+    linear-gradient(115deg, color-mix(in srgb, var(--nav-accent) 36%, transparent), transparent),
+    light-dark(#fff, #272443);
+  box-shadow: inset 0 1px 1px #ffffff5c, inset 0 0 0 1px color-mix(in srgb, var(--nav-tint) 55%, transparent),
+    0 5px 16px -5px color-mix(in srgb, var(--nav-accent) 48%, transparent);
+}
+
+.sidebar-primary button[aria-current] .sidebar-icon {
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--nav-tint) 80%, transparent));
+}
+
+/* Light rings stay clipped to the far edge, behind the label. */
+.sidebar-primary:not(.is-compact) button[aria-current]::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 0 65%;
+  background: repeating-radial-gradient(ellipse 76px 108px at 124% 130%, transparent 0 5px, #ffffff59 5.5px 6px, transparent 6.5px);
+  mask-image: linear-gradient(105deg, transparent 15%, black);
+}
+
+.sidebar-primary button:hover {
+  background-color: color-mix(in srgb, var(--nav-accent) 20%, light-dark(white, #25263e));
+}
+
+.sidebar-primary button:focus-visible {
+  outline: 2px solid var(--nav-tint);
+  outline-offset: 2px;
+}
+
+.sidebar-primary.is-compact {
+  --key-height: 58px;
+  --key-gap: 8px;
+}
+
+.sidebar-primary.is-compact button {
+  justify-content: center;
+  padding: 0;
+}
+
+@media (max-height: 719px) {
+  .sidebar-primary,
+  .sidebar-primary.is-compact {
+    --key-gap: 4px;
+  }
+
+  .sidebar-primary button {
+    font-size: 17px;
+    border-radius: 13px;
+  }
+
+  .sidebar-primary .sidebar-icon {
+    width: 24px;
+    height: 24px;
+  }
+
+  .sidebar-discovery {
+    margin-top: clamp(12px, 15vh - 84px, 24px);
+    gap: clamp(2px, 2.5vh - 14px, 4px);
+  }
+
+  .sidebar-discovery button {
+    height: clamp(31px, 6.25vh - 9px, 36px);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sidebar-primary button {
+    transition: transform 180ms ease, box-shadow 200ms ease, background-color 200ms ease;
+  }
+
+  .sidebar-primary button:active {
+    transform: scale(.96);
+  }
+
+  .sidebar-primary button:hover::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(110deg, transparent 25%, #ffffff35, transparent 75%);
+    animation: sidebar-sheen 580ms ease-out both;
+  }
+
+  @keyframes sidebar-sheen {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(100%); }
+  }
 }

@@ -1,6 +1,8 @@
 import { memo, useEffect, useRef, useState } from 'react'
 
+import { LivingArtworkCanvas } from '@/components/LivingArtworkCanvas'
 import { SeasonalCoverCap } from '@/components/SeasonalOverlay'
+import { aetherEngine } from '@/lib/aetherEngine'
 import type { AlbumTrack } from '@/data/albums'
 import type { SeasonalEditionId } from '@/lib/seasonal'
 
@@ -210,6 +212,9 @@ type CoverFlowProps = {
   layoutMode?: 'expanded' | 'compact' | 'minimum'
   coverSpacing?: 'compact' | 'medium' | 'wide'
   coverTilt?: 'subtle' | 'classic' | 'dramatic'
+  ultraMode?: boolean
+  playing?: boolean
+  livingArtwork?: boolean
   seasonalEdition?: SeasonalEditionId
   seasonalAccumulation?: number
 }
@@ -229,11 +234,47 @@ export const CoverFlow = memo(function CoverFlow({
   layoutMode = 'expanded',
   coverSpacing = 'medium',
   coverTilt = 'classic',
+  ultraMode = false,
+  playing = false,
+  livingArtwork = true,
   seasonalEdition = 'off',
   seasonalAccumulation = 0,
 }: CoverFlowProps) {
   const stageRef = useRef<HTMLDivElement | null>(null)
+  const pointerRef = useRef<{ x: number; y: number; active: boolean }>({ x: 0, y: 0, active: false })
+  const activeCardRef = useRef<HTMLButtonElement | null>(null)
   const [geometry, setGeometry] = useState<FlowGeometry>({ width: 0, height: 0 })
+
+  // Smooth pointer-driven 3D hardware tilt via unified AETHER ENGINE scheduler
+  useEffect(() => {
+    if (!ultraMode || !livingArtwork || viewMode !== 'coverflow') {
+      if (activeCardRef.current) activeCardRef.current.style.transform = ''
+      return
+    }
+    let curX = 0
+    let curY = 0
+    const unsub = aetherEngine.subscribe(
+      'AETHER.TRACE_COVERFLOW',
+      (_now, _dt, profile) => {
+        if (profile.tier === 0) return
+        const tx = pointerRef.current.active ? pointerRef.current.x : 0
+        const ty = pointerRef.current.active ? pointerRef.current.y : 0
+        curX += (tx - curX) * 0.1
+        curY += (ty - curY) * 0.1
+        const el = activeCardRef.current
+        if (el) {
+          const rx = (-curY * 5.2).toFixed(2)
+          const ry = (curX * 6.2).toFixed(2)
+          el.style.transform = `perspective(720px) rotateX(${rx}deg) rotateY(${ry}deg)`
+        }
+      },
+      18,
+    )
+    return () => {
+      unsub()
+      if (activeCardRef.current) activeCardRef.current.style.transform = ''
+    }
+  }, [ultraMode, livingArtwork, viewMode])
 
   useEffect(() => {
     const node = stageRef.current
@@ -334,6 +375,18 @@ export const CoverFlow = memo(function CoverFlow({
     <div
       ref={stageRef}
       data-coverflow-stage
+      onPointerMove={(e) => {
+        const rect = stageRef.current?.getBoundingClientRect()
+        if (!rect || rect.width < 10 || rect.height < 10) return
+        const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1
+        const ny = ((e.clientY - rect.top) / rect.height) * 2 - 1
+        pointerRef.current.x = Math.max(-1, Math.min(1, nx))
+        pointerRef.current.y = Math.max(-1, Math.min(1, ny))
+        pointerRef.current.active = true
+      }}
+      onPointerLeave={() => {
+        pointerRef.current.active = false
+      }}
       className="relative flex min-h-0 w-full flex-1 items-center justify-center select-none"
     >
       {visibleItems.map(({ item, idx }) => {
@@ -357,16 +410,14 @@ export const CoverFlow = memo(function CoverFlow({
           abs <= radius ? 1 : Math.max(0, 1 - (abs - radius) / 0.35)
         const brightness = Math.max(0.82, 1 - 0.08 * abs)
 
+        const radiusPx = Math.max(16, Math.round(artworkSize * 0.085))
         return (
-          <button
+          <div
             key={item.id}
-            type="button"
-            aria-label={`选择专辑 ${item.title}`}
-            onClick={() => onSelect(idx)}
             style={{
               width: artworkSize,
               height: artworkSize,
-              borderRadius: Math.max(16, Math.round(artworkSize * 0.085)),
+              borderRadius: radiusPx,
               transform: `translate3d(${translateX}px, 0px, 0px) perspective(620px) rotateY(${rotateY}deg) scale(${scale})`,
               zIndex: Math.round(100 - abs * 20),
               opacity,
@@ -375,36 +426,99 @@ export const CoverFlow = memo(function CoverFlow({
               backfaceVisibility: 'hidden',
               WebkitBackfaceVisibility: 'hidden',
             }}
-            className={`absolute aspect-square cursor-pointer overflow-hidden ${
+            className={`absolute aspect-square ${
               flowActive
                 ? 'transition-none'
                 : 'transition-[transform,opacity,filter] duration-[240ms] ease-[cubic-bezier(0.16,1,0.3,1)]'
-            } outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
-              isActive
-                ? 'border border-white/45 dark:border-white/18 shadow-[0_24px_58px_rgba(15,23,42,0.28),0_8px_20px_rgba(15,23,42,0.14)] dark:shadow-[0_28px_66px_rgba(0,0,0,0.58),0_8px_24px_rgba(0,0,0,0.34)]'
-                : 'border border-white/25 dark:border-white/10 shadow-[0_14px_32px_rgba(15,23,42,0.16)] dark:shadow-[0_16px_36px_rgba(0,0,0,0.44)] hover:border-white/45'
             }`}
           >
-            <AlbumArtwork kind={item.artworkKind} title={item.title} artworkUrl={item.artworkUrl} />
-            {seasonalEdition !== 'off' && abs <= 1.25 && (
-              <SeasonalCoverCap
-                edition={seasonalEdition}
-                accumulation={isActive ? seasonalAccumulation : seasonalAccumulation * 0.58}
-                compact={!isActive}
-              />
-            )}
-            {/* Restrained glass top rim refraction */}
-            <div
-              aria-hidden
-              className="pointer-events-none absolute inset-0"
+            <button
+              ref={isActive ? activeCardRef : undefined}
+              type="button"
+              aria-label={`选择专辑 ${item.title}`}
+              onClick={() => onSelect(idx)}
               style={{
-                borderRadius: 'inherit',
-                background:
-                  'linear-gradient(155deg, rgba(255,255,255,0.18) 0%, rgba(255,255,255,0.03) 24%, transparent 52%)',
-                boxShadow: 'inset 0 1px 1px rgba(255,255,255,0.32)',
+                borderRadius: radiusPx,
+                boxShadow: isActive
+                  ? ultraMode
+                    ? '0 0 calc(26px + var(--ultra-beat, 0) * 44px) rgba(var(--ultra-album-rgb, 148, 163, 184), calc(0.24 + var(--ultra-beat, 0) * 0.30)), 0 30px 72px rgba(0, 0, 0, 0.56), 0 2px 12px rgba(0, 0, 0, 0.28)'
+                    : '0 0 calc(var(--ultra-beat, 0) * 44px) rgba(139, 92, 246, calc(var(--ultra-beat, 0) * 0.55)), 0 26px 62px rgba(0, 0, 0, 0.48)'
+                  : undefined,
+                willChange: isActive && ultraMode ? 'transform' : undefined,
               }}
-            />
-          </button>
+              className={`relative h-full w-full cursor-pointer overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${
+                isActive && ultraMode ? 'ultra-prism-ring' : ''
+              } ${
+                isActive
+                  ? ultraMode
+                    ? 'border border-white/55 dark:border-white/24'
+                    : 'border border-white/45 dark:border-white/18 shadow-[0_24px_58px_rgba(15,23,42,0.28),0_8px_20px_rgba(15,23,42,0.14)] dark:shadow-[0_28px_66px_rgba(0,0,0,0.58),0_8px_24px_rgba(0,0,0,0.34)]'
+                  : 'border border-white/25 dark:border-white/10 shadow-[0_14px_32px_rgba(15,23,42,0.16)] dark:shadow-[0_16px_36px_rgba(0,0,0,0.44)] hover:border-white/45'
+              }`}
+            >
+              <AlbumArtwork kind={item.artworkKind} title={item.title} artworkUrl={item.artworkUrl} />
+              {isActive && ultraMode && livingArtwork && (
+                <LivingArtworkCanvas
+                  artworkUrl={item.artworkUrl}
+                  playing={playing}
+                  ultraMode={ultraMode}
+                  radiusPx={radiusPx}
+                  pointerRef={pointerRef}
+                />
+              )}
+              {seasonalEdition !== 'off' && abs <= 1.25 && (
+                <SeasonalCoverCap
+                  edition={seasonalEdition}
+                  accumulation={isActive ? seasonalAccumulation : seasonalAccumulation * 0.58}
+                  compact={!isActive}
+                />
+              )}
+              {/* Restrained machined optical bevel catchlight */}
+              <div
+                aria-hidden
+                className="pointer-events-none absolute inset-0"
+                style={{
+                  borderRadius: 'inherit',
+                  background: ultraMode
+                    ? 'linear-gradient(155deg, rgba(255,255,255,0.24) 0%, rgba(255,255,255,0.04) 22%, transparent 48%, rgba(0,0,0,0.14) 100%)'
+                    : 'linear-gradient(155deg, rgba(255,255,255,0.18) 0%, rgba(255,255,255,0.03) 24%, transparent 52%)',
+                  boxShadow: ultraMode
+                    ? 'inset 0 1px 1px rgba(255,255,255,0.42), inset 0 -1px 1px rgba(255,255,255,0.10)'
+                    : 'inset 0 1px 1px rgba(255,255,255,0.32)',
+                }}
+              />
+            </button>
+
+            {/* ULTRA Flagship Mirror-Glass Floor Reflection (tracks exact 3D Cover Flow perspective) */}
+            {ultraMode && abs <= 1.6 && (
+              <div
+                aria-hidden
+                className="pointer-events-none absolute inset-x-0 overflow-hidden"
+                style={{
+                  top: 'calc(100% + 5px)',
+                  height: Math.round(artworkSize * 0.36),
+                  borderRadius: radiusPx,
+                  opacity: isActive ? 0.52 : Math.max(0.12, 0.34 - abs * 0.14),
+                  maskImage:
+                    'linear-gradient(to bottom, rgba(0,0,0,0.85) 0%, rgba(0,0,0,0.32) 38%, rgba(0,0,0,0.06) 72%, transparent 100%)',
+                  WebkitMaskImage:
+                    'linear-gradient(to bottom, rgba(0,0,0,0.85) 0%, rgba(0,0,0,0.32) 38%, rgba(0,0,0,0.06) 72%, transparent 100%)',
+                }}
+              >
+                <div
+                  className="h-full w-full"
+                  style={{
+                    height: artworkSize,
+                    transform: 'scaleY(-1)',
+                    transformOrigin: 'center center',
+                    filter: 'blur(1.4px) saturate(1.12)',
+                  }}
+                >
+                  <AlbumArtwork kind={item.artworkKind} title={item.title} artworkUrl={item.artworkUrl} />
+                </div>
+              </div>
+            )}
+          </div>
         )
       })}
     </div>

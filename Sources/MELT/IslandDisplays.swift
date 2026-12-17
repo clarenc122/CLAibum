@@ -126,13 +126,13 @@ struct IslandGeometry: Equatable {
         let gap = attached ? screen.cameraHeight : 0
         let top = attached ? screen.frame.maxY :
             min(screen.visible.maxY, screen.frame.maxY - screen.cameraHeight) - 6
-        let width = attached ? max(186, screen.cameraWidth + 100) : 162
+        let width = attached ? max(184, screen.cameraWidth + 88) : 156
         func rect(_ w: CGFloat, _ h: CGFloat) -> NSRect {
             let actual = min(w, screen.frame.width)
             return NSRect(x: (screen.frame.midX - actual / 2).rounded(), y: top - h, width: actual, height: h)
         }
         compact = rect(width, attached ? max(30, gap + 2) : 32)
-        expanded = rect(max(attached ? 448 : 376, width + 28), (attached ? 166 : 151) + gap)
+        expanded = rect(max(attached ? 356 : 332, width + 44), (attached ? 156 : 144) + gap)
         notch = attached
         cameraInset = gap
     }

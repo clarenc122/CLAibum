@@ -551,6 +551,7 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
     private var failedPlaylist: String?
     private var lastTickSignature: String = ""
     private var lastSentLyricsKey: String = ""
+    private var lastSpectrumNonZero = false
     private var cachedAudioDevices: [[String: String]] = []
     private var cachedDiskStats: (bytes: Int64, files: Int) = (0, 0)
     private var lastDiskStatsAt: Date = .distantPast
@@ -616,6 +617,12 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
         schemeHandler.lookupRemoteArtworkURL = { [weak self] id in
             self?.online.artworkURL(for: id)
         }
+        let ud = UserDefaults.standard
+        if !ud.bool(forKey: "crystal.ultraV3CleanApplied") {
+            ud.set("off", forKey: "crystal.ultraStageVisualizer")
+            ud.set(0.32, forKey: "crystal.ultraEdgeAura")
+            ud.set(true, forKey: "crystal.ultraV3CleanApplied")
+        }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -635,6 +642,47 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
         SoundLabEngine.shared.onTickNotify = { [weak self] in
             self?.pushPlaybackTick(force: true)
         }
+        online.onSpectrumUpdate = { [weak self] bands in
+            self?.pushSpectrumToWeb(bands)
+        }
+        online.onLoginRequired = { [weak self] provider in
+            guard let self else { return }
+            let name = provider == "netease" ? tr("网易云音乐", "NetEase") : tr("QQ 音乐", "QQ Music")
+            self.pushNotice(tr(
+                "\(name)登录已过期，无法播放。已为你打开登录窗口，请重新扫码。",
+                "\(name) session expired and blocked playback. Opening sign-in window."
+            ))
+            let cardID = provider == "netease" ? "netease" : "qq-music"
+            self.handleOpenService(rawID: cardID)
+        }
+        Timer.publish(every: 0.04, on: .main, in: .common)
+            .autoconnect()
+            .sink { [weak self] _ in
+                guard let self, self.jsReady else { return }
+                if self.online.active {
+                    if !self.online.playing {
+                        self.pushSpectrumToWeb([Float](repeating: 0, count: 32))
+                    }
+                } else if self.player.playing {
+                    self.pushSpectrumToWeb(SoundLabDSP.shared.snapshotSpectrum())
+                } else {
+                    self.pushSpectrumToWeb([Float](repeating: 0, count: 32))
+                }
+            }
+            .store(in: &cancellables)
+        player.configureAudioMix = { item in
+            SoundLabDSP.shared.attach(to: item)
+        }
+        SoundLabEngine.shared.onFXChanged = { [weak self] cfg in
+            guard let self else { return }
+            self.player.applyPlaybackSettings(rate: cfg.playbackRate, preservePitch: cfg.preservePitch)
+            self.online.applyAudioFX(cfg)
+            self.apple.applyAudioFX(cfg)
+        }
+        // Apply persisted Atmosphere / 8D-9D / Loudness settings on startup
+        let initialFX = SoundLabEngine.shared.fxConfig
+        player.applyPlaybackSettings(rate: initialFX.playbackRate, preservePitch: initialFX.preservePitch)
+        online.applyAudioFX(initialFX)
 
         accounts.$accounts
             .debounce(for: .milliseconds(250), scheduler: RunLoop.main)
@@ -692,7 +740,7 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
         tickTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 let running = self?.player.playing == true || self?.online.playing == true || self?.apple.playing == true
-                try? await Task.sleep(for: .milliseconds(running ? 250 : 500))
+                try? await Task.sleep(for: .milliseconds(running ? 100 : 350))
                 guard !Task.isCancelled, let self else { return }
                 // Send the final pause transition too. Unchanged snapshots are deduplicated.
                 self.pushPlaybackTick()
@@ -730,6 +778,9 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
             if let event = NSApp.currentEvent, let window = webView?.window {
                 window.performDrag(with: event)
             }
+
+        case "setHScrollHover":
+            CrystalDesktopCenter.shared.isHorizontalScrollHovered = (body["active"] as? Bool) ?? false
 
         case "selectPlaylist":
             if let id = body["playlistId"] as? String {
@@ -814,11 +865,7 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
 
         case "seek":
             let liveID = apple.active ? apple.currentSong?.id : (online.active ? online.current?.id : player.current?.id)
-            if let id = body["trackId"] as? String, id != liveID {
-                pushPlaybackTick(force: true)
-                return
-            }
-            if let position = (body["queueIndex"] as? NSNumber)?.intValue, position != activeQueueIndex {
+            if let id = body["trackId"] as? String, !id.isEmpty, let liveID, !liveID.isEmpty, id != liveID {
                 pushPlaybackTick(force: true)
                 return
             }
@@ -840,6 +887,7 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
                 player.volume = value
                 online.setVolume(value)
                 apple.setVolume(value)
+                pushPlaybackTick(force: true)
             }
 
         case "setShuffle":
@@ -847,6 +895,7 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
                 player.shuffle = value
                 online.shuffle = value
                 apple.shuffle = value
+                pushPlaybackTick(force: true)
             }
 
         case "setRepeat":
@@ -854,6 +903,7 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
                 player.state.repeatMode = value ? .all : .off
                 online.repeatAll = value
                 apple.repeatAll = value
+                pushPlaybackTick(force: true)
             }
 
         case "setAudioOutputDevice":
@@ -880,17 +930,22 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
             if let key = body["key"] as? String, let val = body["value"] {
                 if [
                     "ignitionEnabled", "ignitionSound", "ignitionMode", "ignitionSpeed",
-                    "ignitionTheme", "ignitionSpotlight", "ignitionParticles", "ignitionVolume",
-                    "ignitionGlass", "spaceVinylScale"
+                    "ignitionTheme", "ignitionStyle", "ignitionSpotlight", "ignitionParticles",
+                    "ignitionVolume", "ignitionGlass"
                 ].contains(key) {
                     UserDefaults.standard.set(val, forKey: key)
-                } else if key == "vinyl3DScale" {
+                } else if key == "vinyl3DScale" || key == "spaceVinylScale" {
                     UserDefaults.standard.set(val, forKey: "spaceVinylScale")
+                    NotificationCenter.default.post(name: Notification.Name("CLAibumVinylStyleDidChange"), object: nil)
                 } else if [
-                    "vinyl3DStyle", "vinyl3DSpinSpeed", "vinyl3DParticles",
+                    "vinyl3DStyle", "vinyl3DForm", "vinyl3DParticleForm", "vinyl3DSpectrumStyle",
+                    "vinyl3DRingCount", "vinyl3DShardCount",
+                    "vinyl3DCustomPrimary", "vinyl3DCustomSecondary", "vinyl3DCustomAccent",
+                    "vinyl3DSpinSpeed", "vinyl3DParticles",
                     "vinyl3DShowRings", "vinyl3DGlow"
                 ].contains(key) {
                     UserDefaults.standard.set(val, forKey: key)
+                    NotificationCenter.default.post(name: Notification.Name("CLAibumVinylStyleDidChange"), object: nil)
                 } else if key == "showIsland", let visible = val as? Bool {
                     PlaybackIsland.shared.setEnabled(visible)
                 } else if key == "showMenuBarStatus", let visible = val as? Bool {
@@ -943,7 +998,10 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
             }
 
         case "replayIgnition":
-            let rawMode = UserDefaults.standard.string(forKey: "ignitionMode") ?? "full"
+            if let overrideStyle = body["style"] as? String, MeltIgnitionStyle(rawValue: overrideStyle) != nil {
+                UserDefaults.standard.set(overrideStyle, forKey: "ignitionStyle")
+            }
+            let rawMode = (body["mode"] as? String) ?? UserDefaults.standard.string(forKey: "ignitionMode") ?? "full"
             let rawSpeed = UserDefaults.standard.string(forKey: "ignitionSpeed") ?? "standard"
             var mode = MeltIgnitionMode(rawValue: rawMode) ?? .full
             if mode == .direct { mode = .full }
@@ -988,6 +1046,33 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
                 SoundLabEngine.shared.setBands(bands)
                 pushLibrarySync()
             }
+
+        case "setAtmospherePreset":
+            if let preset = body["preset"] as? String {
+                SoundLabEngine.shared.applyAtmospherePreset(preset)
+                pushLibrarySync()
+            }
+
+        case "setSoundLabFX":
+            let fx = (body["fx"] as? [String: Any]) ?? body
+            SoundLabEngine.shared.updateFX(from: fx)
+            if (body["live"] as? Bool) != true {
+                pushFields(["soundLabFX": SoundLabEngine.shared.fxDictionary])
+            }
+
+        case "setProConfig":
+            let ud = UserDefaults.standard
+            if let v = body["enabled"] as? Bool { ud.set(v, forKey: "crystal.proEnabled") }
+            if let v = body["finish"] as? String { ud.set(v, forKey: "crystal.ultraFinish") }
+            if let v = body["discMaterial"] as? String { ud.set(v, forKey: "crystal.ultraDiscMaterial") }
+            if let v = body["islandGlow"] as? Bool { ud.set(v, forKey: "crystal.proIslandGlow") }
+            if let v = body["timeKey"] as? Bool { ud.set(v, forKey: "crystal.proTimeKey") }
+            if let v = body["customColors"] as? [String], v.count == 3 { ud.set(v, forKey: "crystal.ultraCustomColors") }
+            if let v = body["edgeAura"] as? Double { ud.set(v, forKey: "crystal.ultraEdgeAura") }
+            if let v = body["stageVisualizer"] as? String { ud.set(v, forKey: "crystal.ultraStageVisualizer") }
+            ProAppearanceStore.shared.reload()
+            NotificationCenter.default.post(name: Notification.Name("CLAibumVinylStyleDidChange"), object: nil)
+            pushLibrarySync()
 
         case "setSleepTimer":
             let mins = (body["minutes"] as? Int) ?? Int((body["minutes"] as? Double) ?? 0)
@@ -1088,6 +1173,9 @@ final class CrystalWebBridge: NSObject, ObservableObject, WKScriptMessageHandler
 
         case "importMusic":
             onImportMusic()
+
+        case "toggleMiniPlayer":
+            MeltMiniPlayerController.shared.toggle(player: player)
 
         case "toggleVoice":
             voice.toggle { [weak self] spoken in
@@ -1890,12 +1978,12 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
                         pushPlaybackTick(force: true)
                         return
                     }
-                    if online.duration > 0 || online.progress > 0 {
+                    if online.progress > 0.1 {
                         online.resume()
                         pushPlaybackTick(force: true)
                         return
                     }
-                    // Previous load stalled/failed with no audio — fall through to cleanly reload & play.
+                    // Previous load stalled/failed or hit login gate at 0:00 — fall through to cleanly reload & play.
                 }
                 apple.stopPlayback()
                 online.play(entry.song, account: liveAccount, local: player, queue: queue, position: occurrence)
@@ -2004,7 +2092,10 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
 
         let safeProg = prog.isFinite ? prog : 0
         let safeDur = dur.isFinite ? dur : 0
-        let roundedProg = Int((safeProg * 4).rounded())
+        let roundedProg = Int((safeProg * 10).rounded())
+        let roundedVol = Int((vol * 100).rounded())
+        let isShuffle = apple.active ? apple.shuffle : (online.active ? online.shuffle : player.shuffle)
+        let isRepeat = apple.active ? apple.repeatAll : (online.active ? online.repeatAll : (player.state.repeatMode != .off))
         let lyrics = LyricsEngine.shared
         let lIdx = lyrics.trackID == activeTrackID ? lyrics.activeIndex : -1
         let lyricsKey = "\(activeTrackID)|\(lyrics.revision)"
@@ -2019,7 +2110,7 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
                 activeArtURL = Self.artworkURLString(for: activeTrackID)
             }
         }
-        let sig = "\(activeEngine)|\(activeTrackID)|\(activeQueueIndex)|\(isPlaying)|\(roundedProg)|\(Int(safeDur.rounded()))|\(statusMsg ?? "")|\(lIdx)|\(lyricsKey)|\(activeArtURL ?? "")|\(sleepSec)|\(desktopLyricsOn)"
+        let sig = "\(activeEngine)|\(activeTrackID)|\(activeQueueIndex)|\(isPlaying)|\(roundedProg)|\(Int(safeDur.rounded()))|\(roundedVol)|\(isShuffle)|\(isRepeat)|\(statusMsg ?? "")|\(lIdx)|\(lyricsKey)|\(activeArtURL ?? "")|\(sleepSec)|\(desktopLyricsOn)"
         if !force && sig == lastTickSignature {
             return
         }
@@ -2032,6 +2123,8 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
             "progressSec": safeProg,
             "durationSec": safeDur,
             "volume": vol,
+            "shuffle": isShuffle,
+            "repeat": isRepeat,
             "desktopLyricsVisible": desktopLyricsOn,
             "sleepTimerRemainingSec": sleepSec,
         ]
@@ -2053,6 +2146,26 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
               let json = String(data: data, encoding: .utf8) else { return }
 
         webView.evaluateJavaScript("window.__crystalTick && window.__crystalTick(\(json))", completionHandler: nil)
+    }
+
+    private func pushSpectrumToWeb(_ bands: [Float]) {
+        guard jsReady, let webView else { return }
+        let maxVal = bands.max() ?? 0
+        if maxVal < 0.003 {
+            guard lastSpectrumNonZero else { return }
+            lastSpectrumNonZero = false
+            webView.evaluateJavaScript("window.__crystalSpectrum && window.__crystalSpectrum([0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0])", completionHandler: nil)
+            return
+        }
+        lastSpectrumNonZero = true
+        var csv = ""
+        csv.reserveCapacity(160)
+        for i in 0..<min(32, bands.count) {
+            if i > 0 { csv.append(",") }
+            let v = max(0, min(1, bands[i]))
+            csv.append(String(format: "%.2f", v))
+        }
+        webView.evaluateJavaScript("window.__crystalSpectrum && window.__crystalSpectrum([\(csv)])", completionHandler: nil)
     }
 
     /// Steps the home Cover Flow album. Swipes on other sections are ignored.
@@ -2412,10 +2525,19 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
             "ignitionMode": UserDefaults.standard.string(forKey: "ignitionMode") ?? "full",
             "ignitionSpeed": UserDefaults.standard.string(forKey: "ignitionSpeed") ?? "standard",
             "ignitionTheme": UserDefaults.standard.string(forKey: "ignitionTheme") ?? "orbital",
+            "ignitionStyle": UserDefaults.standard.string(forKey: "ignitionStyle") ?? MeltIgnitionStyle.grandOdyssey.rawValue,
             "ignitionSpotlight": (UserDefaults.standard.object(forKey: "ignitionSpotlight") as? Double) ?? 1.0,
             "ignitionParticles": (UserDefaults.standard.object(forKey: "ignitionParticles") as? Double) ?? 0.65,
             "ignitionVolume": (UserDefaults.standard.object(forKey: "ignitionVolume") as? Double) ?? 0.72,
             "vinyl3DStyle": UserDefaults.standard.string(forKey: "vinyl3DStyle") ?? "arcane",
+            "vinyl3DForm": UserDefaults.standard.string(forKey: "vinyl3DForm") ?? "vinyl",
+            "vinyl3DParticleForm": UserDefaults.standard.string(forKey: "vinyl3DParticleForm") ?? "stardust",
+            "vinyl3DSpectrumStyle": UserDefaults.standard.string(forKey: "vinyl3DSpectrumStyle") ?? "bars",
+            "vinyl3DRingCount": (UserDefaults.standard.object(forKey: "vinyl3DRingCount") as? Int) ?? 2,
+            "vinyl3DShardCount": (UserDefaults.standard.object(forKey: "vinyl3DShardCount") as? Int) ?? 12,
+            "vinyl3DCustomPrimary": UserDefaults.standard.string(forKey: "vinyl3DCustomPrimary") ?? "#60a5fa",
+            "vinyl3DCustomSecondary": UserDefaults.standard.string(forKey: "vinyl3DCustomSecondary") ?? "#a855f7",
+            "vinyl3DCustomAccent": UserDefaults.standard.string(forKey: "vinyl3DCustomAccent") ?? "#f472b6",
             "vinyl3DScale": (UserDefaults.standard.object(forKey: "spaceVinylScale") as? Double) ?? 1.0,
             "vinyl3DSpinSpeed": (UserDefaults.standard.object(forKey: "vinyl3DSpinSpeed") as? Double) ?? 1.0,
             "vinyl3DParticles": (UserDefaults.standard.object(forKey: "vinyl3DParticles") as? Bool) ?? true,
@@ -2446,6 +2568,17 @@ rm -rf "$WORK_DIR" "$SELF_SCRIPT"
             "desktopLyricsVisible": DesktopLyricsController.shared.isVisible,
             "eqPreset": SoundLabEngine.shared.eqPreset,
             "eqBands": SoundLabEngine.shared.eqBands,
+            "soundLabFX": SoundLabEngine.shared.fxDictionary,
+            "proConfig": [
+                "enabled": (UserDefaults.standard.object(forKey: "crystal.proEnabled") as? Bool) ?? true,
+                "finish": UserDefaults.standard.string(forKey: "crystal.ultraFinish") ?? "iridescent",
+                "discMaterial": UserDefaults.standard.string(forKey: "crystal.ultraDiscMaterial") ?? "holoPrism",
+                "islandGlow": (UserDefaults.standard.object(forKey: "crystal.proIslandGlow") as? Bool) ?? true,
+                "timeKey": (UserDefaults.standard.object(forKey: "crystal.proTimeKey") as? Bool) ?? true,
+                "customColors": UserDefaults.standard.stringArray(forKey: "crystal.ultraCustomColors") ?? ["#8b5cf6", "#06b6d4", "#ec4899"],
+                "edgeAura": (UserDefaults.standard.object(forKey: "crystal.ultraEdgeAura") as? Double) ?? 0.35,
+                "stageVisualizer": UserDefaults.standard.string(forKey: "crystal.ultraStageVisualizer") ?? "off",
+            ],
             "sleepTimerRemainingSec": SoundLabEngine.shared.sleepRemainingSec,
         ]
         if let statusMsg {

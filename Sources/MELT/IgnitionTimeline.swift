@@ -9,12 +9,13 @@ import Foundation
 // ordering, the skipping behaviour and the mode/speed math without a window.
 
 enum MeltIgnitionMode: String, CaseIterable, Identifiable {
-    case full, lite, logoOnly, direct
+    case odyssey, full, lite, logoOnly, direct
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .odyssey: return tr("史诗长片", "Grand Odyssey")
         case .full: return tr("完整品牌动画", "Full cinematic")
         case .lite: return tr("精简品牌动画", "Lite")
         case .logoOnly: return tr("仅显示 Logo", "Logo only")
@@ -24,11 +25,41 @@ enum MeltIgnitionMode: String, CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
+        case .odyssey: return tr("约 18 秒五幕简悦光影长卷", "18s minimalist luxury opening film")
         case .full: return tr("虚空起，交接止", "Void to handoff")
         case .lite: return tr("压缩空镜与停留", "Trims the empty beats")
-        case .logoOnly: return tr("只点亮 M", "Lights the M only")
+        case .logoOnly: return tr("只点亮品牌徽标", "Lights the CLAibum emblem only")
         case .direct: return tr("直接进入可用主页", "Straight to the library")
         }
+    }
+}
+
+enum MeltIgnitionStyle: String, CaseIterable, Identifiable {
+    case grandOdyssey
+    case orbital
+    case liquidGlass
+    case acousticWave
+    case eclipseHalo
+
+    var id: String { rawValue }
+
+    /// Base runtime (seconds) when playing in `full` mode; `odyssey` mode extends every style into a long film.
+    func duration(for mode: MeltIgnitionMode, speed: MeltIgnitionSpeed) -> Double {
+        if mode == .direct { return 0 }
+        let base: Double
+        switch mode {
+        case .odyssey:
+            base = (self == .grandOdyssey) ? 19.5 : 15.0
+        case .full:
+            base = (self == .grandOdyssey) ? 16.5 : 7.4
+        case .lite:
+            base = (self == .grandOdyssey) ? 10.5 : 4.8
+        case .logoOnly:
+            base = 3.0
+        case .direct:
+            base = 0.0
+        }
+        return base * speed.scale
     }
 }
 
@@ -99,6 +130,9 @@ struct MeltIgnitionTimeline {
     static func make(mode: MeltIgnitionMode, speed: MeltIgnitionSpeed = .standard) -> MeltIgnitionTimeline {
         let base: [(MeltIgnitionStage, Double)]
         switch mode {
+        case .odyssey:
+            base = [(.void, 1.20), (.welcome, 3.20), (.anticipation, 1.60), (.ignition, 2.20),
+                    (.assembly, 3.60), (.signature, 3.80), (.dissolution, 2.40), (.handoff, 1.50)]
         case .full:
             base = [(.void, 0.40), (.welcome, 0.90), (.anticipation, 0.30), (.ignition, 0.30),
                     (.assembly, 0.60), (.signature, 0.70), (.dissolution, 0.60), (.handoff, 0.40)]

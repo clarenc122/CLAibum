@@ -22,6 +22,7 @@ type GuideTab = 'all' | 'features' | 'shortcuts' | 'faq'
 
 type GuideViewProps = {
   lang: AppLanguage
+  darkMode: boolean
   accent: ThemeAccent
   showGrid: boolean
   onNavigate: (target: 'home' | 'library' | 'vinyl' | 'services' | 'settings') => void
@@ -33,6 +34,7 @@ type GuideViewProps = {
 
 export const GuideView = memo(function GuideView({
   lang,
+  darkMode,
   accent,
   showGrid,
   onNavigate,
@@ -282,7 +284,7 @@ export const GuideView = memo(function GuideView({
                 <img
                   src="./crystal-logo.png"
                   alt="CLAibum"
-                  className="size-12 shrink-0 rounded-[14px] border border-white/15 object-cover"
+                  className={`size-12 shrink-0 rounded-[14px] border object-cover ${darkMode ? 'border-white/15' : 'border-slate-900/12'}`}
                 />
                 <div>
                   <div className="flex items-center gap-2">
@@ -295,7 +297,7 @@ export const GuideView = memo(function GuideView({
                       {t(lang, '新手 1 分钟上手', 'Quick Start')}
                     </span>
                   </div>
-                  <p className="mt-0.5 text-[12.5px] opacity-65">
+                  <p className={`mt-0.5 text-[12.5px] ${darkMode ? 'opacity-65' : 'text-neutral-700'}`}>
                     {t(
                       lang,
                       '从音源接入、3D 专辑轮盘、黑胶晶盘到沉浸展厅与快捷键，一目了然掌握所有功能。',
@@ -372,15 +374,19 @@ export const GuideView = memo(function GuideView({
               ].map((item) => (
                 <div
                   key={item.step}
-                  className="rounded-[18px] border border-white/10 bg-white/[0.04] px-4 py-3"
+                  className={`rounded-[18px] border px-4 py-3 ${
+                    darkMode
+                      ? 'border-white/10 bg-white/[0.04]'
+                      : 'border-slate-900/10 bg-white/75 text-neutral-900'
+                  }`}
                 >
                   <div className="flex items-center gap-2">
-                    <span className="text-[11px] font-bold tracking-wider opacity-50 tabular-nums">
+                    <span className={`text-[11px] font-bold tracking-wider tabular-nums ${darkMode ? 'opacity-50' : 'text-neutral-500'}`}>
                       STEP {item.step}
                     </span>
                     <span className="text-[13px] font-semibold">{item.title}</span>
                   </div>
-                  <p className="mt-1 text-[12px] leading-relaxed opacity-65">{item.desc}</p>
+                  <p className={`mt-1 text-[12px] leading-relaxed ${darkMode ? 'opacity-65' : 'text-neutral-700'}`}>{item.desc}</p>
                 </div>
               ))}
             </div>
@@ -396,7 +402,7 @@ export const GuideView = memo(function GuideView({
             onValueChange={setTab}
             options={tabOptions}
           />
-          <span className="hidden text-[12px] opacity-50 sm:inline">
+          <span className={`hidden text-[12px] sm:inline ${darkMode ? 'opacity-50' : 'text-neutral-700'}`}>
             {t(lang, '首次进入各页面会自动弹出高光交互引导，完成后即自动消失', 'Interactive spotlight tours auto-run on first visit, then disappear cleanly')}
           </span>
         </div>
@@ -404,23 +410,31 @@ export const GuideView = memo(function GuideView({
         {/* Feature Tutorials */}
         {(tab === 'all' || tab === 'features') && (
           <div className="space-y-2.5">
-            <h3 className="px-1 text-[12px] font-semibold tracking-wider uppercase opacity-55">
+            <h3 className={`px-1 text-[12px] font-semibold tracking-wider uppercase ${darkMode ? 'opacity-55' : 'text-neutral-700'}`}>
               {t(lang, '核心功能逐项教程', 'Feature-by-Feature Guides')}
             </h3>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               {featureModules.map((mod) => (
                 <div
                   key={mod.id}
-                  className="flex flex-col justify-between gap-3.5 rounded-[24px] border border-white/10 bg-white/[0.04] p-5"
+                  className={`flex flex-col justify-between gap-3.5 rounded-[24px] border p-5 backdrop-blur-xl ${
+                    darkMode
+                      ? 'border-white/10 bg-white/[0.04]'
+                      : 'border-slate-900/10 bg-white/82 text-neutral-950 shadow-[0_8px_24px_rgba(15,23,42,0.06)]'
+                  }`}
                 >
                   <div className="space-y-3">
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex items-center gap-2.5">
-                        <span className="flex size-8 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-white/8">
+                        <span
+                          className={`flex size-8 shrink-0 items-center justify-center rounded-xl border ${
+                            darkMode ? 'border-white/15 bg-white/8' : 'border-slate-900/10 bg-slate-900/[0.05] text-neutral-900'
+                          }`}
+                        >
                           <HugeiconsIcon icon={mod.icon} className="size-4 opacity-90" />
                         </span>
                         <div>
-                          <span className="block text-[10.5px] font-semibold tracking-wider uppercase opacity-50">
+                          <span className={`block text-[10.5px] font-semibold tracking-wider uppercase ${darkMode ? 'opacity-50' : 'text-neutral-600'}`}>
                             {mod.badge}
                           </span>
                           <h4 className="text-[14.5px] font-bold">{mod.title}</h4>
@@ -428,15 +442,25 @@ export const GuideView = memo(function GuideView({
                       </div>
                     </div>
 
-                    <p className="text-[12.5px] leading-relaxed opacity-75">{mod.what}</p>
+                    <p className={`text-[12.5px] leading-relaxed ${darkMode ? 'opacity-75' : 'text-neutral-700'}`}>{mod.what}</p>
 
-                    <ol className="space-y-1.5 rounded-[16px] border border-white/8 bg-black/20 p-3 text-[12px] leading-relaxed">
+                    <ol
+                      className={`space-y-1.5 rounded-[16px] border p-3 text-[12px] leading-relaxed ${
+                        darkMode
+                          ? 'border-white/8 bg-black/20'
+                          : 'border-slate-900/8 bg-slate-900/[0.04] text-neutral-900'
+                      }`}
+                    >
                       {mod.steps.map((s, idx) => (
                         <li key={idx} className="flex items-start gap-2">
-                          <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full bg-white/10 text-[10px] font-bold tabular-nums">
+                          <span
+                            className={`mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold tabular-nums ${
+                              darkMode ? 'bg-white/10' : 'bg-slate-900/10 text-neutral-800'
+                            }`}
+                          >
                             {idx + 1}
                           </span>
-                          <span className="opacity-85">{s}</span>
+                          <span className={darkMode ? 'opacity-85' : 'text-neutral-800'}>{s}</span>
                         </li>
                       ))}
                     </ol>
@@ -483,18 +507,34 @@ export const GuideView = memo(function GuideView({
         {/* Keyboard Shortcuts */}
         {(tab === 'all' || tab === 'shortcuts') && (
           <div className="space-y-2.5">
-            <h3 className="flex items-center gap-2 px-1 text-[12px] font-semibold tracking-wider uppercase opacity-55">
+            <h3 className={`flex items-center gap-2 px-1 text-[12px] font-semibold tracking-wider uppercase ${darkMode ? 'opacity-55' : 'text-neutral-700'}`}>
               <HugeiconsIcon icon={CommandIcon} className="size-3.5" />
               <span>{t(lang, '键盘快捷键一览', 'Keyboard Shortcuts')}</span>
             </h3>
-            <div className="grid grid-cols-1 gap-2.5 rounded-[24px] border border-white/10 bg-white/[0.04] p-4 sm:grid-cols-2">
+            <div
+              className={`grid grid-cols-1 gap-2.5 rounded-[24px] border p-4 backdrop-blur-xl sm:grid-cols-2 ${
+                darkMode
+                  ? 'border-white/10 bg-white/[0.04]'
+                  : 'border-slate-900/10 bg-white/82 text-neutral-950 shadow-[0_8px_24px_rgba(15,23,42,0.06)]'
+              }`}
+            >
               {shortcuts.map((sc) => (
                 <div
                   key={sc.keys}
-                  className="flex items-center justify-between gap-3 rounded-[16px] border border-white/8 bg-white/[0.03] px-3.5 py-2.5"
+                  className={`flex items-center justify-between gap-3 rounded-[16px] border px-3.5 py-2.5 ${
+                    darkMode
+                      ? 'border-white/8 bg-white/[0.03]'
+                      : 'border-slate-900/8 bg-slate-900/[0.035]'
+                  }`}
                 >
-                  <span className="text-[12.5px] opacity-85">{sc.desc}</span>
-                  <kbd className="shrink-0 rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] font-semibold tabular-nums">
+                  <span className={`text-[12.5px] ${darkMode ? 'opacity-85' : 'text-neutral-800'}`}>{sc.desc}</span>
+                  <kbd
+                    className={`shrink-0 rounded-lg border px-2.5 py-1 text-[11px] font-semibold tabular-nums ${
+                      darkMode
+                        ? 'border-white/15 bg-white/10'
+                        : 'border-slate-900/15 bg-white text-neutral-900 shadow-xs'
+                    }`}
+                  >
                     {sc.keys}
                   </kbd>
                 </div>
@@ -506,17 +546,27 @@ export const GuideView = memo(function GuideView({
         {/* FAQ */}
         {(tab === 'all' || tab === 'faq') && (
           <div className="space-y-2.5">
-            <h3 className="px-1 text-[12px] font-semibold tracking-wider uppercase opacity-55">
+            <h3 className={`px-1 text-[12px] font-semibold tracking-wider uppercase ${darkMode ? 'opacity-55' : 'text-neutral-700'}`}>
               {t(lang, '常见问题解答', 'Frequently Asked Questions')}
             </h3>
-            <div className="space-y-2.5 rounded-[24px] border border-white/10 bg-white/[0.04] p-4">
+            <div
+              className={`space-y-2.5 rounded-[24px] border p-4 backdrop-blur-xl ${
+                darkMode
+                  ? 'border-white/10 bg-white/[0.04]'
+                  : 'border-slate-900/10 bg-white/82 text-neutral-950 shadow-[0_8px_24px_rgba(15,23,42,0.06)]'
+              }`}
+            >
               {faqs.map((item, idx) => (
                 <div
                   key={idx}
-                  className="rounded-[16px] border border-white/8 bg-white/[0.03] px-4 py-3"
+                  className={`rounded-[16px] border px-4 py-3 ${
+                    darkMode
+                      ? 'border-white/8 bg-white/[0.03]'
+                      : 'border-slate-900/8 bg-slate-900/[0.035]'
+                  }`}
                 >
                   <p className="text-[13.5px] font-semibold">{item.q}</p>
-                  <p className="mt-1 text-[12.5px] leading-relaxed opacity-70">{item.a}</p>
+                  <p className={`mt-1 text-[12.5px] leading-relaxed ${darkMode ? 'opacity-70' : 'text-neutral-700'}`}>{item.a}</p>
                 </div>
               ))}
             </div>
