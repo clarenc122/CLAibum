@@ -2,10 +2,8 @@ import React, { useEffect, useState, useRef, useLayoutEffect, useContext, create
 import { createRoot } from 'react-dom/client'
 import { GlassButton } from '@/components/liquid-glass/glass-button'
 import { GlassCard } from '@/components/liquid-glass/glass-card'
-import { GlassTabs } from '@/components/liquid-glass/glass-tabs'
 import { browserLanguage, copy, initialMode, saveMode } from './locale'
 import peaks from './peaks.json'
-import { Cursor, Ribbon, Stardust } from './Motion'
 import './style.css'
 import './interactions.css'
 import Soundroom from './Soundroom'
@@ -58,12 +56,7 @@ const release = repo + '/releases/latest'
 function Download() {
   const { t } = useContext(Locale)
   return (
-    <GlassButton asChild size="lg" material="tinted" className="bg-[#0071e3] text-white">
-      <a href={dmg} className="download">
-        <Icon name="apple" />
-        {t.downloadMac}
-      </a>
-    </GlassButton>
+    <a href={dmg} className="download"><Icon name="apple" />{t.downloadMac}</a>
   )
 }
 
@@ -134,27 +127,14 @@ function Nav() {
           <Icon name="down" size={19} />
         </button>
         <div id="sections" data-expanded={expanded}>
-          <a className="navlink" href="#soundroom">{lang === 'zh' ? '空间试听' : 'Sound Lab'}</a>
-          <a className="navlink" href="#show">
-            {t.tour}
-          </a>
-          <a className="navlink" href="#listen">
-            {t.listen}
-          </a>
-          <a className="navlink" href="#space">
-            {t.space}
-          </a>
-          <a className="navlink" href="#desktop">
-            {t.desktop}
-          </a>
+          <a className="navlink" href="#show">{t.tour}</a>
+          <a className="navlink" href="#soundroom">{lang==='zh'?'空间试听':'Sound Lab'}</a>
+          <a className="navlink" href="#listen">{t.listen}</a>
           <a className="navlink" href="#services">
             {t.services}
           </a>
           <a className="navlink" href="#faq">
             {t.faq}
-          </a>
-          <a className="navlink" href="./portfolio/">
-            {t.portfolio}
           </a>
           <a href={repo} className="navlink">
             GitHub ↗
@@ -171,33 +151,24 @@ function Nav() {
 
 function Hero() {
   const {t,lang}=useContext(Locale)
-  const {audio,playing,toggle,id,title,step}=useContext(Playback)
   const zh=lang==='zh'
-  return <>
+  return (
     <header id="top">
-      <div className="edition wrap">
-        <div className="lead">
-          <a className="eyeline" href={release}>CLAIBUM　 /　 macOS　　↗</a>
-          <h1>{zh?<>翻开专辑，<br/><em>让音乐环绕。</em></>:<>Pick a record.<br/><em>Step inside.</em></>}</h1>
-          <p>{zh?'在 Mac 上翻看专辑封面，播放本地音乐和在线歌单。戴上耳机，试试 Pulse Infinity 空间震波。':'Browse albums, spin vinyl and hear your music move around you with Pulse Infinity on Mac.'}</p>
-          <div className="actions"><Download/><a className="try-lab" href="#soundroom">{zh?'对比试听':'Compare mixes'} ↓</a></div>
-          <small>Apple silicon　 ·　 macOS 14+</small>
-        </div>
-        <div className="pressing">
-          <div className="record-art" data-playing={playing}>
-            <div className="wax"><img alt="" src={'./music/'+id+'.jpg'}/></div>
-            <img className="album-art" src={'./music/'+id+'.jpg'} alt={title}/>
-          </div>
-          <div className="mini-deck">
-            <button aria-label={playing?t.pause:t.playNow} onClick={toggle}><Icon name={playing?'pause':'play'} size={17}/></button>
-            <span>{title}<small>CLAibum Studio</small></span>
-            <button aria-label={t.next} onClick={()=>step(1)}><Icon name="next" size={17}/></button>
-          </div>
-        </div>
+      <a className="eyeline" href={release}>macOS　 /　 Apple silicon　 ↗</a>
+      <h1>CLAibum</h1>
+      <p>{zh?'翻看专辑，转动黑胶，戴上耳机听声音环绕。':'Browse albums, spin vinyl, and hear your music in space.'}</p>
+      <div className="actions">
+        <Download/>
+        <a className="try-lab" href="#soundroom"><Icon name="play" size={13}/>{zh?'对比试听':'Compare mixes'}</a>
       </div>
     </header>
-    <Soundroom lang={lang} audio={audio}/>
-  </>
+  )
+}
+
+function SoundDemo() {
+  const {lang}=useContext(Locale)
+  const {audio}=useContext(Playback)
+  return <Soundroom lang={lang} audio={audio}/>
 }
 
 function Disc({ id }) {
@@ -225,149 +196,22 @@ function Jacket({ id, title }) {
   )
 }
 
-function Mac({ current, open }) {
-  const { t, lang } = useContext(Locale)
-  const { playing, id, index, step, toggle } = useContext(Playback)
-  const [nextId, nextTitle] = songs[wrap(index + 1)]
-  return (
-    <div className="display-set">
-      <button
-        className="left-lp"
-        onClick={() => step(1)}
-        title={t.next + ' · ' + nextTitle}
-        aria-label={t.next + ' · ' + nextTitle}
-      >
-        <Jacket id={nextId} title={nextTitle} />
-      </button>
-      <button
-        className="right-lp"
-        title={playing ? t.pause : t.play}
-        onClick={toggle}
-        aria-label={playing ? t.pause : t.play}
-        data-play={playing}
-      >
-        <Disc id={id} />
-        <span className="lp-cue">
-          <Icon name={playing ? 'pause' : 'play'} size={19} />
-        </span>
-      </button>
-      <div className="macbook">
-        <div className="lid">
-          <div className="desktop" aria-hidden="true">
-            <Icon name="apple" size="1em" />
-            <strong>CLAibum</strong>
-            <span>
-              {lang === 'zh' ? '文件　编辑　显示　窗口　帮助' : 'File　Edit　View　Window　Help'}
-            </span>
-            <span className="notch" />
-            <svg viewBox="0 0 55 12" height="1em" fill="currentColor">
-              <rect x="1" y="2" width="15" height="8" rx="2" fill="none" stroke="currentColor" />
-              <rect x="2.5" y="3.5" width="11" height="5" rx="1" />
-              <path d="M17 4v4q2-2 0-4M23 4q7-7 14 0l-7 7z" />
-              <rect x="43" y="1" width="12" height="4.5" rx="2.25" />
-              <rect x="43" y="7" width="12" height="4.5" rx="2.25" />
-              <circle cx="45.5" cy="3.25" r="1.4" fill="#333" />
-              <circle cx="52.5" cy="9.25" r="1.4" fill="#333" />
-            </svg>
-            <span>9:41</span>
-          </div>
-          <button
-            className="screen"
-            onClick={open}
-            aria-label={t.enlarge + ' ' + t.scenes[current][0]}
-          >
-            {views.map((key, i) => (
-              <img
-                key={key}
-                src={'./previews/' + lang + '-' + key + '.jpg'}
-                fetchPriority={i === 0 ? 'high' : 'low'}
-                alt={t.scenes[i][0] + ' ' + t.view}
-                aria-hidden={i !== current}
-                className={i === current ? 'active' : ''}
-              />
-            ))}
-            <span>
-              <Icon name="expand" />
-            </span>
-          </button>
-        </div>
-        <div className="base" aria-hidden="true">
-          <i />
-        </div>
-      </div>
-    </div>
-  )
-}
-
 function Tour() {
-  const { t, lang } = useContext(Locale)
-  const outer = useRef(null),
-    pin = useRef(null),
-    modal = useRef(null)
-  const [current, setCurrent] = useState(0)
-  const [label, title, body] = t.scenes[current]
-  const options = views.map((value, i) => ({ value, label: t.scenes[i][0] }))
-  function travel() {
-    return outer.current.offsetHeight - pin.current.offsetHeight
-  }
-  useLayoutEffect(() => {
-    let frame = 0
-    const el = pin.current
-    const bookends = el.querySelectorAll('.left-lp,.right-lp')
-    function update() {
-      frame = 0
-      const top = outer.current.getBoundingClientRect().top
-      const nav = parseFloat(getComputedStyle(el).top)
-      const offset = nav - top
-      const progress = Math.min(1, Math.max(0, offset / travel()))
-      const focus = reduce.matches
-        ? Number(offset >= -1)
-        : Math.max(0, Math.min(1, 1 + offset / (outer.current.offsetTop - nav)))
-      el.style.setProperty('--focus', focus)
-      for (const button of bookends) {
-        if (button.inert !== focus > 0.55) button.inert = focus > 0.55
-      }
-      el.style.setProperty('--tour-progress', progress)
-      setCurrent(Math.round(progress * (views.length - 1)))
-    }
-    function queue() {
-      if (!frame) frame = requestAnimationFrame(update)
-    }
-    update()
-    window.addEventListener('scroll', queue, { passive: true })
-    window.addEventListener('resize', queue)
-    reduce.addEventListener('change', queue)
-    return () => {
-      window.removeEventListener('scroll', queue)
-      window.removeEventListener('resize', queue)
-      reduce.removeEventListener('change', queue)
-      cancelAnimationFrame(frame)
-    }
-  }, [lang])
-  function jump(key) {
-    const n = views.indexOf(key)
-    const start = outer.current.offsetTop - parseFloat(getComputedStyle(pin.current).top)
-    window.scrollTo({ top: start + (n * travel()) / (views.length - 1), behavior: 'instant' })
-    setCurrent(n)
-  }
+  const {t,lang}=useContext(Locale)
+  const [current,setCurrent]=useState(0)
+  const modal=useRef(null)
+  const [label,title,body]=t.scenes[current]
   return (
-    <section id="show" ref={outer} aria-label={t.tour}>
-      <div className="pin" ref={pin}>
-        <Ribbon />
-        <Mac current={current} open={() => modal.current.showModal()} />
-        <div className="tour-info">
-          <GlassTabs
-            aria-label={t.tour}
-            value={views[current]}
-            onValueChange={jump}
-            options={options}
-            className="tour-tabs"
-          />
-          <div className="scene" key={current} aria-live="polite">
-            <h2>{title}</h2>
-            <p>{body}</p>
-          </div>
+    <section id="show" aria-label={t.tour}>
+      <div className="product-view">
+        <button className="product-window" aria-label={t.enlarge+' '+label} onClick={()=>modal.current.showModal()}>
+          <img width="1440" height="900" fetchPriority="high" src={'./previews/'+lang+'-'+views[current]+'.jpg'} alt={label+' '+t.view}/>
+          <span><Icon name="expand" size={18}/></span>
+        </button>
+        <div className="view-picker" role="group" aria-label={t.tour}>
+          {views.map((key,i)=><button key={key} aria-pressed={current===i} onClick={()=>setCurrent(i)}>{t.scenes[i][0]}</button>)}
         </div>
+        <div aria-live="polite"><h2>{title}</h2><p>{body}</p></div>
       </div>
       <dialog ref={modal} aria-label={label} onClick={() => modal.current.close()}>
         <img src={'./previews/' + lang + '-' + views[current] + '.jpg'} alt={label + ' ' + t.view} />
@@ -578,11 +422,11 @@ function useDrag(vinyl = false, sharedDrag) {
 
 function Listen() {
   const { t } = useContext(Locale)
-  const { id, title, index, playing, color, choose, toggle, error } = useContext(Playback)
+  const { id, title, index, playing, choose, toggle, error } = useContext(Playback)
   const sleeve = useDrag(),
     disc = useDrag(true)
   return (
-    <section id="listen" className="dark" style={{ '--glow': color }}>
+    <section id="listen" className="dark">
       <div className="wrap sample">
         <div className="tracklist">
           <h2>{t.sampleTitle}</h2>
@@ -662,24 +506,16 @@ function Waveform() {
 
 function Space() {
   const { t } = useContext(Locale)
-  const { index, title, id, color, playing, choose, error, audio } = useContext(Playback)
-  const [form, setForm] = useState('ring')
+  const { index, title, id, playing, choose, error } = useContext(Playback)
   const swiped = useRef(false)
   const drag = useDrag(false, swiped)
   return (
-    <section id="space" className="dark" style={{ '--glow': color }}>
+    <section id="space" className="dark">
       <div className="wrap">
         <h2>{t.spatialTitle}</h2>
         <p>{t.spatialCopy}</p>
-        <GlassTabs
-          aria-label={t.formLabel}
-          value={form}
-          onValueChange={setForm}
-          options={['ring', 'nebula', 'wave'].map((value, i) => ({ value, label: t.forms[i] }))}
-        />
       </div>
       <div className="universe">
-        <Stardust mode={form} tone={color} playing={playing} levels={peaks[id]} audio={audio} />
         <div
           className="carousel"
           onPointerDownCapture={() => {
@@ -896,6 +732,8 @@ function More() {
       </section>
       <footer className="wrap">
         <span>© CLAibum</span>
+        <a href="#space">{t.space}</a>
+        <a href="#desktop">{t.desktop}</a>
         <a href="#soundroom">{lang==='zh'?'空间试听':'Sound Lab'}</a>
         <a href={repo+'/issues'}>{lang==='zh'?'反馈问题':'Report an issue'} ↗</a>
         <a href="./portfolio/">{t.portfolio} ↗</a>
@@ -933,12 +771,12 @@ function App() {
   }, [])
   return (
     <Locale.Provider value={{ t, mode, lang, change }}>
-      <Cursor />
       <Nav />
       <PreviewProvider>
         <main>
           <Hero />
           <Tour />
+          <SoundDemo />
           <Listen />
           <Space />
           <Desktop />
