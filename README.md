@@ -55,17 +55,23 @@ A native macOS spatial music player combining **Swift 6 + AppKit / SceneKit / WK
 
 ## Screenshots
 
-| Home | Library |
-| --- | --- |
-| ![](media/screenshots/home.png) | ![](media/screenshots/library.png) |
+[**Listen to Harman 9D and Pulse Infinity**](https://clarenc122.github.io/CLAibum/?lang=en#soundroom) · [**戴上耳机，切换试听两种声场**](https://clarenc122.github.io/CLAibum/?lang=zh#soundroom)
 
-| Vinyl Studio | Music Services |
-| --- | --- |
-| ![](media/screenshots/vinyl.png) | ![](media/screenshots/services.png) |
+The same 24-second excerpt of *Glass Tides* plays through both mixes. Switch as it plays to hear how the bass and stereo image change.
 
-| Settings | Theater |
+[![Pulse Infinity controls for spatial depth, bass pulse and orbit time](media/screenshots/infinity.png)](https://clarenc122.github.io/CLAibum/#soundroom)
+
+| Sound Lab · 声学实验室 | 3D Studio · 空间工作台 |
 | --- | --- |
-| ![](media/screenshots/settings.png) | ![](media/screenshots/theater.png) |
+| ![Sound presets](media/screenshots/lab.png) | ![3D source positioning](media/screenshots/studio.png) |
+| **Home · 专辑封面** | **Library · 资料库** |
+| ![Cover Flow](media/screenshots/home.png) | ![Track library](media/screenshots/library.png) |
+| **Vinyl Studio · 黑胶** | **Music Services · 音乐服务** |
+| ![Vinyl Studio](media/screenshots/vinyl.png) | ![Music services](media/screenshots/services.png) |
+| **Settings · 设置** | **Theater · 沉浸展厅** |
+| ![Visual settings](media/screenshots/settings.png) | ![Theater](media/screenshots/theater.png) |
+
+*Captured from the v0.1.19 WebUI with demo tracks and example service states. [查看中文界面](https://clarenc122.github.io/CLAibum/?lang=zh#show)*
 
 ## Music Services
 
