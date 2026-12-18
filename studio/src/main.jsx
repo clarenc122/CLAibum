@@ -8,6 +8,9 @@ import './style.css'
 import './interactions.css'
 import Soundroom from './Soundroom'
 import './edition.css'
+import SiteInfo from './SiteInfo'
+import useHighlights from './useHighlights'
+import './light.css'
 
 const repo = 'https://github.com/clarenc122/CLAibum'
 const dmg = repo + '/releases/latest/download/CLAibum-macos-arm64.dmg'
@@ -159,7 +162,9 @@ function Hero() {
       <p>{zh?'翻看专辑，转动黑胶，戴上耳机听声音环绕。':'Browse albums, spin vinyl, and hear your music in space.'}</p>
       <div className="actions">
         <Download/>
-        <a className="try-lab" href="#soundroom"><Icon name="play" size={13}/>{zh?'对比试听':'Compare mixes'}</a>
+        <GlassButton asChild size="lg" tint={0.16} icon={<Icon name="play" size={13}/>}>
+          <a className="try-lab" href="#soundroom">{zh?'对比试听':'Compare mixes'}</a>
+        </GlassButton>
       </div>
     </header>
   )
@@ -183,15 +188,10 @@ function Disc({ id }) {
   )
 }
 
-function Jacket({ id, title }) {
+function Jacket({ id }) {
   return (
     <div className="sleeve" aria-hidden="true">
       <img src={'./music/' + id + '.jpg'} alt="" />
-      <div className="print">
-        <span>CLAIBUM</span>
-        <em>{title}</em>
-        <span>STEREO　 33 ⅓ RPM</span>
-      </div>
     </div>
   )
 }
@@ -439,7 +439,9 @@ function Listen() {
                 onClick={() => (index === i ? toggle() : choose(i))}
               >
                 <img src={'./music/' + key + '.jpg'} alt="" draggable={false} />
-                {name}
+                <span>{name}</span>
+                <time dateTime="PT24S">0:24</time>
+                <Icon name={index===i && playing?'pause':'play'} size={14}/>
               </button>
             ))}
           </div>
@@ -451,7 +453,7 @@ function Listen() {
               <Disc id={id} />
             </button>
             <button className="sleeve-drag" aria-label={t.flip} {...sleeve}>
-              <Jacket key={id} id={id} title={title} />
+              <Jacket key={id} id={id} />
             </button>
           </div>
           <GlassCard className="player rounded-[26px]" blur={16} tint={0.56}>
@@ -730,23 +732,13 @@ function More() {
         <Download />
         <small>{t.compatible}</small>
       </section>
-      <footer className="wrap">
-        <span>© CLAibum</span>
-        <a href="#space">{t.space}</a>
-        <a href="#desktop">{t.desktop}</a>
-        <a href="#soundroom">{lang==='zh'?'空间试听':'Sound Lab'}</a>
-        <a href={repo+'/issues'}>{lang==='zh'?'反馈问题':'Report an issue'} ↗</a>
-        <a href="./portfolio/">{t.portfolio} ↗</a>
-        <a href={repo}>GitHub ↗</a>
-        <a href={release}>{t.version}</a>
-        <a href={privacy}>{t.privacy}</a>
-        <a href="#top">{t.top} ↑</a>
-      </footer>
+      <SiteInfo lang={lang} repo={repo} t={t}/>
     </>
   )
 }
 
 function App() {
+  useHighlights()
   const [mode, setMode] = useState(initialMode)
   const [auto, setAuto] = useState(browserLanguage)
   const lang = mode === 'auto' ? auto : mode
