@@ -8,6 +8,8 @@ import peaks from './peaks.json'
 import { Cursor, Ribbon, Stardust } from './Motion'
 import './style.css'
 import './interactions.css'
+import Soundroom from './Soundroom'
+import './edition.css'
 
 const repo = 'https://github.com/clarenc122/CLAibum'
 const dmg = repo + '/releases/latest/download/CLAibum-macos-arm64.dmg'
@@ -86,7 +88,7 @@ function Language() {
 }
 
 function Nav() {
-  const { t } = useContext(Locale)
+  const { t, lang } = useContext(Locale)
   const [expanded, setExpanded] = useState(false)
   const toggle = useRef(null)
   useEffect(() => {
@@ -132,6 +134,7 @@ function Nav() {
           <Icon name="down" size={19} />
         </button>
         <div id="sections" data-expanded={expanded}>
+          <a className="navlink" href="#soundroom">{lang === 'zh' ? '空间试听' : 'Sound Lab'}</a>
           <a className="navlink" href="#show">
             {t.tour}
           </a>
@@ -167,25 +170,34 @@ function Nav() {
 }
 
 function Hero() {
-  const { t } = useContext(Locale)
-  const { play } = useContext(Playback)
-  return (
+  const {t,lang}=useContext(Locale)
+  const {audio,playing,toggle,id,title,step}=useContext(Playback)
+  const zh=lang==='zh'
+  return <>
     <header id="top">
-      <h1>{t.headline}</h1>
-      <p>{t.intro}</p>
-      <div className="actions">
-        <Download />
-        <GlassButton size="lg" asChild tint={0.32}>
-          <a href="#listen" className="listen-link" onClick={play}>
-            {t.playNow}
-            <span>
-              <Icon name="play" size={12} />
-            </span>
-          </a>
-        </GlassButton>
+      <div className="edition wrap">
+        <div className="lead">
+          <a className="eyeline" href={release}>CLAIBUM　 /　 macOS　　↗</a>
+          <h1>{zh?<>翻开专辑，<br/><em>让音乐环绕。</em></>:<>Pick a record.<br/><em>Step inside.</em></>}</h1>
+          <p>{zh?'在 Mac 上翻看专辑封面，播放本地音乐和在线歌单。戴上耳机，试试 Pulse Infinity 空间震波。':'Browse albums, spin vinyl and hear your music move around you with Pulse Infinity on Mac.'}</p>
+          <div className="actions"><Download/><a className="try-lab" href="#soundroom">{zh?'对比试听':'Compare mixes'} ↓</a></div>
+          <small>Apple silicon　 ·　 macOS 14+</small>
+        </div>
+        <div className="pressing">
+          <div className="record-art" data-playing={playing}>
+            <div className="wax"><img alt="" src={'./music/'+id+'.jpg'}/></div>
+            <img className="album-art" src={'./music/'+id+'.jpg'} alt={title}/>
+          </div>
+          <div className="mini-deck">
+            <button aria-label={playing?t.pause:t.playNow} onClick={toggle}><Icon name={playing?'pause':'play'} size={17}/></button>
+            <span>{title}<small>CLAibum Studio</small></span>
+            <button aria-label={t.next} onClick={()=>step(1)}><Icon name="next" size={17}/></button>
+          </div>
+        </div>
       </div>
     </header>
-  )
+    <Soundroom lang={lang} audio={audio}/>
+  </>
 }
 
 function Disc({ id }) {
@@ -878,12 +890,14 @@ function More() {
       </section>
       <section className="end reveal">
         <img src="./icon.png" alt="" />
-        <h2>CLAibum</h2>
+        <h2>{lang==='zh'?'把唱片架搬到 Mac 上。':'Your record shelf, on Mac.'}</h2>
         <Download />
         <small>{t.compatible}</small>
       </section>
       <footer className="wrap">
         <span>© CLAibum</span>
+        <a href="#soundroom">{lang==='zh'?'空间试听':'Sound Lab'}</a>
+        <a href={repo+'/issues'}>{lang==='zh'?'反馈问题':'Report an issue'} ↗</a>
         <a href="./portfolio/">{t.portfolio} ↗</a>
         <a href={repo}>GitHub ↗</a>
         <a href={release}>{t.version}</a>
