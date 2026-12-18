@@ -4,7 +4,7 @@ import { browserLanguage, initialMode, saveMode } from './locale'
 import './portfolio.css'
 
 const GITHUB = 'https://github.com/clarenc122/CLAibum'
-const HOME = 'https://clarenc122.github.io/CLAibum/'
+const HOME = '../'
 const content = {
   zh: {
     back: '返回 CLAibum 官网', language: 'EN', eyebrow: 'MACOS MUSIC PLAYER · PRODUCT CASE STUDY',
