@@ -105,12 +105,10 @@ export const TheaterView = memo(function TheaterView({
             }}
           />
           <div
-            className={`overflow-hidden border ${
-              ultraMode ? 'ultra-prism-ring' : ''
-            } ${
+            className={`relative overflow-hidden border ${
               darkMode
-                ? 'border-white/30 shadow-[0_32px_90px_rgba(0,0,0,0.75)]'
-                : 'border-white/80 shadow-[0_24px_64px_rgba(15,23,42,0.22)]'
+                ? 'border-white/18 shadow-[0_32px_90px_rgba(0,0,0,0.75)]'
+                : 'border-white/75 shadow-[0_24px_64px_rgba(15,23,42,0.22)]'
             }`}
             style={{ width: artworkSize, height: artworkSize, borderRadius: minimal ? 22 : 34 }}
           >
